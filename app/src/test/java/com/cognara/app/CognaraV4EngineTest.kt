@@ -146,7 +146,7 @@ class V4NewActionsTest {
             "二次函数", "",
             CourseOutline(
                 title = "二次函数", summary = "简介",
-                items = listOf(OutlineItem(SceneType.SIM, "仿真", "调参数")),
+                items = listOf(OutlineItem(type = SceneType.SIM, title = "仿真", goal = "调参数")),
             ),
         )
         assertTrue(prompt.contains("21 类"))
