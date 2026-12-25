@@ -287,16 +287,18 @@ abstract class ScreenshotTestBase {
     }
 
     protected fun idleMain() {
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
     }
 
     /** 递归把整棵 View 树切到软件图层。仅作兜底策略：整树切软件
      *  层本身可能让 Compose RenderNode 录制失效，故排在普通
-     *  decor.draw 之后（见 drawDecorView）。 */
+     *  decor.draw 之后（见 drawStrategies）。 */
     private fun forceSoftwareLayer(view: View) {
         runCatching { view.setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
         if (view is ViewGroup) {
-            for (i in 0 until view.childCount) forceSoftwareLayer(view.getChildAt(i))
+            for (i in 0 until view.childCount) {
+                runCatching { forceSoftwareLayer(view.getChildAt(i)) }
+            }
         }
     }
 
@@ -304,7 +306,8 @@ abstract class ScreenshotTestBase {
         if (view.javaClass.name.contains("AndroidComposeView")) return view
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
-                findComposeView(view.getChildAt(i))?.let { return it }
+                val child = runCatching { view.getChildAt(i) }.getOrNull() ?: continue
+                findComposeView(child)?.let { return it }
             }
         }
         return null
@@ -312,13 +315,19 @@ abstract class ScreenshotTestBase {
 
     private fun describeTree(view: View, depth: Int = 0): String {
         val sb = StringBuilder()
-        sb.append("  ".repeat(depth))
-            .append(view.javaClass.simpleName)
-            .append(" ${view.width}x${view.height}")
-            .append(" layer=${view.layerType} laidOut=${view.isLaidOut}\n")
-        if (view is ViewGroup && depth < 4) {
-            for (i in 0 until view.childCount) sb.append(describeTree(view.getChildAt(i), depth + 1))
-        }
+        runCatching {
+            sb.append("  ".repeat(depth))
+                .append(view.javaClass.simpleName)
+                .append(" ${view.width}x${view.height}")
+                .append(" layer=${view.layerType} laidOut=${view.isLaidOut}")
+                .append(" attached=${view.isAttachedToWindow}")
+                .append(" visibility=${view.visibility}\n")
+            if (view is ViewGroup && depth < 5) {
+                for (i in 0 until view.childCount) {
+                    sb.append(describeTree(view.getChildAt(i), depth + 1))
+                }
+            }
+        }.onFailure { e -> sb.append("describeTree error: ${e.javaClass.simpleName}: ${e.message}\n") }
         return sb.toString()
     }
 
@@ -331,103 +340,112 @@ abstract class ScreenshotTestBase {
         return bitmap
     }
 
-    /**
-     * Draw strategies, first non-blank wins. Order matters: the plain
-     * decor draw is the exact method proven green in the sibling
-     * project (38 screenshots); forcing a software layer / unconditional
-     * re-measure on the whole tree can itself blank the Compose
-     * RenderNode recording, so those are fallbacks only, never first.
-     * Every strategy result is recorded in [lastDiagnostics] and written
-     * next to the PNG by capture(), because test stdout does not reach
-     * the CI console even with showStandardStreams.
-     */
-    private var lastDiagnostics: String = ""
+    private fun stackSummary(e: Throwable): String =
+        e.stackTrace.take(4).joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
 
-    private fun drawDecorView(): Bitmap {
-        val activity = composeRule.activity
-        val decor = activity.window.decorView
-        val diag = StringBuilder()
-        diag.append("decor=${decor.width}x${decor.height} ")
-            .append("laidOut=${decor.isLaidOut} attached=${decor.isAttachedToWindow}\n")
+    private fun safePixel(bitmap: Bitmap, x: Int, y: Int): String = runCatching {
+        Integer.toHexString(bitmap.getPixel(x.coerceIn(0, bitmap.width - 1), y.coerceIn(0, bitmap.height - 1)))
+    }.getOrElse { "err:${it.javaClass.simpleName}" }
+
+    /**
+     * Draw strategies, first non-blank wins. Plain decor draw first
+     * (proven green in the sibling project); forced layout / software
+     * layer are fallbacks because they can themselves blank the Compose
+     * RenderNode recording. Never throws: every strategy, the sampling
+     * and the pixel reads are guarded, and all outcomes land in [diag]
+     * which capture() writes to a file before asserting.
+     */
+    private fun drawStrategies(diag: StringBuilder): Bitmap? {
+        val decor = runCatching { composeRule.activity.window.decorView }
+            .onFailure { e -> diag.append("decorView error=${e.javaClass.simpleName}: ${e.message} [${stackSummary(e)}]\n") }
+            .getOrNull() ?: return null
+        val content = runCatching {
+            composeRule.activity.findViewById<View>(android.R.id.content)
+        }.getOrNull()
+        val composeView = runCatching { findComposeView(decor) }.getOrNull()
+        diag.append("decor=${decor.width}x${decor.height} laidOut=${decor.isLaidOut} ")
+            .append("attached=${decor.isAttachedToWindow} layer=${decor.layerType}\n")
+        diag.append("content=${content?.width}x${content?.height} laidOut=${content?.isLaidOut}\n")
+        diag.append("composeView=${composeView?.width}x${composeView?.height} ")
+            .append("laidOut=${composeView?.isLaidOut} attached=${composeView?.isAttachedToWindow}\n")
         diag.append("semanticsNodes=").append(semanticsNodeCount()).append('\n')
 
-        fun ensureLaidOut() {
-            if (decor.width <= 0 || decor.height <= 0) {
-                val metrics = decor.resources.displayMetrics
-                val width = metrics.widthPixels.coerceAtLeast(1)
-                val height = metrics.heightPixels.coerceAtLeast(1)
-                decor.measure(
-                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
-                )
-                decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
-            }
+        fun ensureLaidOut(view: View) {
+            if (view.width <= 0 || view.height <= 0) forceLayout(view)
+        }
+        fun forceLayout(view: View) {
+            val metrics = view.resources.displayMetrics
+            val width = metrics.widthPixels.coerceAtLeast(1)
+            val height = metrics.heightPixels.coerceAtLeast(1)
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
         }
 
         val strategies = mutableListOf<Pair<String, () -> Bitmap>>()
-        strategies += "decor-plain" to {
-            ensureLaidOut()
-            drawView(decor)
-        }
+        strategies += "decor-plain" to { ensureLaidOut(decor); drawView(decor) }
         strategies += "decor-invalidate" to {
-            ensureLaidOut()
-            decor.requestLayout()
-            decor.invalidate()
-            idleMain()
-            advanceClock(100)
-            idleMain()
+            ensureLaidOut(decor)
+            decor.requestLayout(); decor.invalidate()
+            idleMain(); advanceClock(100); idleMain()
             drawView(decor)
         }
-        findComposeView(decor)?.let { composeView ->
-            strategies += "composeView-plain" to { drawView(composeView) }
+        if (composeView != null) {
+            strategies += "composeView-plain" to { ensureLaidOut(composeView); drawView(composeView) }
+        }
+        strategies += "decor-forced-layout" to {
+            forceLayout(decor)
+            decor.invalidate(); idleMain(); advanceClock(100); idleMain()
+            drawView(decor)
+        }
+        if (composeView != null) {
+            strategies += "composeView-forced-layout" to {
+                forceLayout(composeView)
+                composeView.invalidate(); idleMain(); advanceClock(100); idleMain()
+                drawView(composeView)
+            }
         }
         strategies += "decor-software" to {
-            ensureLaidOut()
+            ensureLaidOut(decor)
             forceSoftwareLayer(decor)
-            decor.invalidate()
-            idleMain()
+            decor.invalidate(); idleMain()
             drawView(decor)
         }
 
         var best: Bitmap? = null
         var bestCount = -1
         for ((name, draw) in strategies) {
-            val bitmap = runCatching { draw() }
-                .onFailure { e ->
-                    diag.append("strategy=$name error=${e.javaClass.simpleName}: ${e.message}\n")
-                }.getOrNull() ?: continue
-            val count = sampledNonBackgroundPixels(bitmap)
+            val result = runCatching {
+                val bitmap = draw()
+                bitmap to sampledNonBackgroundPixels(bitmap)
+            }.onFailure { e ->
+                diag.append("strategy=$name error=${e.javaClass.simpleName}: ${e.message} [${stackSummary(e)}]\n")
+            }.getOrNull() ?: continue
+            val (bitmap, count) = result
             diag.append(
                 "strategy=$name bitmap=${bitmap.width}x${bitmap.height} " +
                     "nonBackgroundSampled=$count " +
-                    "corner=${Integer.toHexString(bitmap.getPixel(0, 0))} " +
-                    "center=${Integer.toHexString(
-                        bitmap.getPixel(bitmap.width / 2, bitmap.height / 2),
-                    )}\n",
+                    "corner=${safePixel(bitmap, 0, 0)} " +
+                    "center=${safePixel(bitmap, bitmap.width / 2, bitmap.height / 2)}\n",
             )
-            if (count > bestCount) {
-                best = bitmap
-                bestCount = count
-            }
-            if (count > 20) {
-                lastDiagnostics = diag.toString()
-                println("截图诊断:\n$lastDiagnostics")
-                return bitmap
-            }
+            if (count > bestCount) { best = bitmap; bestCount = count }
+            if (count > 20) return bitmap
         }
-        diag.append("viewTree:\n").append(describeTree(decor))
-        lastDiagnostics = diag.toString()
-        println("截图诊断:\n$lastDiagnostics")
-        return best ?: drawView(decor)
+        diag.append("viewTree:\n").append(runCatching { describeTree(decor) }.getOrDefault("(describeTree failed)\n"))
+        return best
     }
 
-    /** Semantics node count: >0 proves content composed even if draw is blank. */
+    /** Recursive semantics node count: >0 proves content composed even if draw is blank. */
     private fun semanticsNodeCount(): Int = runCatching {
-        composeRule.onRoot(useUnmergedTree = true)
-            .fetchSemanticsNode().children.size
+        fun count(node: androidx.compose.ui.semantics.SemanticsNode): Int =
+            1 + node.children.sumOf { count(it) }
+        count(composeRule.onRoot(useUnmergedTree = true).fetchSemanticsNode())
     }.getOrDefault(-1)
 
     private fun sampledNonBackgroundPixels(bitmap: Bitmap): Int {
+        if (bitmap.width <= 0 || bitmap.height <= 0) return 0
         val background = bitmap.getPixel(0, 0)
         val stepX = (bitmap.width / 64).coerceAtLeast(1)
         val stepY = (bitmap.height / 64).coerceAtLeast(1)
@@ -447,60 +465,92 @@ abstract class ScreenshotTestBase {
     /**
      * 同步绘制 decorView 存 PNG，断言非空非纯色。
      * 不用 captureToImage（Robolectric 无帧循环必超时，见类注释）。
+     *
+     * 全程不抛（最终断言除外）：每一步 runCatching，诊断先收集、
+     * PNG + diagnostics.txt 先写到所有候选目录，最后才 fail 并把
+     * 诊断带进消息。上一版 CI 的 screenshots artifact 根本不存在，
+     * 说明旧代码在写文件前就断言/抛出了——本版保证只要 capture
+     * 被调用，artifact 里必有文件可查。
      */
     protected fun capture(page: String, dark: Boolean) {
-        advanceClock(1_500)
-        idleMain()
-        Thread.sleep(100)
-        idleMain()
-        advanceClock(200)
-        idleMain()
-        runCatching { composeRule.waitForIdle() }
-        idleMain()
-        val bitmap = runCatching { drawDecorView() }
-            .recoverCatching { e ->
-                println("警告：首次抓图失败（${e.javaClass.simpleName}: ${e.message}），settle 后重试：$page")
-                settle(500)
-                drawDecorView()
-            }.getOrThrow()
-        // Write PNG + diagnostics BEFORE asserting: on failure the
-        // screenshots artifact then contains the actual (blank) bitmap
-        // and the strategy log, instead of no artifact at all. Test
-        // stdout never reached the CI console, so the file is the
-        // diagnostic channel.
-        val primary = File(
-            System.getProperty("cognara.screenshots.dir") ?: "build/screenshots",
+        val diag = StringBuilder()
+        diag.append("page=$page dark=$dark user.dir=${System.getProperty("user.dir")}\n")
+        fun step(name: String, block: () -> Unit) {
+            runCatching(block).onFailure { e ->
+                diag.append("step=$name error=${e.javaClass.simpleName}: ${e.message} [${stackSummary(e)}]\n")
+            }
+        }
+        step("advance1500") { advanceClock(1_500) }
+        step("idle1") { idleMain() }
+        step("sleep") { Thread.sleep(100) }
+        step("idle2") { idleMain() }
+        step("advance200") { advanceClock(200) }
+        step("idle3") { idleMain() }
+        // No waitForIdle here: the sibling project's green base does not
+        // call it in capture, and with infinite transitions on the page
+        // (teacher pulse / laser) it can only time out or churn frames.
+
+        var bitmap: Bitmap? = runCatching { drawStrategies(diag) }
+            .onFailure { e -> diag.append("drawStrategies error=${e.javaClass.simpleName}: ${e.message} [${stackSummary(e)}]\n") }
+            .getOrNull()
+        if (bitmap == null) {
+            step("settle-retry") { settle(500) }
+            bitmap = runCatching { drawStrategies(diag) }.getOrNull()
+        }
+        val sampled = bitmap?.let { runCatching { sampledNonBackgroundPixels(it) }.getOrDefault(-1) } ?: -1
+        diag.append("finalBitmap=${bitmap?.width}x${bitmap?.height} nonBackgroundSampled=$sampled\n")
+        // Placeholder so the artifact always contains a PNG + diagnostics
+        // even when every draw strategy failed.
+        val toWrite = bitmap ?: Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+
+        val userDir = File(System.getProperty("user.dir") ?: ".")
+        val candidates = listOfNotNull(
+            System.getProperty("cognara.screenshots.dir")?.let { File(it) },
+            File("build/screenshots"),
+            File("app/build/screenshots"),
+            File("build/outputs/screenshots"),
+            File("app/build/outputs/screenshots"),
+            File(userDir, "build/screenshots"),
+            File(userDir, "app/build/screenshots"),
+            File(userDir, "build/outputs/screenshots"),
+            File(userDir, "app/build/outputs/screenshots"),
         )
-        val dirs = linkedSetOf(primary, File("build/screenshots"))
-        if (File("app").isDirectory) dirs += File("app/build/screenshots")
-        val fileName = "${page}_${if (dark) "dark" else "light"}.png"
-        var written = 0
+        val dirs = candidates.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.path) }
+        val baseName = "${page}_${if (dark) "dark" else "light"}"
+        val writtenPaths = mutableListOf<String>()
         for (dir in dirs) {
             runCatching {
                 dir.mkdirs()
-                val file = File(dir, fileName)
+                val file = File(dir, "$baseName.png")
                 file.outputStream().use { out ->
-                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    check(toWrite.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                         "PNG 编码失败：${file.path}"
                     }
                 }
                 check(file.length() > 0) { "PNG 文件为空：${file.path}" }
-                File(dir, "${page}_${if (dark) "dark" else "light"}.diagnostics.txt")
-                    .writeText(lastDiagnostics)
-                written++
-                println("截图已保存：${file.absolutePath} (${bitmap.width}x${bitmap.height})")
+                writtenPaths += file.absolutePath
             }.onFailure { e ->
-                println("警告：截图写入 ${dir.path} 失败（${e.javaClass.simpleName}: ${e.message}）")
+                diag.append("write ${dir.path} error=${e.javaClass.simpleName}: ${e.message}\n")
             }
         }
-        assertTrue("截图位图为空：$page", bitmap.width > 0 && bitmap.height > 0)
-        val sampled = sampledNonBackgroundPixels(bitmap)
-        if (sampled <= 20) {
+        diag.append("writtenPngs=${writtenPaths.joinToString(",")}\n")
+        // Diagnostics last, so the file itself records where PNGs landed.
+        for (dir in dirs) {
+            runCatching {
+                dir.mkdirs()
+                File(dir, "$baseName.diagnostics.txt").writeText(diag.toString())
+            }.onFailure { e ->
+                println("警告：diagnostics 写入 ${dir.path} 失败（${e.javaClass.simpleName}: ${e.message}）")
+            }
+        }
+        println("截图诊断 $baseName:\n$diag")
+
+        if (bitmap == null || sampled <= 20) {
             fail(
-                "截图为纯色空白图（未真渲染）：$page ${bitmap.width}x${bitmap.height} " +
-                    "nonBackgroundSampled=$sampled\n$lastDiagnostics",
+                "截图为纯色空白图（未真渲染）：$page ${bitmap?.width}x${bitmap?.height} " +
+                    "nonBackgroundSampled=$sampled\n$diag",
             )
         }
-        assertTrue("截图未能写入任何目录：$page（尝试 ${dirs.map { it.path }}）", written > 0)
+        assertTrue("截图未能写入任何目录：$page（尝试 ${dirs.map { it.path }}）\n$diag", writtenPaths.isNotEmpty())
     }
 }
