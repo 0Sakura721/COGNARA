@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -289,24 +290,98 @@ abstract class ScreenshotTestBase {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private fun drawDecorView(): Bitmap {
-        val decor = composeRule.activity.window.decorView
-        if (decor.width <= 0 || decor.height <= 0) {
-            val metrics = decor.resources.displayMetrics
-            val width = metrics.widthPixels.coerceAtLeast(1)
-            val height = metrics.heightPixels.coerceAtLeast(1)
-            decor.measure(
-                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
-            )
-            decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+    /** 递归把整棵 View 树切到软件图层：Compose 内容默认走硬件
+     *  RenderNode，Robolectric NATIVE 下 decor.draw(软件 Canvas)
+     *  栅格化不出硬件 display list，整图只剩窗口背景纯色
+     *  （CI 36 张全败于非纯色断言即此）。软件图层强制走
+     *  onDraw/dispatchDraw 同步栅格化。 */
+    private fun forceSoftwareLayer(view: View) {
+        runCatching { view.setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) forceSoftwareLayer(view.getChildAt(i))
         }
-        check(decor.width > 0 && decor.height > 0) {
-            "decorView 尺寸为 0：${decor.width}x${decor.height}"
+    }
+
+    private fun findComposeView(view: View): View? {
+        if (view.javaClass.name.contains("AndroidComposeView")) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findComposeView(view.getChildAt(i))?.let { return it }
+            }
         }
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        decor.draw(Canvas(bitmap))
+        return null
+    }
+
+    private fun describeTree(view: View, depth: Int = 0): String {
+        val sb = StringBuilder()
+        sb.append("  ".repeat(depth))
+            .append(view.javaClass.simpleName)
+            .append(" ${view.width}x${view.height}")
+            .append(" layer=${view.layerType} laidOut=${view.isLaidOut}\n")
+        if (view is ViewGroup && depth < 4) {
+            for (i in 0 until view.childCount) sb.append(describeTree(view.getChildAt(i), depth + 1))
+        }
+        return sb.toString()
+    }
+
+    private fun drawView(view: View): Bitmap {
+        val bitmap = Bitmap.createBitmap(
+            view.width.coerceAtLeast(1), view.height.coerceAtLeast(1),
+            Bitmap.Config.ARGB_8888,
+        )
+        view.draw(Canvas(bitmap))
         return bitmap
+    }
+
+    private fun drawDecorView(): Bitmap {
+        val activity = composeRule.activity
+        val decor = activity.window.decorView
+        // 内容可能已组合但窗口未走 measure/layout（decor 有尺寸、
+        // 子 View 尺寸为 0 时 draw 只剩背景）。无条件按显示指标
+        // 强制量测布局整棵树，再切软件图层同步绘制。
+        val metrics = decor.resources.displayMetrics
+        val width = metrics.widthPixels.coerceAtLeast(1)
+        val height = metrics.heightPixels.coerceAtLeast(1)
+        decor.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+        )
+        decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+        forceSoftwareLayer(decor)
+        decor.invalidate()
+        idleMain()
+
+        val strategies = mutableListOf<Pair<String, () -> Bitmap>>()
+        strategies += "decor" to { drawView(decor) }
+        activity.findViewById<View>(android.R.id.content)?.let { content ->
+            if (content.width > 0 && content.height > 0) {
+                strategies += "content" to { drawView(content) }
+            }
+        }
+        findComposeView(decor)?.let { composeView ->
+            if (composeView.width > 0 && composeView.height > 0) {
+                strategies += "composeView" to { drawView(composeView) }
+            }
+        }
+
+        var best: Bitmap? = null
+        var bestCount = -1
+        for ((name, draw) in strategies) {
+            val bitmap = runCatching { draw() }.getOrNull() ?: continue
+            val count = sampledNonBackgroundPixels(bitmap)
+            println(
+                "截图诊断 strategy=$name bitmap=${bitmap.width}x${bitmap.height} " +
+                    "nonBackgroundSampled=$count corner=${Integer.toHexString(bitmap.getPixel(0, 0))} " +
+                    "center=${Integer.toHexString(bitmap.getPixel(bitmap.width / 2, bitmap.height / 2))}",
+            )
+            if (count > bestCount) {
+                best = bitmap
+                bestCount = count
+            }
+            if (count > 20) return bitmap
+        }
+        println("截图诊断 View 树:\n" + describeTree(decor))
+        return best ?: drawView(decor)
     }
 
     private fun sampledNonBackgroundPixels(bitmap: Bitmap): Int {
@@ -336,6 +411,8 @@ abstract class ScreenshotTestBase {
         Thread.sleep(100)
         idleMain()
         advanceClock(200)
+        idleMain()
+        runCatching { composeRule.waitForIdle() }
         idleMain()
         val bitmap = runCatching { drawDecorView() }
             .recoverCatching { e ->
