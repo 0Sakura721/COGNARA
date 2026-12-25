@@ -16,6 +16,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
@@ -26,7 +30,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,13 +55,16 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
     val settings by viewModel.settings.collectAsState()
     val courses by viewModel.courses.collectAsState()
     val message by viewModel.message.collectAsState()
+    val exportProgress by viewModel.exportProgress.collectAsState()
 
-    var tab by remember { mutableStateOf(Tab.HOME) }
-    var openCourseId by remember { mutableStateOf<String?>(null) }
+    // Saveable so rotation / process recreation does not dump the user back
+    // to the home tab or lose the course they were in.
+    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var openCourseId by rememberSaveable { mutableStateOf<String?>(null) }
     // Home hero / entry chips prefill the create page.
-    var createTopic by remember { mutableStateOf("") }
-    var createEntry by remember { mutableStateOf("") }
-    var createPrefillKey by remember { mutableIntStateOf(0) }
+    var createTopic by rememberSaveable { mutableStateOf("") }
+    var createEntry by rememberSaveable { mutableStateOf("") }
+    var createPrefillKey by rememberSaveable { mutableIntStateOf(0) }
 
     fun goCreate(topic: String, entry: String) {
         createTopic = topic
@@ -70,6 +77,17 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
         if (message != null) {
             delay(3600)
             viewModel.clearMessage()
+        }
+    }
+
+    // If the open course disappears (deleted), release the id so the bottom
+    // bar comes back. The grace delay covers a just-generated course whose
+    // id is set before the courses flow emits it.
+    LaunchedEffect(openCourseId, courses) {
+        val id = openCourseId
+        if (id != null && courses.none { it.id == id }) {
+            delay(2000)
+            if (openCourseId == id) openCourseId = null
         }
     }
 
@@ -129,6 +147,33 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                     // (back button returns); no entry is ever hidden.
                     if (openCourseId == null) {
                         BottomBar(current = tab, onSelect = { tab = it })
+                    }
+                }
+
+                exportProgress?.let { progress ->
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 86.dp)
+                            .fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(20.dp))
+                            Text(
+                                progress,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                            )
+                            TextButton(onClick = { viewModel.cancelExport() }) {
+                                Text("取消")
+                            }
+                        }
                     }
                 }
 

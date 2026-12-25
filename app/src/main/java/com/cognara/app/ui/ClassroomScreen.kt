@@ -1,7 +1,12 @@
 package com.cognara.app.ui
 
 import android.app.Activity
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -44,6 +49,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -55,12 +61,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -84,6 +92,7 @@ import com.cognara.app.engine.PlaybackState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.sin
+import kotlin.random.Random
 
 @Composable
 fun ClassroomScreen(
@@ -110,8 +119,8 @@ fun ClassroomScreen(
         )
     }
     var showBoard by remember(course.id) { mutableStateOf(false) }
-    var showAsk by remember { mutableStateOf(false) }
-    var askText by remember { mutableStateOf("") }
+    var showAsk by rememberSaveable { mutableStateOf(false) }
+    var askText by rememberSaveable { mutableStateOf("") }
     var teacherQuestion by remember { mutableStateOf<String?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var quizSummary by remember(course.id) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -130,20 +139,55 @@ fun ClassroomScreen(
     var actionIndex by remember(scene?.id) { mutableStateOf(0) }
     var subtitleText by remember(scene?.id) { mutableStateOf(scene?.narration ?: "") }
     var laserPos by remember(scene?.id) { mutableStateOf<Pair<Float, Float>?>(null) }
-    val boardActionCount = actions.count {
-        it is ClassroomAction.BoardText ||
-            it is ClassroomAction.BoardShape ||
-            it is ClassroomAction.BoardChart
-    }
+    val boardActionCount = actions.count { ActionEngine.isBoardAction(it) }
     val boardReveal = if (actionIndex == 0 && !playback.playing) {
         boardActionCount
     } else {
-        actions.take(actionIndex + 1).count {
-            it is ClassroomAction.BoardText ||
-                it is ClassroomAction.BoardShape ||
-                it is ClassroomAction.BoardChart
-        }
+        actions.take(actionIndex + 1).count { ActionEngine.isBoardAction(it) }
     }
+    // Marks/cards from actions already executed (all of them when idle at
+    // the start, mirroring the whiteboard reveal rule above).
+    val visibleActions = if (actionIndex == 0 && !playback.playing) {
+        actions
+    } else {
+        actions.take(actionIndex + 1)
+    }
+    fun markIndices(select: (ClassroomAction) -> Pair<Int, String>?): Set<Int> {
+        val bullets = scene?.bullets.orEmpty()
+        return visibleActions.mapNotNull { action ->
+            val (index, text) = select(action) ?: return@mapNotNull null
+            when {
+                index in bullets.indices -> index
+                text.isNotBlank() -> bullets.indexOfFirst { it.contains(text) || text.contains(it) }
+                    .takeIf { it >= 0 }
+                else -> null
+            }
+        }.toSet()
+    }
+    val highlightIndices = markIndices {
+        (it as? ClassroomAction.Highlight)?.let { a -> a.bulletIndex to a.text }
+    }
+    val underlineIndices = markIndices {
+        (it as? ClassroomAction.Underline)?.let { a -> a.bulletIndex to a.text }
+    }
+    val circleIndices = markIndices {
+        (it as? ClassroomAction.CircleMark)?.let { a -> a.bulletIndex to a.text }
+    }
+    val stageArrows = visibleActions.filterIsInstance<ClassroomAction.Arrow>()
+    // Cards appear only once their action has actually executed, so the
+    // summary/table do not spoil the scene before playback starts.
+    val executedActions = actions.take(
+        if (playback.playing) actionIndex + 1 else actionIndex,
+    )
+    val stageTable = executedActions.filterIsInstance<ClassroomAction.Table>().lastOrNull()
+    val codeHighlightLine = executedActions
+        .filterIsInstance<ClassroomAction.CodeHighlight>().lastOrNull()?.lineIndex ?: -1
+    val quizPromptText = executedActions
+        .filterIsInstance<ClassroomAction.QuizPrompt>().lastOrNull()?.text
+    val summaryCardText = executedActions
+        .filterIsInstance<ClassroomAction.SummaryCard>().lastOrNull()?.text
+    val discussionTopic = executedActions
+        .filterIsInstance<ClassroomAction.DiscussionStart>().lastOrNull()?.topic
 
     // Study-time bookkeeping: record on scene change, finish and exit.
     var sceneEnteredAt by remember(course.id) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -285,6 +329,34 @@ fun ClassroomScreen(
                 askText = ""
                 showAsk = true
                 return@LaunchedEffect // wait for the learner; dialog advances
+            }
+            is ClassroomAction.Highlight,
+            is ClassroomAction.Underline,
+            is ClassroomAction.CircleMark,
+            is ClassroomAction.Arrow,
+            -> delay((1400f / speed).toLong().coerceAtLeast(350L))
+            is ClassroomAction.Table -> {
+                showBoard = true
+                delay((2200f / speed).toLong().coerceAtLeast(500L))
+            }
+            is ClassroomAction.CodeHighlight -> {
+                subtitleText = "看代码第 ${action.lineIndex + 1} 行"
+                delay((1600f / speed).toLong().coerceAtLeast(400L))
+            }
+            is ClassroomAction.QuizPrompt -> {
+                subtitleText = action.text
+                if (settings.ttsEnabled) tts.speak(action.text)
+                delay((2400f / speed).toLong().coerceAtLeast(600L))
+            }
+            is ClassroomAction.DiscussionStart -> {
+                subtitleText = "讨论：${action.topic}"
+                if (settings.classmatesEnabled) viewModel.loadDiscussion(scene)
+                delay((2600f / speed).toLong().coerceAtLeast(600L))
+            }
+            is ClassroomAction.SummaryCard -> {
+                subtitleText = action.text
+                if (settings.ttsEnabled) tts.speak(action.text)
+                delay((2800f / speed).toLong().coerceAtLeast(700L))
             }
         }
         actionIndex++
@@ -462,6 +534,17 @@ fun ClassroomScreen(
                     }
                 } else if (scene != null) {
                     val stage: @Composable (Modifier) -> Unit = { stageModifier ->
+                        // Scene transition: quick fade+rise, no stagger and
+                        // the incoming stage is clickable immediately.
+                        AnimatedContent(
+                            targetState = scene.id,
+                            transitionSpec = {
+                                (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 24 })
+                                    .togetherWith(fadeOut(tween(120)))
+                            },
+                            label = "sceneTransition",
+                            modifier = stageModifier,
+                        ) { _ ->
                         StageCard(
                             course = currentCourse,
                             scene = scene,
@@ -471,6 +554,15 @@ fun ClassroomScreen(
                             boardReveal = boardReveal,
                             laserEnabled = settings.laserEnabled && playback.playing,
                             laserPos = laserPos,
+                            highlightIndices = highlightIndices,
+                            underlineIndices = underlineIndices,
+                            circleIndices = circleIndices,
+                            arrows = stageArrows,
+                            table = stageTable,
+                            codeHighlightLine = codeHighlightLine,
+                            quizPrompt = quizPromptText,
+                            summaryCard = summaryCardText,
+                            discussionTopic = discussionTopic,
                             onQuizSubmit = { correct, total ->
                                 quizSummary = correct to total
                                 viewModel.recordAttempt(currentCourse, scene, correct, total)
@@ -483,8 +575,9 @@ fun ClassroomScreen(
                                 )
                                 viewModel.updateScene(currentCourse, updatedScene)
                             },
-                            modifier = stageModifier,
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                        }
                     }
                     val sidePanel: @Composable (Modifier) -> Unit = { panelModifier ->
                         Column(
@@ -505,6 +598,7 @@ fun ClassroomScreen(
                                     fromModel = discussionFromModel,
                                     busy = discussionBusy,
                                     onLoad = { viewModel.loadDiscussion(scene) },
+                                    sceneTitle = scene.title,
                                 )
                             }
                         }
@@ -540,6 +634,7 @@ fun ClassroomScreen(
                                     fromModel = discussionFromModel,
                                     busy = discussionBusy,
                                     onLoad = { viewModel.loadDiscussion(scene) },
+                                    sceneTitle = scene.title,
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
@@ -656,6 +751,7 @@ fun ClassroomScreen(
                         "本课已完成"
                     } else {
                         "动作 ${minOf(actionIndex + 1, maxOf(actions.size, 1))} / ${actions.size}" +
+                            (actions.getOrNull(actionIndex)?.let { " · ${actionLabel(it)}" } ?: "") +
                             if (playback.playing) " · 播放中" else " · 已暂停，点播放继续"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -796,6 +892,15 @@ private fun StageCard(
     boardReveal: Int,
     laserEnabled: Boolean,
     laserPos: Pair<Float, Float>?,
+    highlightIndices: Set<Int> = emptySet(),
+    underlineIndices: Set<Int> = emptySet(),
+    circleIndices: Set<Int> = emptySet(),
+    arrows: List<ClassroomAction.Arrow> = emptyList(),
+    table: ClassroomAction.Table? = null,
+    codeHighlightLine: Int = -1,
+    quizPrompt: String? = null,
+    summaryCard: String? = null,
+    discussionTopic: String? = null,
     onQuizSubmit: (Int, Int) -> Unit,
     onToggleMilestone: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -833,13 +938,40 @@ private fun StageCard(
                             scene,
                             playback.spotlightIndex,
                             settingsSpotlight,
+                            highlightIndices = highlightIndices,
+                            underlineIndices = underlineIndices,
+                            circleIndices = circleIndices,
                         )
                         SceneType.QUIZ -> QuizScene(scene, onQuizSubmit)
                         SceneType.SIM -> SimScene(scene)
                         SceneType.PBL -> PblScene(scene, onToggleMilestone)
                         SceneType.MINDMAP -> MindmapScene(scene)
-                        SceneType.CODE -> CodeScene(scene)
+                        SceneType.CODE -> CodeScene(scene, highlightLine = codeHighlightLine)
                         SceneType.GAME -> GameScene(scene, onQuizSubmit)
+                    }
+                }
+                if (arrows.isNotEmpty()) {
+                    val arrowColor = MaterialTheme.colorScheme.error
+                    Canvas(Modifier.matchParentSize()) {
+                        arrows.forEach { arrow ->
+                            val from = Offset(size.width * arrow.x1, size.height * arrow.y1)
+                            val to = Offset(size.width * arrow.x2, size.height * arrow.y2)
+                            drawLine(arrowColor, from, to, strokeWidth = 7f)
+                            val angle = kotlin.math.atan2(to.y - from.y, to.x - from.x)
+                            val head = 30f
+                            listOf(2.65f, -2.65f).forEach { spread ->
+                                drawLine(
+                                    arrowColor,
+                                    to,
+                                    Offset(
+                                        to.x + head * kotlin.math.cos(angle + spread),
+                                        to.y + head * kotlin.math.sin(angle + spread),
+                                    ),
+                                    strokeWidth = 7f,
+                                )
+                            }
+                            drawCircle(arrowColor, 9f, from)
+                        }
                     }
                 }
                 if (showBoard) {
@@ -857,6 +989,110 @@ private fun StageCard(
                     }
                 }
             }
+            // Action cards sit below the stage so they never cover
+            // clickable scene content (quiz options, sim sliders).
+            if (quizPrompt != null || discussionTopic != null ||
+                table != null || summaryCard != null
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    quizPrompt?.let { prompt ->
+                        ActionCard(icon = "quiz", title = "测验提示", text = prompt)
+                    }
+                    discussionTopic?.let { topic ->
+                        ActionCard(icon = "chat", title = "同学讨论", text = topic)
+                    }
+                    table?.let { tableAction -> ActionTableCard(tableAction) }
+                    summaryCard?.let { summary ->
+                        ActionCard(icon = "check", title = "本页总结", text = summary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Card rendered for quiz_prompt / discussion_start / summary_card actions. */
+@Composable
+internal fun ActionCard(icon: String, title: String, text: String) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            CognaraIcon(
+                icon,
+                size = 20.dp,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+    }
+}
+
+/** Table card rendered for the table action; first row is the header. */
+@Composable
+internal fun ActionTableCard(table: ClassroomAction.Table) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CognaraIcon("list", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text("老师表格", style = MaterialTheme.typography.labelLarge)
+            }
+            table.rows.forEachIndexed { rowIndex, row ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (rowIndex == 0) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else if (rowIndex % 2 == 0) {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            } else {
+                                Color.Transparent
+                            },
+                        )
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    row.forEach { cell ->
+                        Text(
+                            cell,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (rowIndex == 0) FontWeight.Bold else FontWeight.Normal,
+                            color = if (rowIndex == 0) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -870,9 +1106,57 @@ private fun TeacherCard(
     ttsEnabled: Boolean,
 ) {
     if (narration.isBlank()) return
+    var speakingTap by remember(teacherName, narration) { mutableStateOf(false) }
+    LaunchedEffect(speakingTap) {
+        if (speakingTap) {
+            delay(4000)
+            speakingTap = false
+        }
+    }
+    val speaking = playing || speakingTap
+    val transition = rememberInfiniteTransition(label = "teacherSpeaking")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(1400, easing = LinearEasing),
+            RepeatMode.Restart,
+        ),
+        label = "teacherPulse",
+    )
+    val breath by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.07f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "teacherBreath",
+    )
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
-            AvatarBadge(teacherName, 42.dp)
+            Box(contentAlignment = Alignment.Center) {
+                if (speaking) {
+                    Box(
+                        Modifier.size(42.dp)
+                            .scale(1f + pulse * 0.55f)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.primary
+                                    .copy(alpha = 0.28f * (1f - pulse)),
+                            ),
+                    )
+                    Box(
+                        Modifier.size(42.dp)
+                            .scale(1f + ((pulse + 0.5f) % 1f) * 0.55f)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.primary
+                                    .copy(alpha = 0.20f * (1f - ((pulse + 0.5f) % 1f))),
+                            ),
+                    )
+                }
+                Box(Modifier.scale(if (speaking) breath else 1f)) {
+                    AvatarBadge(teacherName, 42.dp)
+                }
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -881,7 +1165,7 @@ private fun TeacherCard(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
-                    if (playing) {
+                    if (speaking) {
                         Spacer(Modifier.width(8.dp))
                         Box(
                             Modifier.clip(RoundedCornerShape(50))
@@ -903,7 +1187,10 @@ private fun TeacherCard(
                 )
             }
             if (ttsEnabled) {
-                IconAction("voice", "朗读讲解") { onSpeak() }
+                IconAction("voice", "朗读讲解") {
+                    speakingTap = true
+                    onSpeak()
+                }
             }
         }
     }
@@ -981,11 +1268,7 @@ internal fun Whiteboard(
                 Spacer(Modifier.width(8.dp))
                 Text("老师白板", style = MaterialTheme.typography.labelLarge)
                 if (sequencerDriven) {
-                    val total = actions.count {
-                        it is ClassroomAction.BoardText ||
-                            it is ClassroomAction.BoardShape ||
-                            it is ClassroomAction.BoardChart
-                    }
+                    val total = actions.count { ActionEngine.isBoardAction(it) }
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "${minOf(revealCount, total)} / $total",
@@ -997,11 +1280,7 @@ internal fun Whiteboard(
             BoxWithConstraints(Modifier.fillMaxWidth().height(170.dp)) {
                 val boardWidth = maxWidth
                 Canvas(Modifier.fillMaxSize()) {
-                    val boardActions = actions.filter {
-                        it is ClassroomAction.BoardText ||
-                            it is ClassroomAction.BoardShape ||
-                            it is ClassroomAction.BoardChart
-                    }
+                    val boardActions = actions.filter { ActionEngine.isBoardAction(it) }
                     val visibleCount = if (sequencerDriven) {
                         revealCount.coerceIn(0, boardActions.size)
                     } else {
@@ -1073,6 +1352,27 @@ internal fun Whiteboard(
                                     )
                                 }
                             }
+                            is ClassroomAction.Table -> {
+                                val header = action.rows.firstOrNull()?.joinToString(" | ").orEmpty()
+                                if (header.isNotEmpty()) {
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        header,
+                                        24f,
+                                        textY,
+                                        android.graphics.Paint().apply {
+                                            color = android.graphics.Color.rgb(
+                                                (ink.red * 255).toInt(),
+                                                (ink.green * 255).toInt(),
+                                                (ink.blue * 255).toInt(),
+                                            )
+                                            textSize = 36f
+                                            isFakeBoldText = true
+                                            isAntiAlias = true
+                                        },
+                                    )
+                                    textY += 50f
+                                }
+                            }
                             else -> Unit
                         }
                     }
@@ -1095,7 +1395,7 @@ internal fun Whiteboard(
                             )
                             .size(12.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFE53935)),
+                            .background(MaterialTheme.colorScheme.error),
                     )
                 }
             }
@@ -1109,7 +1409,30 @@ internal fun DiscussionPanel(
     fromModel: Boolean,
     busy: Boolean,
     onLoad: () -> Unit,
+    sceneTitle: String = "",
+    randomHandsEnabled: Boolean = true,
 ) {
+    var handsOn by remember { mutableStateOf(randomHandsEnabled) }
+    var raisedHand by remember(sceneTitle) { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(handsOn, sceneTitle) {
+        raisedHand = null
+        if (!handsOn) return@LaunchedEffect
+        while (true) {
+            // Low frequency: first event after ~20-40s, then every ~35-70s.
+            delay(Random.nextLong(20_000L, 40_000L))
+            val mate = Classmates.all.random()
+            val line = listOf(
+                "老师，我有个问题：这一页最关键的一步是什么？",
+                "我想到一个反例，可以说说吗？",
+                "这个和生活里的例子好像，我能举一个吗？",
+                "老师，这里我没跟上，能再讲一遍吗？",
+            ).random()
+            raisedHand = mate.name to line
+            delay(9_000L)
+            raisedHand = null
+            delay(Random.nextLong(15_000L, 30_000L))
+        }
+    }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1127,7 +1450,22 @@ internal fun DiscussionPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Classmates.all.forEach { mate ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        AvatarBadge(mate.name, 44.dp)
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            AvatarBadge(mate.name, 44.dp)
+                            if (raisedHand?.first == mate.name) {
+                                Box(
+                                    Modifier.size(22.dp).clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CognaraIcon(
+                                        "hand",
+                                        size = 14.dp,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(mate.name, style = MaterialTheme.typography.bodySmall)
                         Text(
@@ -1137,6 +1475,17 @@ internal fun DiscussionPanel(
                         )
                     }
                 }
+            }
+            raisedHand?.let { (name, line) ->
+                ChatBubble(name = "$name 举手", text = line, mine = false)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "同学随机举手",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(checked = handsOn, onCheckedChange = { handsOn = it })
             }
             if (discussion.isEmpty()) {
                 Text(
@@ -1269,4 +1618,26 @@ fun shareText(context: android.content.Context, title: String, text: String) {
         putExtra(android.content.Intent.EXTRA_TEXT, text)
     }
     context.startActivity(android.content.Intent.createChooser(intent, "分享"))
+}
+
+
+/** Chinese label for the current classroom action (17 kinds). */
+internal fun actionLabel(action: ClassroomAction): String = when (action) {
+    is ClassroomAction.Speak -> "老师讲解"
+    is ClassroomAction.BoardText -> "白板板书"
+    is ClassroomAction.BoardShape -> "白板图形"
+    is ClassroomAction.BoardChart -> "白板图表"
+    is ClassroomAction.Spotlight -> "聚光灯"
+    is ClassroomAction.Laser -> "激光笔"
+    is ClassroomAction.Pause -> "停顿思考"
+    is ClassroomAction.Ask -> "老师提问"
+    is ClassroomAction.Highlight -> "高亮要点"
+    is ClassroomAction.Underline -> "下划线"
+    is ClassroomAction.CircleMark -> "圈选要点"
+    is ClassroomAction.Arrow -> "箭头指示"
+    is ClassroomAction.Table -> "表格卡"
+    is ClassroomAction.CodeHighlight -> "代码行高亮"
+    is ClassroomAction.QuizPrompt -> "测验提示"
+    is ClassroomAction.DiscussionStart -> "同学讨论"
+    is ClassroomAction.SummaryCard -> "总结卡"
 }

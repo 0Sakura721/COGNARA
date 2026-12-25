@@ -1,9 +1,12 @@
 package com.cognara.app.agent
 
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 import java.util.zip.InflaterInputStream
+import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -14,11 +17,30 @@ import okhttp3.Request
  * PDF support is deliberately basic (FlateDecode streams + Tj/TJ text
  * operators); scanned or custom-encoded PDFs may yield "" and the UI
  * says so instead of pretending.
+ *
+ * Office / ebook formats (docx / pptx / xlsx / epub) are zip containers:
+ * text is pulled from their XML parts with bounded reads (zip-bomb caps
+ * below). Legacy binary doc/ppt/xls are NOT supported and yield "".
+ * Images and audio/video are not text-extracted at all — the knowledge
+ * base archives the file itself (see [mediaKind] / [mediaSource]) and the
+ * user transcribes or notes by hand; there is no built-in OCR or speech
+ * transcription, and the UI says so.
  */
 object MaterialImport {
 
     private const val MAX_CHARS = 200_000
     private const val MAX_URL_CHARS = 20_000
+
+    /** Cap for one uncompressed zip entry read during office/epub parsing. */
+    private const val MAX_ENTRY_BYTES = 16 * 1024 * 1024
+    private const val MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
+    private const val MAX_ZIP_ENTRIES = 2_000
+
+    /** UI-side cap for a single archived image/audio/video material file. */
+    const val MAX_MEDIA_BYTES = 256L * 1024 * 1024
+
+    /** UI-side cap for a single text/office/pdf material file. */
+    const val MAX_FILE_BYTES = 64L * 1024 * 1024
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -29,13 +51,69 @@ object MaterialImport {
         val ext = name.substringAfterLast('.', "").lowercase()
         return when (ext) {
             "pdf" -> extractPdfText(bytes)
+            "docx" -> extractDocxText(bytes)
+            "pptx" -> extractPptxText(bytes)
+            "xlsx" -> extractXlsxText(bytes)
+            "epub" -> extractEpubText(bytes)
+            "html", "htm" -> htmlToText(decodeText(bytes))
             "txt", "md", "markdown", "csv", "json", "log", "text", "" -> decodeText(bytes)
+            // Legacy binary Office and archived media have no text to extract.
+            "doc", "ppt", "xls" -> ""
             else -> {
-                val text = decodeText(bytes)
-                if (printableRatio(text) > 0.85) text else ""
+                if (mediaKind(name) != null) {
+                    ""
+                } else {
+                    val text = decodeText(bytes)
+                    if (printableRatio(text) > 0.85) text else ""
+                }
             }
         }.take(MAX_CHARS)
     }
+
+    /* ---------------- archived media (image / audio / video) ---------------- */
+
+    enum class MediaKind(val label: String) {
+        IMAGE("图片材料"),
+        AUDIO("音频材料"),
+        VIDEO("视频材料"),
+    }
+
+    private val imageExts = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif")
+    private val audioExts = setOf("mp3", "m4a", "aac", "wav", "ogg", "opus", "flac", "amr", "wma")
+    private val videoExts = setOf("mp4", "mov", "mkv", "webm", "avi", "3gp", "m4v")
+
+    /** Media kind for a file name, or null when it is not image/audio/video. */
+    fun mediaKind(name: String): MediaKind? =
+        when (name.substringAfterLast('.', "").lowercase()) {
+            in imageExts -> MediaKind.IMAGE
+            in audioExts -> MediaKind.AUDIO
+            in videoExts -> MediaKind.VIDEO
+            else -> null
+        }
+
+    /**
+     * KnowledgeDoc.source value for an archived media file. The relative
+     * path (under filesDir, e.g. "materials/<id>.jpg") rides after an
+     * internal marker so no schema change is needed; [displaySource]
+     * strips the marker for display.
+     */
+    fun mediaSource(kind: MediaKind, fileName: String, relativePath: String): String =
+        "${kind.label} · $fileName · COGNARA_MEDIA:$relativePath"
+
+    fun mediaPathFromSource(source: String): String? =
+        source.substringAfter("COGNARA_MEDIA:", "")
+            .trim()
+            .takeWhile { !it.isWhitespace() }
+            .ifBlank { null }
+
+    fun mediaKindFromSource(source: String): MediaKind? {
+        val path = mediaPathFromSource(source) ?: return null
+        return mediaKind(path) ?: MediaKind.entries.firstOrNull { source.startsWith(it.label) }
+    }
+
+    /** Source label with the internal media marker removed. */
+    fun displaySource(source: String): String =
+        source.substringBefore(" · COGNARA_MEDIA:").trim()
 
     private fun decodeText(bytes: ByteArray): String {
         val utf8 = bytes.toString(Charsets.UTF_8)
@@ -176,6 +254,289 @@ object MaterialImport {
         }
     }
 
+    /* ---------------- Office / EPUB (zip + XML) ---------------- */
+
+    /**
+     * Read selected zip entries with hard caps. Keys are normalized entry
+     * paths (forward slashes); lookup is case-insensitive via [zipEntry].
+     * Returns an empty map for non-zip input instead of throwing.
+     */
+    private fun readZipEntries(
+        bytes: ByteArray,
+        keep: (String) -> Boolean,
+    ): Map<String, ByteArray> {
+        val entries = linkedMapOf<String, ByteArray>()
+        var total = 0L
+        runCatching {
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                var scanned = 0
+                var entry = zip.nextEntry
+                while (entry != null && scanned < MAX_ZIP_ENTRIES) {
+                    scanned++
+                    val path = entry.name.replace('\\', '/').trimStart('/')
+                    if (!entry.isDirectory && keep(path.lowercase())) {
+                        val data = readCapped(zip, MAX_ENTRY_BYTES)
+                        total += data.size
+                        if (total > MAX_ZIP_TOTAL_BYTES) break
+                        entries[path] = data
+                    }
+                    entry = zip.nextEntry
+                }
+            }
+        }
+        return entries
+    }
+
+    private fun readCapped(input: ZipInputStream, cap: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (out.size() <= cap) {
+            val read = input.read(buffer, 0, minOf(buffer.size, cap + 1 - out.size()))
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private fun zipEntry(entries: Map<String, ByteArray>, path: String): ByteArray? =
+        entries.entries.firstOrNull { it.key.equals(path, ignoreCase = true) }?.value
+
+    private fun xmlText(bytes: ByteArray?): String =
+        bytes?.let { decodeText(it) } ?: ""
+
+    /** Text runs `<…:t>…</…:t>` (w:t / a:t / plain t), entities decoded. */
+    private val textRunPattern =
+        Regex("""<(?:[A-Za-z0-9_]+:)?t(?:\s[^>]*)?>(.*?)</(?:[A-Za-z0-9_]+:)?t>""", RegexOption.DOT_MATCHES_ALL)
+
+    private fun textRuns(xml: String): List<String> =
+        textRunPattern.findAll(xml).map { decodeEntities(it.groupValues[1]) }.toList()
+
+    /** Paragraph lines: split on `</…:p>`, join the runs inside each. */
+    private fun paragraphLines(xml: String): List<String> {
+        val withTabs = xml
+            .replace(Regex("""<(?:[A-Za-z0-9_]+:)?tab[^>]*/>"""), "<x:t> </x:t>")
+            .replace(Regex("""<(?:[A-Za-z0-9_]+:)?br[^>]*/>"""), "</x:p>")
+        return withTabs.split(Regex("""</(?:[A-Za-z0-9_]+:)?p>"""))
+            .map { chunk -> textRuns(chunk).joinToString("").trim() }
+            .filter { it.isNotEmpty() }
+    }
+
+    fun extractDocxText(bytes: ByteArray): String {
+        val entries = readZipEntries(bytes) { it.startsWith("word/") && it.endsWith(".xml") }
+        val main = xmlText(zipEntry(entries, "word/document.xml"))
+        if (main.isBlank()) return ""
+        val lines = paragraphLines(main).toMutableList()
+        // Headers / footers / footnotes carry real text too; append them.
+        entries.keys
+            .filter {
+                val name = it.substringAfterLast('/').lowercase()
+                name.startsWith("header") || name.startsWith("footer") ||
+                    name == "footnotes.xml" || name == "endnotes.xml"
+            }
+            .sorted()
+            .forEach { lines += paragraphLines(xmlText(entries[it])) }
+        return lines.joinToString("\n").take(MAX_CHARS)
+    }
+
+    fun extractPptxText(bytes: ByteArray): String {
+        val entries = readZipEntries(bytes) {
+            (it.startsWith("ppt/slides/") || it.startsWith("ppt/notesslides/")) &&
+                it.endsWith(".xml")
+        }
+        fun slideNumber(path: String): Int =
+            path.substringAfterLast('/').filter { it.isDigit() }.toIntOrNull() ?: Int.MAX_VALUE
+        val slides = entries.keys
+            .filter { it.lowercase().startsWith("ppt/slides/") }
+            .sortedBy { slideNumber(it) }
+        if (slides.isEmpty()) return ""
+        val notes = entries.keys
+            .filter { it.lowercase().startsWith("ppt/notesslides/") }
+            .associateBy { slideNumber(it) }
+        val sb = StringBuilder()
+        slides.forEachIndexed { index, path ->
+            val lines = paragraphLines(xmlText(entries[path]))
+            if (lines.isNotEmpty()) {
+                sb.append("【第 ").append(index + 1).append(" 页】\n")
+                sb.append(lines.joinToString("\n")).append('\n')
+            }
+            val noteLines = notes[slideNumber(path)]
+                ?.let { paragraphLines(xmlText(entries[it])) }
+                .orEmpty()
+                .filter { it.toIntOrNull() == null } // drop the slide-number placeholder
+            if (noteLines.isNotEmpty()) {
+                sb.append("备注：").append(noteLines.joinToString("\n")).append('\n')
+            }
+        }
+        return sb.toString().trim().take(MAX_CHARS)
+    }
+
+    fun extractXlsxText(bytes: ByteArray): String {
+        val entries = readZipEntries(bytes) { it.startsWith("xl/") && it.endsWith(".xml") }
+        val sheetPaths = entries.keys
+            .filter {
+                val lower = it.lowercase()
+                lower.startsWith("xl/worksheets/") && lower.endsWith(".xml")
+            }
+            .sortedBy { it.substringAfterLast('/').filter { c -> c.isDigit() }.toIntOrNull() ?: Int.MAX_VALUE }
+        if (sheetPaths.isEmpty()) return ""
+        val sharedStrings = xmlText(zipEntry(entries, "xl/sharedStrings.xml"))
+            .split(Regex("""</(?:[A-Za-z0-9_]+:)?si>"""))
+            .dropLast(1)
+            .map { chunk -> textRuns(chunk).joinToString("") }
+        val sheetNames = xlsxSheetNames(entries)
+        val sb = StringBuilder()
+        sheetPaths.forEachIndexed { index, path ->
+            val rows = xlsxRows(xmlText(entries[path]), sharedStrings)
+            if (rows.isEmpty()) return@forEachIndexed
+            val name = sheetNames[path.substringAfterLast('/').lowercase()]
+                ?: "第 ${index + 1} 表"
+            sb.append("【").append(name).append("】\n")
+            sb.append(rows.joinToString("\n")).append('\n')
+        }
+        return sb.toString().trim().take(MAX_CHARS)
+    }
+
+    /** worksheet file name (lowercase) → sheet display name, via workbook rels. */
+    private fun xlsxSheetNames(entries: Map<String, ByteArray>): Map<String, String> {
+        val workbook = xmlText(zipEntry(entries, "xl/workbook.xml"))
+        val rels = xmlText(zipEntry(entries, "xl/_rels/workbook.xml.rels"))
+        if (workbook.isBlank() || rels.isBlank()) return emptyMap()
+        val targets = mutableMapOf<String, String>()
+        Regex("""<Relationship\b[^>]*>""").findAll(rels).forEach { match ->
+            val id = xmlAttr(match.value, "Id")
+            val target = xmlAttr(match.value, "Target")
+            if (id != null && target != null) targets[id] = target
+        }
+        val names = mutableMapOf<String, String>()
+        Regex("""<(?:[A-Za-z0-9_]+:)?sheet\b[^>]*>""").findAll(workbook).forEach { match ->
+            val name = xmlAttr(match.value, "name")?.let { decodeEntities(it) }
+            val relId = xmlAttr(match.value, "r:id") ?: xmlAttr(match.value, "id")
+            val target = relId?.let { targets[it] }
+            if (name != null && target != null) {
+                names[target.substringAfterLast('/').lowercase()] = name
+            }
+        }
+        return names
+    }
+
+    private fun xlsxRows(xml: String, sharedStrings: List<String>): List<String> {
+        val rowPattern = Regex(
+            """<(?:[A-Za-z0-9_]+:)?row\b[^>]*>(.*?)</(?:[A-Za-z0-9_]+:)?row>""",
+            RegexOption.DOT_MATCHES_ALL,
+        )
+        val cellPattern = Regex(
+            """<(?:[A-Za-z0-9_]+:)?c\b([^>]*?)(?:/>|>(.*?)</(?:[A-Za-z0-9_]+:)?c>)""",
+            RegexOption.DOT_MATCHES_ALL,
+        )
+        val valuePattern = Regex(
+            """<(?:[A-Za-z0-9_]+:)?v>(.*?)</(?:[A-Za-z0-9_]+:)?v>""",
+            RegexOption.DOT_MATCHES_ALL,
+        )
+        fun cellText(attrs: String, inner: String?): String {
+            if (inner.isNullOrBlank()) return ""
+            val type = xmlAttr(attrs, "t") ?: ""
+            val rawValue = valuePattern.find(inner)?.groupValues?.get(1)?.trim()
+            return when (type) {
+                "s" -> rawValue?.toIntOrNull()
+                    ?.let { sharedStrings.getOrNull(it) } ?: ""
+                "inlineStr" -> textRuns(inner).joinToString("")
+                "str", "e" -> decodeEntities(rawValue ?: textRuns(inner).joinToString(""))
+                "b" -> if (rawValue == "1") "TRUE" else "FALSE"
+                else -> decodeEntities(rawValue ?: "")
+            }.trim()
+        }
+        val rows = mutableListOf<String>()
+        val rowChunks = rowPattern.findAll(xml).map { it.groupValues[1] }.toList()
+        val chunks = rowChunks.ifEmpty { listOf(xml) }
+        chunks.forEach { chunk ->
+            val cells = cellPattern.findAll(chunk)
+                .map { cellText(it.groupValues[1], it.groupValues.getOrNull(2)) }
+                .toList()
+            val line = cells.joinToString("\t").trim()
+            if (line.isNotBlank()) rows += line
+        }
+        return rows
+    }
+
+    fun extractEpubText(bytes: ByteArray): String {
+        val entries = readZipEntries(bytes) {
+            it.endsWith(".xml") || it.endsWith(".opf") || it.endsWith(".xhtml") ||
+                it.endsWith(".html") || it.endsWith(".htm")
+        }
+        if (entries.isEmpty()) return ""
+        val container = xmlText(zipEntry(entries, "META-INF/container.xml"))
+        val opfPath = Regex("""full-path\s*=\s*"([^"]+)"""").find(container)
+            ?.groupValues?.get(1)
+            ?: entries.keys.firstOrNull { it.lowercase().endsWith(".opf") }
+        val orderedPaths = mutableListOf<String>()
+        var bookTitle = ""
+        if (opfPath != null) {
+            val opf = xmlText(zipEntry(entries, opfPath))
+            bookTitle = Regex(
+                """<(?:[A-Za-z0-9_]+:)?title[^>]*>(.*?)</(?:[A-Za-z0-9_]+:)?title>""",
+                RegexOption.DOT_MATCHES_ALL,
+            ).find(opf)?.groupValues?.get(1)?.let { decodeEntities(it).trim() } ?: ""
+            val manifest = mutableMapOf<String, String>()
+            Regex("""<(?:[A-Za-z0-9_]+:)?item\b[^>]*>""").findAll(opf).forEach { match ->
+                val id = xmlAttr(match.value, "id")
+                val href = xmlAttr(match.value, "href")
+                if (id != null && href != null) manifest[id] = href
+            }
+            val opfDir = opfPath.substringBeforeLast('/', "")
+            Regex("""<(?:[A-Za-z0-9_]+:)?itemref\b[^>]*>""").findAll(opf).forEach { match ->
+                val href = xmlAttr(match.value, "idref")?.let { manifest[it] } ?: return@forEach
+                orderedPaths += resolveZipPath(opfDir, href)
+            }
+        }
+        val paths = orderedPaths.ifEmpty {
+            entries.keys
+                .filter {
+                    val lower = it.lowercase()
+                    lower.endsWith(".xhtml") || lower.endsWith(".html") || lower.endsWith(".htm")
+                }
+                .sorted()
+        }
+        val sb = StringBuilder()
+        if (bookTitle.isNotBlank()) sb.append(bookTitle).append("\n\n")
+        paths.forEach { path ->
+            val raw = xmlText(zipEntry(entries, path))
+            if (raw.isBlank()) return@forEach
+            val withoutHead = raw
+                .replace(Regex("""(?is)<head.*?</head>"""), " ")
+                .replace(Regex("""(?is)<title.*?</title>"""), " ")
+            val text = htmlToText(withoutHead)
+            if (text.isNotBlank()) sb.append(text).append("\n\n")
+            if (sb.length > MAX_CHARS) return sb.toString().trim().take(MAX_CHARS)
+        }
+        return sb.toString().trim().take(MAX_CHARS)
+    }
+
+    private fun xmlAttr(tag: String, name: String): String? =
+        Regex("""\b${Regex.escape(name)}\s*=\s*"([^"]*)"""").find(tag)?.groupValues?.get(1)
+            ?: Regex("""\b${Regex.escape(name)}\s*=\s*'([^']*)'""").find(tag)?.groupValues?.get(1)
+
+    /** Resolve [href] against [baseDir] inside a zip, normalizing `.`/`..`. */
+    private fun resolveZipPath(baseDir: String, href: String): String {
+        val decoded = runCatching {
+            URLDecoder.decode(href.replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(href)
+        val clean = decoded.substringBefore('#')
+        val joined = when {
+            clean.startsWith("/") -> clean.trimStart('/')
+            baseDir.isBlank() -> clean
+            else -> "$baseDir/$clean"
+        }
+        val segments = mutableListOf<String>()
+        joined.split('/').forEach { segment ->
+            when (segment) {
+                "", "." -> Unit
+                ".." -> if (segments.isNotEmpty()) segments.removeAt(segments.lastIndex)
+                else -> segments += segment
+            }
+        }
+        return segments.joinToString("/")
+    }
+
     /* ---------------- URL fetching ---------------- */
 
     /** Fetch a page and return its readable text (tags/scripts stripped). */
@@ -221,20 +582,28 @@ object MaterialImport {
             .joinToString("\n")
     }
 
-    private fun decodeEntities(text: String): String {
-        var result = text
-            .replace("&nbsp;", " ")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-        result = Regex("&#(\\d+);").replace(result) { match ->
-            match.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: match.value
+    /** Single-pass HTML/XML entity decoding (also used by WebResearch). */
+    fun decodeEntities(text: String): String =
+        Regex("""&(#x[0-9A-Fa-f]+|#\d+|[A-Za-z]+);""").replace(text) { match ->
+            when (val entity = match.groupValues[1]) {
+                "nbsp" -> " "
+                "lt" -> "<"
+                "gt" -> ">"
+                "quot" -> "\""
+                "apos" -> "'"
+                "amp" -> "&"
+                else -> when {
+                    entity.startsWith("#x") ->
+                        entity.drop(2).toIntOrNull(16)?.let { codePointToString(it) }
+                            ?: match.value
+                    entity.startsWith("#") ->
+                        entity.drop(1).toIntOrNull()?.let { codePointToString(it) }
+                            ?: match.value
+                    else -> match.value
+                }
+            }
         }
-        result = Regex("&#x([0-9A-Fa-f]+);").replace(result) { match ->
-            match.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: match.value
-        }
-        return result.replace("&amp;", "&")
-    }
+
+    private fun codePointToString(codePoint: Int): String? =
+        if (codePoint in 0..0x10FFFF) String(Character.toChars(codePoint)) else null
 }

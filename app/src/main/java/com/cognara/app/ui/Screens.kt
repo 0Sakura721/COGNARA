@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,13 +63,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.cognara.app.data.AttemptRecord
 import com.cognara.app.data.Course
 import com.cognara.app.data.OutlineItem
 import com.cognara.app.data.Providers
 import com.cognara.app.data.SceneType
 import com.cognara.app.engine.Exporter
 import com.cognara.app.engine.PptxExporter
+import com.cognara.app.engine.ReportImage
 import com.cognara.app.engine.ZipExporter
+import com.cognara.app.net.ModelConfigValidator
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -88,11 +92,13 @@ fun CoursesScreen(
     onCreateEntry: (String) -> Unit = {},
 ) {
     val courses by viewModel.courses.collectAsState()
+    val docs by viewModel.docs.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var deleteTarget by remember { mutableStateOf<Course?>(null) }
-    var query by remember { mutableStateOf("") }
-    var heroTopic by remember { mutableStateOf("") }
+    var classroomZipTarget by remember { mutableStateOf<Course?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var heroTopic by rememberSaveable { mutableStateOf("") }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -334,13 +340,42 @@ fun CoursesScreen(
                 course = course,
                 onOpen = { onOpenCourse(course) },
                 onDelete = { deleteTarget = course },
-                onExportMarkdown = { shareText(context, course.title, Exporter.toMarkdown(course)) },
-                onExportJson = { shareText(context, course.title, Exporter.toJson(course)) },
+                onExportMarkdown = {
+                    exportCourseText(context, scope, viewModel, course, markdown = true)
+                },
+                onExportJson = {
+                    exportCourseText(context, scope, viewModel, course, markdown = false)
+                },
                 onExportZip = { exportCourseZip(context, scope, viewModel, course) },
                 onExportPptx = { exportCoursePptx(context, scope, viewModel, course) },
+                onExportHtml = { viewModel.exportHtml(context, course) },
+                onExportVideo = { viewModel.exportVideo(context, course) },
+                onExportClassroomZip = { classroomZipTarget = course },
             )
         }
         item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(14.dp)) }
+    }
+
+    classroomZipTarget?.let { course ->
+        AlertDialog(
+            onDismissRequest = { classroomZipTarget = null },
+            title = { Text("导出课堂 ZIP") },
+            text = {
+                Text(
+                    "完整包会包含课程内容、本课作答记录，以及知识库里的全部 " +
+                        "${docs.size} 份材料。分享前请确认材料里没有不想外发的内容。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.exportClassroomZip(context, course)
+                    classroomZipTarget = null
+                }) { Text("导出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { classroomZipTarget = null }) { Text("取消") }
+            },
+        )
     }
 
     deleteTarget?.let { course ->
@@ -397,6 +432,48 @@ fun exportCoursePptx(
     }
 }
 
+/** Markdown/JSON serialization off the main thread (large courses janked). */
+fun exportCourseText(
+    context: android.content.Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    viewModel: CognaraViewModel,
+    course: Course,
+    markdown: Boolean,
+) {
+    scope.launch {
+        val text = withContext(Dispatchers.Default) {
+            runCatching {
+                if (markdown) Exporter.toMarkdown(course) else Exporter.toJson(course)
+            }.getOrNull()
+        }
+        if (text.isNullOrBlank()) {
+            viewModel.showMessage(if (markdown) "导出 Markdown 失败" else "导出 JSON 失败")
+        } else {
+            shareText(context, course.title, text)
+        }
+    }
+}
+
+/** Render + share the after-class report PNG off the main thread. */
+fun shareReportImage(
+    context: android.content.Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    viewModel: CognaraViewModel,
+    course: Course,
+    attempts: List<AttemptRecord>,
+) {
+    scope.launch {
+        val data = ReportImage.buildData(course, attempts)
+        val bytes = withContext(Dispatchers.Default) {
+            runCatching { ReportImage.renderPng(data) }.getOrNull()
+        }
+        val ok = bytes != null && bytes.isNotEmpty() && shareExportFile(
+            context, ReportImage.fileName(data), bytes, "image/png",
+        )
+        if (!ok) viewModel.showMessage("生成课后报告图失败")
+    }
+}
+
 @Composable
 fun CourseCard(
     course: Course,
@@ -406,6 +483,9 @@ fun CourseCard(
     onExportJson: () -> Unit,
     onExportZip: () -> Unit = {},
     onExportPptx: () -> Unit = {},
+    onExportHtml: () -> Unit = {},
+    onExportVideo: () -> Unit = {},
+    onExportClassroomZip: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Card(
@@ -426,6 +506,18 @@ fun CourseCard(
                     Box {
                         IconAction("list", "更多") { menuOpen = true }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("导出离线 HTML") },
+                                onClick = { menuOpen = false; onExportHtml() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出 MP4 视频（无声）") },
+                                onClick = { menuOpen = false; onExportVideo() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出课堂 ZIP（含材料与记录）") },
+                                onClick = { menuOpen = false; onExportClassroomZip() },
+                            )
                             DropdownMenuItem(
                                 text = { Text("导出 ZIP 课程包") },
                                 onClick = { menuOpen = false; onExportZip() },
@@ -544,17 +636,20 @@ fun CreateScreen(
     val streamPreview by viewModel.streamPreview.collectAsState()
     val hasKey by viewModel.hasKey.collectAsState()
     val docs by viewModel.docs.collectAsState()
+    val researchNote by viewModel.researchNote.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var mode by remember(prefillKey) {
+    var mode by rememberSaveable(prefillKey) {
         mutableStateOf(if (initialEntry == "workbench") 1 else 0)
     }
-    var topic by remember(prefillKey) { mutableStateOf(initialTopic) }
-    var material by remember(prefillKey) { mutableStateOf("") }
-    var linkUrl by remember(prefillKey) { mutableStateOf("") }
-    var showLinkRow by remember(prefillKey) { mutableStateOf(initialEntry == "link") }
-    var showKnowledge by remember(prefillKey) { mutableStateOf(initialEntry == "knowledge") }
+    var topic by rememberSaveable(prefillKey) { mutableStateOf(initialTopic) }
+    var material by rememberSaveable(prefillKey) { mutableStateOf("") }
+    var linkUrl by rememberSaveable(prefillKey) { mutableStateOf("") }
+    var showLinkRow by rememberSaveable(prefillKey) { mutableStateOf(initialEntry == "link") }
+    var showKnowledge by rememberSaveable(prefillKey) { mutableStateOf(initialEntry == "knowledge") }
+    // Opt-in web research before generation; off by default.
+    var useResearch by rememberSaveable { mutableStateOf(false) }
     var showKnowledgeScreen by remember { mutableStateOf(false) }
     var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val materialFocus = remember { FocusRequester() }
@@ -571,10 +666,13 @@ fun CreateScreen(
                 if (bytes == null) {
                     viewModel.showMessage("导入失败：读不到文件内容")
                 } else {
-                    viewModel.importMaterial(name, bytes, "创建导入")
-                    val text = runCatching { bytes.decodeToString() }.getOrNull()
-                    val looksText = text != null &&
+                    viewModel.importMaterial(name, bytes, "创建导入", notify = false)
+                    val text = withContext(Dispatchers.Default) {
+                        runCatching { bytes.decodeToString() }.getOrNull()
+                    }
+                    val looksText = text != null && withContext(Dispatchers.Default) {
                         text.count { it.code < 32 && it !in "\n\r\t" } < text.length / 20 + 1
+                    }
                     if (looksText && !text.isNullOrBlank()) {
                         material = (material.trim() + "\n\n【文件：$name】\n" + text.take(12000)).trim()
                         viewModel.showMessage("已导入「$name」，内容已填入学习材料并存入知识库")
@@ -771,6 +869,30 @@ fun CreateScreen(
             }
         }
 
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SwitchRow(
+                    "联网调研",
+                    "生成前先联网搜索主题，资料会拼入学习材料并标注来源；搜不到时自动降级为仅用你的材料",
+                    useResearch,
+                ) { value -> useResearch = value }
+                if (useResearch && topic.isBlank()) {
+                    Text(
+                        "先填上方主题，联网调研才会搜索；主题为空时本次会跳过调研。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                researchNote?.let { note ->
+                    Text(
+                        note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
         OutlinedTextField(
             value = material,
             onValueChange = { material = it },
@@ -782,7 +904,7 @@ fun CreateScreen(
         )
 
         Button(
-            onClick = { viewModel.generateOutline(topic, effectiveMaterial) },
+            onClick = { viewModel.generateOutline(topic, effectiveMaterial, useResearch) },
             enabled = busy == null && !generating,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -933,7 +1055,9 @@ fun CreateScreen(
                     }
                     Button(
                         onClick = {
-                            viewModel.generateCourse(topic, effectiveMaterial, current) { course ->
+                            viewModel.generateCourse(
+                                topic, effectiveMaterial, current, useResearch,
+                            ) { course ->
                                 onOpenCourse(course)
                             }
                         },
@@ -1051,17 +1175,18 @@ fun studyStreakDays(attemptTimes: List<Long>): Int {
         return cal.timeInMillis
     }
     val days = attemptTimes.map { dayKey(it) }.toSet()
-    val today = dayKey(System.currentTimeMillis())
-    val oneDay = 24L * 60 * 60 * 1000
-    var cursor = when {
-        today in days -> today
-        today - oneDay in days -> today - oneDay
-        else -> return 0
+    // Step by calendar days, not fixed 24h: across a DST transition a fixed
+    // step lands at 23:00/01:00 and the day key stops matching.
+    val cursor = Calendar.getInstance()
+    cursor.timeInMillis = dayKey(System.currentTimeMillis())
+    if (cursor.timeInMillis !in days) {
+        cursor.add(Calendar.DAY_OF_YEAR, -1)
+        if (cursor.timeInMillis !in days) return 0
     }
     var streak = 0
-    while (cursor in days) {
+    while (cursor.timeInMillis in days) {
         streak++
-        cursor -= oneDay
+        cursor.add(Calendar.DAY_OF_YEAR, -1)
     }
     return streak
 }
@@ -1071,6 +1196,8 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
     val attempts by viewModel.attempts.collectAsState()
     val courses by viewModel.courses.collectAsState()
     val docs by viewModel.docs.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showKnowledge by remember { mutableStateOf(false) }
 
     if (showKnowledge) {
@@ -1190,13 +1317,30 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            OutlinedButton(
-                                onClick = { onOpenCourse(reportCourse) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                CognaraIcon("play", size = 16.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(if (reportCourse.completed) "再学一遍" else "继续这节课")
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = { onOpenCourse(reportCourse) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    CognaraIcon("play", size = 16.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(if (reportCourse.completed) "再学一遍" else "继续这节课")
+                                }
+                                Button(
+                                    onClick = {
+                                        shareReportImage(
+                                            context, scope, viewModel, reportCourse, attempts,
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    CognaraIcon(
+                                        "upload", size = 16.dp,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("分享报告图")
+                                }
                             }
                         }
                     }
@@ -1278,12 +1422,20 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
                         progress = { course.mastery / 100f },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        "学习时长 ${formatStudyDuration(course.studySeconds)}" +
-                            if (course.completed) " · 已完成" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "学习时长 ${formatStudyDuration(course.studySeconds)}" +
+                                if (course.completed) " · 已完成" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                shareReportImage(context, scope, viewModel, course, attempts)
+                            },
+                        ) { Text("分享报告图") }
+                    }
                 }
             }
         }
@@ -1364,6 +1516,10 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
     val settings by viewModel.settings.collectAsState()
     val hasKey by viewModel.hasKey.collectAsState()
     val courses by viewModel.courses.collectAsState()
+    val usage by viewModel.usage.collectAsState()
+    val connectionTest by viewModel.connectionTest.collectAsState()
+    val docs by viewModel.docs.collectAsState()
+    var classroomZipTarget by remember { mutableStateOf<Course?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -1373,6 +1529,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
     var sceneModel by remember(settings.sceneModel) { mutableStateOf(settings.sceneModel) }
     var discussionModel by remember(settings.discussionModel) { mutableStateOf(settings.discussionModel) }
     var apiKeyInput by remember { mutableStateOf("") }
+    var showValidation by remember { mutableStateOf(false) }
     var teacherName by remember(settings.teacherName) { mutableStateOf(settings.teacherName) }
     var ttsRate by remember(settings.ttsRate) { mutableStateOf(settings.ttsRate) }
     var ttsPitch by remember(settings.ttsPitch) { mutableStateOf(settings.ttsPitch) }
@@ -1446,11 +1603,19 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     }
                 }
             }
+            val baseUrlError = ModelConfigValidator.validateBaseUrl(baseUrl)
+            val modelError = ModelConfigValidator.validateModel(model)
             OutlinedTextField(
                 value = baseUrl,
                 onValueChange = { baseUrl = it },
                 label = { Text("接口地址 Base URL") },
                 singleLine = true,
+                isError = baseUrlError != null && (showValidation || baseUrl.isNotBlank()),
+                supportingText = {
+                    if (baseUrlError != null && (showValidation || baseUrl.isNotBlank())) {
+                        Text(baseUrlError)
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -1458,15 +1623,66 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 onValueChange = { model = it },
                 label = { Text("主模型名称") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = {
-                    viewModel.updateSettings { it.copy(baseUrl = baseUrl.trim(), model = model.trim()) }
-                    viewModel.showMessage("模型配置已保存")
+                isError = modelError != null && (showValidation || model.isNotBlank()),
+                supportingText = {
+                    if (modelError != null && (showValidation || model.isNotBlank())) {
+                        Text(modelError)
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("保存模型配置") }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = {
+                        showValidation = true
+                        val error = ModelConfigValidator.validate(baseUrl, model)
+                        if (error != null) {
+                            viewModel.showMessage("模型配置没保存：$error")
+                        } else {
+                            viewModel.updateSettings {
+                                it.copy(baseUrl = baseUrl.trim(), model = model.trim())
+                            }
+                            viewModel.showMessage("模型配置已保存")
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("保存模型配置") }
+                OutlinedButton(
+                    onClick = {
+                        showValidation = true
+                        viewModel.testModelConnection(baseUrl, model, apiKeyInput)
+                    },
+                    enabled = !connectionTest.testing,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (connectionTest.testing) {
+                        CircularProgressIndicator(Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("测试中…")
+                    } else {
+                        CognaraIcon("check", size = 16.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("测试连接")
+                    }
+                }
+            }
+            connectionTest.result?.let { result ->
+                Text(
+                    result.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (result.ok) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+            }
+            Text(
+                "测试连接会用上方地址、模型和 Key（刚填未保存的也算）发一个最小请求，" +
+                    "只测可用性，不生成课堂内容。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             OutlinedTextField(
                 value = apiKeyInput,
                 onValueChange = { apiKeyInput = it },
@@ -1491,6 +1707,29 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     ) { Text("清除 Key") }
                 }
             }
+        }
+
+        SettingsSection("模型用量（估算）", "target") {
+            Text(
+                "请求次数为实际计数；token 按字符数粗估（中文约 1 字 1 token、" +
+                    "英文约 4 字符 1 token），与服务商账单会有出入，仅供参考。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                StatCard("请求次数", "${usage.requests}", Modifier.weight(1f))
+                StatCard("输入 token（估）", "${usage.inputTokens}", Modifier.weight(1f))
+                StatCard("输出 token（估）", "${usage.outputTokens}", Modifier.weight(1f))
+            }
+            Text(
+                "合计约 ${usage.totalTokens} token（估算）",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            OutlinedButton(
+                onClick = { viewModel.clearUsage() },
+                enabled = usage.requests > 0,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("清零用量统计") }
         }
 
         SettingsSection("模型按步骤路由", "target") {
@@ -1635,7 +1874,8 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
 
         SettingsSection("数据", "download") {
             Text(
-                "课程与记录只保存在本机。ZIP 课程包可完整迁移，PPTX 可在电脑上放映。",
+                "课程与记录只保存在本机。离线 HTML 可在浏览器打开，MP4 为无声视频，" +
+                    "课堂 ZIP 含材料与作答记录，PPTX 可在电脑上放映。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1675,12 +1915,32 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                             Text("PPTX")
                         }
                     }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        TextButton(onClick = { viewModel.exportHtml(context, course) }) {
+                            Text("离线 HTML")
+                        }
+                        TextButton(onClick = { viewModel.exportVideo(context, course) }) {
+                            Text("MP4 视频（无声）")
+                        }
+                        TextButton(onClick = { classroomZipTarget = course }) {
+                            Text("课堂 ZIP（含材料与记录）")
+                        }
+                    }
                 }
             }
             OutlinedButton(
                 onClick = {
-                    val all = courses.joinToString("\n") { Exporter.toJson(it) }
-                    shareText(context, "COGNARA 全部课程备份", all.ifBlank { "暂无课程" })
+                    // Serialize off the main thread; all courses can be large.
+                    scope.launch {
+                        val all = withContext(Dispatchers.Default) {
+                            courses.joinToString("\n") { Exporter.toJson(it) }
+                        }
+                        shareText(context, "COGNARA 全部课程备份", all.ifBlank { "暂无课程" })
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -1709,6 +1969,28 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
             )
         }
         Spacer(Modifier.height(16.dp))
+    }
+
+    classroomZipTarget?.let { course ->
+        AlertDialog(
+            onDismissRequest = { classroomZipTarget = null },
+            title = { Text("导出课堂 ZIP") },
+            text = {
+                Text(
+                    "完整包会包含课程内容、本课作答记录，以及知识库里的全部 " +
+                        "${docs.size} 份材料。分享前请确认材料里没有不想外发的内容。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.exportClassroomZip(context, course)
+                    classroomZipTarget = null
+                }) { Text("导出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { classroomZipTarget = null }) { Text("取消") }
+            },
+        )
     }
 }
 

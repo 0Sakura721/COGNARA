@@ -1,12 +1,25 @@
 package com.cognara.app.engine
 
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import com.cognara.app.data.AttemptRecord
 import com.cognara.app.data.Course
+import com.cognara.app.data.KnowledgeDoc
 import com.cognara.app.data.Scene
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Course package export/import: a zip holding course.json + course.md. */
 object ZipExporter {
@@ -322,5 +335,233 @@ object PptxExporter {
                 "</p:spTree></p:cSld>" +
                 "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>",
         )
+    }
+}
+
+/**
+ * File-level export entry points for the export menu (wired by the UI layer).
+ *
+ * Saving model: the returned [File] lives in `filesDir/Downloads/` (covered
+ * by file_paths.xml, so the existing FileProvider share flow can share it),
+ * and on Android 10+ a copy is also published into the system Downloads
+ * collection through MediaStore — no storage permission needed. On older
+ * versions only the app-private copy exists. All functions do their IO on
+ * [Dispatchers.IO] and return null / false instead of throwing.
+ */
+object ExportFiles {
+
+    /**
+     * Save the offline HTML export (see [HtmlExport]) to Downloads.
+     * Returns the shareable file, or null when writing failed.
+     */
+    suspend fun saveHtml(context: Context, course: Course): File? {
+        val bytes = withContext(Dispatchers.Default) {
+            HtmlExport.html(course).toByteArray(Charsets.UTF_8)
+        }
+        return saveBytes(context, safeName(course.title) + ".html", bytes, "text/html")
+    }
+
+    /**
+     * Complete classroom package: course.json + course.md + course.html +
+     * material texts under materials/ + attempts (attempts.json for machines,
+     * attempts.md for humans) + manifest.txt. [attempts] may be the full
+     * attempt list — records for other courses are filtered out here.
+     * [docs] are included as passed (the caller decides which materials
+     * belong to this course). Pure CPU work; call off the main thread.
+     */
+    fun fullZip(
+        course: Course,
+        attempts: List<AttemptRecord>,
+        docs: List<KnowledgeDoc>,
+    ): ByteArray {
+        val ownAttempts = attempts.filter { it.courseId == course.id || it.courseId.isBlank() }
+            .sortedBy { it.at }
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            fun entry(name: String, text: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            // course.json first so ZipExporter.import keeps working on this zip.
+            entry("course.json", Exporter.toJson(course))
+            entry("course.md", Exporter.toMarkdown(course))
+            entry("course.html", HtmlExport.html(course))
+            docs.forEachIndexed { index, doc ->
+                val fileName = "materials/" + (index + 1).toString().padStart(2, '0') +
+                    "-" + safeName(doc.title.ifBlank { "未命名资料" }) + ".txt"
+                entry(
+                    fileName,
+                    buildString {
+                        append(doc.title.ifBlank { "未命名资料" }).append('\n')
+                        append("文件夹：").append(doc.folder.ifBlank { "默认文件夹" }).append('\n')
+                        if (doc.source.isNotBlank()) {
+                            append("来源：").append(displaySource(doc.source)).append('\n')
+                        }
+                        append('\n').append(doc.content).append('\n')
+                    },
+                )
+            }
+            entry("attempts.json", attemptsJson(course, ownAttempts))
+            entry("attempts.md", attemptsMarkdown(course, ownAttempts))
+            entry(
+                "manifest.txt",
+                buildString {
+                    append("COGNARA 课堂完整包\n")
+                    append("课程：").append(course.title).append('\n')
+                    append("场景：").append(course.scenes.size).append(" 个\n")
+                    append("材料：").append(docs.size).append(" 份（materials/）\n")
+                    append("作答记录：").append(ownAttempts.size).append(" 条（attempts.json / attempts.md）\n")
+                    append("course.json 可重新导入 COGNARA；course.html 可离线打开学习。\n")
+                },
+            )
+        }
+        return out.toByteArray()
+    }
+
+    /** Save [fullZip] to Downloads; returns the shareable file or null. */
+    suspend fun saveFullZip(
+        context: Context,
+        course: Course,
+        attempts: List<AttemptRecord>,
+        docs: List<KnowledgeDoc>,
+    ): File? {
+        val bytes = withContext(Dispatchers.Default) {
+            runCatching { fullZip(course, attempts, docs) }.getOrNull()
+        } ?: return null
+        return saveBytes(context, safeName(course.title) + "-完整包.zip", bytes, "application/zip")
+    }
+
+    /**
+     * Write [bytes] into the app Downloads folder and publish a copy to the
+     * system Downloads collection (Android 10+). Returns the app file.
+     */
+    suspend fun saveBytes(
+        context: Context,
+        fileName: String,
+        bytes: ByteArray,
+        mimeType: String,
+    ): File? = withContext(Dispatchers.IO) {
+        val file = runCatching {
+            val dir = File(context.filesDir, "Downloads").apply { mkdirs() }
+            uniqueFile(dir, fileName).apply { writeBytes(bytes) }
+        }.getOrNull() ?: return@withContext null
+        publishToDownloads(context, file, mimeType)
+        file
+    }
+
+    /**
+     * Publish an existing app file into the system Downloads collection via
+     * MediaStore (Android 10+; returns false on older versions or on any
+     * failure — the app-private file remains usable either way).
+     */
+    suspend fun publishToDownloads(context: Context, file: File, mimeType: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext false
+            runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return@runCatching false
+                val copied = runCatching {
+                    resolver.openOutputStream(uri)?.use { output ->
+                        file.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("no output stream")
+                    true
+                }.getOrDefault(false)
+                if (!copied) {
+                    resolver.delete(uri, null, null)
+                    return@runCatching false
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            }.getOrDefault(false)
+        }
+
+    /** File-name-safe version of a course/doc title (mirrors the UI helper). */
+    fun safeName(title: String): String =
+        title.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+            .trim('_')
+            .ifBlank { "cognara-course" }
+            .take(48)
+
+    /** App-private Downloads directory holding the returned export files. */
+    fun downloadsDir(context: Context): File =
+        File(context.filesDir, "Downloads").apply { mkdirs() }
+
+    /** First non-existing file for [fileName] inside [dir] ("name-2.ext"…). */
+    fun uniqueFile(dir: File, fileName: String): File {
+        val direct = File(dir, fileName)
+        if (!direct.exists()) return direct
+        val base = fileName.substringBeforeLast('.', fileName)
+        val ext = fileName.substringAfterLast('.', "")
+        var n = 2
+        while (true) {
+            val candidate = File(dir, if (ext.isEmpty()) "$base-$n" else "$base-$n.$ext")
+            if (!candidate.exists()) return candidate
+            n++
+        }
+    }
+
+    /** Strip the internal media-archive marker from a doc source label. */
+    private fun displaySource(source: String): String =
+        source.substringBefore(" · COGNARA_MEDIA:").trim()
+
+    private fun attemptsJson(course: Course, attempts: List<AttemptRecord>): String {
+        val sb = StringBuilder()
+        sb.append("{\n  \"courseId\": ").append(jsonString(course.id))
+        sb.append(",\n  \"courseTitle\": ").append(jsonString(course.title))
+        sb.append(",\n  \"attempts\": [")
+        attempts.forEachIndexed { index, attempt ->
+            if (index > 0) sb.append(',')
+            sb.append("\n    {")
+            sb.append("\"sceneTitle\": ").append(jsonString(attempt.sceneTitle))
+            sb.append(", \"correct\": ").append(attempt.correct)
+            sb.append(", \"total\": ").append(attempt.total)
+            sb.append(", \"at\": ").append(attempt.at)
+            sb.append('}')
+        }
+        if (attempts.isNotEmpty()) sb.append("\n  ")
+        sb.append("]\n}\n")
+        return sb.toString()
+    }
+
+    private fun attemptsMarkdown(course: Course, attempts: List<AttemptRecord>): String {
+        val format = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+        return buildString {
+            append("# 作答记录 · ").append(course.title).append("\n\n")
+            if (attempts.isEmpty()) {
+                append("暂无作答记录。\n")
+            } else {
+                attempts.forEach { attempt ->
+                    append("- ").append(format.format(Date(attempt.at)))
+                        .append(" · ").append(attempt.sceneTitle.ifBlank { "测验" })
+                        .append("：").append(attempt.correct).append(" / ").append(attempt.total)
+                        .append(" 答对\n")
+                }
+            }
+        }
+    }
+
+    private fun jsonString(text: String): String = buildString(text.length + 2) {
+        append('"')
+        for (c in text) {
+            when (c) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (c.code < 0x20) append("\\u%04x".format(c.code)) else append(c)
+            }
+        }
+        append('"')
     }
 }

@@ -14,7 +14,7 @@ COGNARA 是清华大学 THU-MAIC 团队开源项目 [OpenMAIC](https://github.co
 交互仿真用 Compose Canvas 实现，代码与依赖中不存在任何网页视图组件
 （`scripts/quality-check.sh` 在 CI 中强制检查）。
 
-当前版本 **v0.2.0**：界面形态向 OpenMAIC 靠拢约 70%（首页工作台、创建双模式、
+当前版本 **v0.3.0**：界面形态向 OpenMAIC 靠拢约 70%（首页工作台、创建双模式、
 课堂舞台 + 讨论 + 底部控制的布局与信息层级），功能覆盖的诚实对照见
 [PLAN.md](PLAN.md)（32 项中完全已实现 20 项、部分实现 5 项、未做 7 项）。
 
@@ -27,7 +27,7 @@ COGNARA 是清华大学 THU-MAIC 团队开源项目 [OpenMAIC](https://github.co
 每次推送到 `main`，GitHub Actions 会构建并更新 rolling `latest` Release。
 当前为 debug 签名包（固定签名逻辑已预留，配置 `COGNARA_*` Secrets 后自动启用）。
 
-## 功能（v0.2.0）
+## 功能（v0.3.0）
 
 - **首页工作台**：渐变大输入框一句话生成课堂；粘贴材料 / 导入文件 / 导入链接 /
   引用知识库 / Agent 工作台五个入口；课程搜索、断点续播卡、课程网格
@@ -90,7 +90,7 @@ COGNARA 是清华大学 THU-MAIC 团队开源项目 [OpenMAIC](https://github.co
 - JDK 17、Android SDK 35、Gradle 8.9
 - AGP 8.7.3 / Kotlin 2.0.21 / Compose BOM 2024.12.01 / Room 2.6.1
 - `gradle :app:assembleDebug` 出 APK；`test.yml` 跑 lint、单元测试、质量红线与
-  Compose Preview 渲染。v0.2.0 有 35 张 Preview、36 张整屏截图测试与
+  Compose Preview 渲染。v0.3.0 有 43 张 Preview、36 张整屏截图测试与
   47 个核心单元测试用例（不含截图）。
 
 ## 路线图

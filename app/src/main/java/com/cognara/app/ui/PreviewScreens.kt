@@ -707,7 +707,7 @@ private fun KnowledgePreviewContent() {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SourceTag(doc.folder)
                     Text(
-                        "${doc.source} · ${doc.content.length} 字",
+                        "${com.cognara.app.agent.MaterialImport.displaySource(doc.source)} · ${doc.content.length} 字",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1452,3 +1452,153 @@ fun PreviewSettingsLight() = PreviewPage("LIGHT") { SettingsPreviewContent() }
 @Preview(name = "设置-深色", showBackground = true, widthDp = 411, heightDp = 1400)
 @Composable
 fun PreviewSettingsDark() = PreviewPage("DARK") { SettingsPreviewContent() }
+
+/* ---------------- v0.3.0：3D 仿真 / 新动作 / 工作台计划 ---------------- */
+
+@Composable
+private fun Scene3DPreviewContent(simKind: String, title: String, body: String) {
+    Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    Text(
+        body,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Scene3DSim(simKind)
+}
+
+@Preview(name = "3D立方体-浅色", showBackground = true, widthDp = 411, heightDp = 760)
+@Composable
+fun PreviewCube3DLight() = PreviewPage("LIGHT") {
+    Scene3DPreviewContent("cube3d", "3D 仿真：旋转立方体", "Canvas 软件 3D：透视投影、面排序与光照着色，拖动旋转。")
+}
+
+@Preview(name = "3D立方体-深色", showBackground = true, widthDp = 411, heightDp = 760)
+@Composable
+fun PreviewCube3DDark() = PreviewPage("DARK") {
+    Scene3DPreviewContent("cube3d", "3D 仿真：旋转立方体", "深色下同样纯净：面色来自主题色板。")
+}
+
+@Preview(name = "3D分子-浅色", showBackground = true, widthDp = 411, heightDp = 760)
+@Composable
+fun PreviewMolecule3DLight() = PreviewPage("LIGHT") {
+    Scene3DPreviewContent("molecule3d", "3D 仿真：分子球棍模型", "甲烷与水分子可切换，球体按深度排序绘制。")
+}
+
+@Preview(name = "3D地形-深色", showBackground = true, widthDp = 411, heightDp = 760)
+@Composable
+fun PreviewTerrain3DDark() = PreviewPage("DARK") {
+    Scene3DPreviewContent("terrain3d", "3D 仿真：地形网格", "高度场网格按高程着色，拖动观察坡面。")
+}
+
+@Preview(name = "新动作卡片-浅色", showBackground = true, widthDp = 411, heightDp = 900)
+@Composable
+fun PreviewActionCardsLight() = PreviewPage("LIGHT") {
+    Text("Action Engine 新动作", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    Text(
+        "共 17 类动作：新增高亮 / 下划线 / 圈选 / 箭头 / 表格 / 代码行高亮 / 测验提示 / 讨论启动 / 总结卡。",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    SlideScene(
+        scene = Scene(
+            type = SceneType.SLIDE,
+            title = "顶点与对称轴",
+            body = "配方把一般式化为顶点式。",
+            bullets = listOf("对称轴 x = -b/(2a)", "顶点纵坐标是最值", "a > 0 开口向上"),
+        ),
+        spotlightIndex = 0,
+        spotlightEnabled = true,
+        highlightIndices = setOf(0),
+        underlineIndices = setOf(1),
+        circleIndices = setOf(2),
+    )
+    ActionCard(icon = "quiz", title = "测验提示", text = "先独立想一想，再作答")
+    ActionTableCard(
+        com.cognara.app.engine.ClassroomAction.Table(
+            listOf(
+                listOf("形式", "读出什么"),
+                listOf("顶点式", "顶点与最值"),
+                listOf("一般式", "对称轴"),
+            ),
+        ),
+    )
+    ActionCard(icon = "chat", title = "同学讨论", text = "这节课你最大的收获是什么？")
+    ActionCard(icon = "check", title = "本页总结", text = "抓住顶点，就抓住了二次函数")
+}
+
+@Preview(name = "新动作卡片-深色", showBackground = true, widthDp = 411, heightDp = 900)
+@Composable
+fun PreviewActionCardsDark() = PreviewPage("DARK") {
+    Text("Action Engine 新动作", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    ActionCard(icon = "quiz", title = "测验提示", text = "四道题，混合单选、多选、判断与填空")
+    ActionTableCard(
+        com.cognara.app.engine.ClassroomAction.Table(
+            listOf(
+                listOf("阶段", "要做的事"),
+                listOf("讨论", "定目标"),
+                listOf("动手", "做出来"),
+            ),
+        ),
+    )
+    ActionCard(icon = "check", title = "本页总结", text = "讨论 → 计划 → 动手 → 复盘")
+}
+
+@Preview(name = "代码行高亮-深色", showBackground = true, widthDp = 411, heightDp = 700)
+@Composable
+fun PreviewCodeHighlightDark() = PreviewPage("DARK") {
+    Text("代码行高亮", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    CodeScene(sampleScene(SceneType.CODE), highlightLine = 2)
+}
+
+@Preview(name = "工作台改课计划-浅色", showBackground = true, widthDp = 411, heightDp = 900)
+@Composable
+fun PreviewWorkbenchPlanLight() = PreviewPage("LIGHT") {
+    Text("Agent 工作台：改已有课程", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    ChatBubble(
+        name = "我",
+        text = "把第 3 页改简单点，再给最后一页加个例子",
+        mine = true,
+        icon = "me",
+    )
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("改课计划", style = MaterialTheme.typography.titleSmall)
+            listOf(
+                "解析指令：改简单点" to true,
+                "定位第 3 页「知识结构图」" to true,
+                "模型重写场景" to false,
+                "保存到课程" to false,
+            ).forEach { (label, done) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CognaraIcon(
+                        if (done) "check" else "clock",
+                        size = 16.dp,
+                        tint = if (done) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Text(
+                "工具日志",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            listOf(
+                "20:31:02 [解析] 指令「把第 3 页改简单点」→ 改简单点",
+                "20:31:02 [定位] 课程「二次函数」第 3 页「知识结构图」",
+                "20:31:03 [改写] 调用模型重写第 3 页…",
+            ).forEach { line ->
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}

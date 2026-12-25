@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Dao
@@ -28,7 +29,9 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -94,6 +97,21 @@ object KeystoreCrypto {
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "cognara_settings")
 
+/** Cumulative model usage; token counts are character-based estimates. */
+data class ModelUsage(
+    val requests: Long = 0,
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+) {
+    val totalTokens: Long get() = inputTokens + outputTokens
+
+    operator fun plus(other: ModelUsage): ModelUsage = ModelUsage(
+        requests = requests + other.requests,
+        inputTokens = inputTokens + other.inputTokens,
+        outputTokens = outputTokens + other.outputTokens,
+    )
+}
+
 class SettingsStore(private val context: Context) {
     private object Keys {
         val themeMode = stringPreferencesKey("theme_mode")
@@ -115,37 +133,48 @@ class SettingsStore(private val context: Context) {
         val playbackSpeed = floatPreferencesKey("playback_speed")
         val ttsPitch = floatPreferencesKey("tts_pitch")
         val immersive = booleanPreferencesKey("immersive")
+        val usageRequests = longPreferencesKey("usage_requests")
+        val usageInputTokens = longPreferencesKey("usage_input_tokens")
+        val usageOutputTokens = longPreferencesKey("usage_output_tokens")
+        val sampleSeeded = booleanPreferencesKey("sample_seeded")
+    }
+
+    private fun prefsToSettings(prefs: Preferences): AppSettings {
+        val defaults = AppSettings()
+        return AppSettings(
+            themeMode = prefs[Keys.themeMode] ?: defaults.themeMode,
+            providerId = prefs[Keys.providerId] ?: defaults.providerId,
+            baseUrl = prefs[Keys.baseUrl] ?: defaults.baseUrl,
+            model = prefs[Keys.model] ?: defaults.model,
+            ttsEnabled = prefs[Keys.ttsEnabled] ?: defaults.ttsEnabled,
+            ttsRate = prefs[Keys.ttsRate] ?: defaults.ttsRate,
+            classmatesEnabled = prefs[Keys.classmatesEnabled] ?: defaults.classmatesEnabled,
+            autoPlay = prefs[Keys.autoPlay] ?: defaults.autoPlay,
+            spotlightEnabled = prefs[Keys.spotlightEnabled] ?: defaults.spotlightEnabled,
+            laserEnabled = prefs[Keys.laserEnabled] ?: defaults.laserEnabled,
+            teacherName = prefs[Keys.teacherName] ?: defaults.teacherName,
+            outlineModel = prefs[Keys.outlineModel] ?: defaults.outlineModel,
+            sceneModel = prefs[Keys.sceneModel] ?: defaults.sceneModel,
+            discussionModel = prefs[Keys.discussionModel] ?: defaults.discussionModel,
+            subtitleEnabled = prefs[Keys.subtitleEnabled] ?: defaults.subtitleEnabled,
+            playbackSpeed = prefs[Keys.playbackSpeed] ?: defaults.playbackSpeed,
+            ttsPitch = prefs[Keys.ttsPitch] ?: defaults.ttsPitch,
+            immersive = prefs[Keys.immersive] ?: defaults.immersive,
+        )
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data
         .catch { emit(emptyPreferences()) }
-        .map { prefs ->
-            val defaults = AppSettings()
-            AppSettings(
-                themeMode = prefs[Keys.themeMode] ?: defaults.themeMode,
-                providerId = prefs[Keys.providerId] ?: defaults.providerId,
-                baseUrl = prefs[Keys.baseUrl] ?: defaults.baseUrl,
-                model = prefs[Keys.model] ?: defaults.model,
-                ttsEnabled = prefs[Keys.ttsEnabled] ?: defaults.ttsEnabled,
-                ttsRate = prefs[Keys.ttsRate] ?: defaults.ttsRate,
-                classmatesEnabled = prefs[Keys.classmatesEnabled] ?: defaults.classmatesEnabled,
-                autoPlay = prefs[Keys.autoPlay] ?: defaults.autoPlay,
-                spotlightEnabled = prefs[Keys.spotlightEnabled] ?: defaults.spotlightEnabled,
-                laserEnabled = prefs[Keys.laserEnabled] ?: defaults.laserEnabled,
-                teacherName = prefs[Keys.teacherName] ?: defaults.teacherName,
-                outlineModel = prefs[Keys.outlineModel] ?: defaults.outlineModel,
-                sceneModel = prefs[Keys.sceneModel] ?: defaults.sceneModel,
-                discussionModel = prefs[Keys.discussionModel] ?: defaults.discussionModel,
-                subtitleEnabled = prefs[Keys.subtitleEnabled] ?: defaults.subtitleEnabled,
-                playbackSpeed = prefs[Keys.playbackSpeed] ?: defaults.playbackSpeed,
-                ttsPitch = prefs[Keys.ttsPitch] ?: defaults.ttsPitch,
-                immersive = prefs[Keys.immersive] ?: defaults.immersive,
-            )
-        }
+        .map { prefsToSettings(it) }
 
+    /**
+     * The transform runs inside DataStore's serialized edit, on the latest
+     * stored values. Reading first() and editing afterwards (the old shape)
+     * let two rapid toggles read the same snapshot and overwrite each other.
+     */
     suspend fun update(transform: (AppSettings) -> AppSettings) {
-        val next = transform(settings.first())
         context.dataStore.edit { prefs ->
+            val next = transform(prefsToSettings(prefs))
             prefs[Keys.themeMode] = next.themeMode
             prefs[Keys.providerId] = next.providerId
             prefs[Keys.baseUrl] = next.baseUrl
@@ -165,6 +194,47 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.ttsPitch] = next.ttsPitch
             prefs[Keys.immersive] = next.immersive
         }
+    }
+
+    /* ---------------- model usage (estimated tokens) ---------------- */
+
+    val usage: Flow<ModelUsage> = context.dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
+            ModelUsage(
+                requests = prefs[Keys.usageRequests] ?: 0L,
+                inputTokens = prefs[Keys.usageInputTokens] ?: 0L,
+                outputTokens = prefs[Keys.usageOutputTokens] ?: 0L,
+            )
+        }
+
+    /** One attempted request; increments are atomic inside edit. */
+    suspend fun recordUsage(inputTokens: Int, outputTokens: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.usageRequests] = (prefs[Keys.usageRequests] ?: 0L) + 1L
+            prefs[Keys.usageInputTokens] =
+                (prefs[Keys.usageInputTokens] ?: 0L) + inputTokens.coerceAtLeast(0).toLong()
+            prefs[Keys.usageOutputTokens] =
+                (prefs[Keys.usageOutputTokens] ?: 0L) + outputTokens.coerceAtLeast(0).toLong()
+        }
+    }
+
+    suspend fun clearUsage() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.usageRequests)
+            prefs.remove(Keys.usageInputTokens)
+            prefs.remove(Keys.usageOutputTokens)
+        }
+    }
+
+    /* ---------------- first-launch sample seeding ---------------- */
+
+    suspend fun isSampleSeeded(): Boolean =
+        context.dataStore.data.catch { emit(emptyPreferences()) }
+            .first()[Keys.sampleSeeded] ?: false
+
+    suspend fun markSampleSeeded() {
+        context.dataStore.edit { prefs -> prefs[Keys.sampleSeeded] = true }
     }
 
     suspend fun apiKey(): String {
@@ -289,9 +359,10 @@ abstract class CognaraDatabase : RoomDatabase() {
 class CourseRepository(context: Context) {
     private val dao = CognaraDatabase.get(context).dao()
 
+    // JSON decoding happens off the collector's (main) thread.
     val courses: Flow<List<Course>> = dao.observeCourses().map { entities ->
         entities.mapNotNull { CourseJson.decodeCourse(it.json) }
-    }
+    }.flowOn(Dispatchers.Default)
 
     val attempts: Flow<List<AttemptRecord>> = dao.observeAttempts().map { entities ->
         entities.map {
@@ -323,7 +394,7 @@ class CourseRepository(context: Context) {
         entities.map {
             KnowledgeDoc(it.id, it.title, it.folder, it.content, it.source, it.createdAt, it.updatedAt)
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     suspend fun saveDoc(doc: KnowledgeDoc) {
         val stamped = doc.copy(updatedAt = System.currentTimeMillis())
