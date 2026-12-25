@@ -99,7 +99,7 @@ object Generation {
             ```
             DSL 规则：vars 是滑杆变量（1-4 个，name 用英文字母，不要用 x/i/n/t/pi/e）；
             curves 是 y 关于 x 与变量的表达式（最多 4 条）；particles 是点集，表达式可用
-            i（序号）、n（总数）、t（0到1）；points 是标记点；表达式只用 + - * / ^ %、
+            i（序号）、n（总数）、t（0到1），y 还可用 x（该粒子横坐标）；points 是标记点；表达式只用 + - * / ^ %、
             sin/cos/tan/sqrt/abs/log/exp、pi/e 与括号；xRange/yRange 给坐标轴范围。
             CODE 场景用 Python 子集写可真运行的代码（codeLanguage 填 python）：支持
             if/elif/else、for range 与列表遍历、while、def 函数与 return/递归、列表/字典、
