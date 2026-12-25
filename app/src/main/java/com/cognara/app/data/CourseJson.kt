@@ -76,7 +76,8 @@ object CourseJson {
             val items = mutableListOf<OutlineItem>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val title = obj.optString("title").ifBlank { continue }
+                val title = obj.optString("title")
+                if (title.isBlank()) continue
                 items.add(
                     OutlineItem(
                         type = SceneType.fromName(obj.optString("type")),
