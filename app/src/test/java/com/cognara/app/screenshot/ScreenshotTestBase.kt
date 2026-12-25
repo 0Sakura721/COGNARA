@@ -370,9 +370,6 @@ abstract class ScreenshotTestBase {
             .append("laidOut=${composeView?.isLaidOut} attached=${composeView?.isAttachedToWindow}\n")
         diag.append("semanticsNodes=").append(semanticsNodeCount()).append('\n')
 
-        fun ensureLaidOut(view: View) {
-            if (view.width <= 0 || view.height <= 0) forceLayout(view)
-        }
         fun forceLayout(view: View) {
             val metrics = view.resources.displayMetrics
             val width = metrics.widthPixels.coerceAtLeast(1)
@@ -382,6 +379,9 @@ abstract class ScreenshotTestBase {
                 View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
             )
             view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+        }
+        fun ensureLaidOut(view: View) {
+            if (view.width <= 0 || view.height <= 0) forceLayout(view)
         }
 
         val strategies = mutableListOf<Pair<String, () -> Bitmap>>()
