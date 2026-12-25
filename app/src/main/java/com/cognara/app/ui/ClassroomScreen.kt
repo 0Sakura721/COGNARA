@@ -616,10 +616,14 @@ fun ClassroomScreen(
                             },
                             label = "sceneTransition",
                             modifier = stageModifier,
-                        ) { _ ->
+                        ) { sceneId ->
+                        // Render the scene for this animated state so the
+                        // outgoing/incoming stages show their own content.
+                        val stageScene = currentCourse.scenes
+                            .firstOrNull { it.id == sceneId } ?: scene
                         StageCard(
                             course = currentCourse,
-                            scene = scene,
+                            scene = stageScene,
                             playback = playback,
                             settingsSpotlight = settings.spotlightEnabled,
                             showBoard = showBoard,
@@ -637,11 +641,11 @@ fun ClassroomScreen(
                             discussionTopic = discussionTopic,
                             onQuizSubmit = { correct, total ->
                                 quizSummary = correct to total
-                                viewModel.recordAttempt(currentCourse, scene, correct, total)
+                                viewModel.recordAttempt(currentCourse, stageScene, correct, total)
                             },
                             onToggleMilestone = { milestoneIndex ->
-                                val updatedScene = scene.copy(
-                                    milestones = scene.milestones.mapIndexed { mi, m ->
+                                val updatedScene = stageScene.copy(
+                                    milestones = stageScene.milestones.mapIndexed { mi, m ->
                                         if (mi == milestoneIndex) m.copy(done = !m.done) else m
                                     },
                                 )
