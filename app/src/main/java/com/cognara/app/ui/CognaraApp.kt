@@ -255,7 +255,7 @@ private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
                         .semantics {
                             contentDescription = item.label
                             role = Role.Tab
-                            selected = selected
+                            this.selected = selected
                         }
                         .clickable { onSelect(item) },
                 ) {
@@ -288,7 +288,7 @@ private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
                         .semantics {
                             contentDescription = item.label
                             role = Role.Tab
-                            selected = selected
+                            this.selected = selected
                         }
                         .clickable { onSelect(item) }
                         .padding(vertical = 8.dp),
