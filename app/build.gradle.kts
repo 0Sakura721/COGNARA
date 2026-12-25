@@ -98,7 +98,6 @@ android {
             // Robolectric needs merged resources/manifest on the unit-test
             // classpath (also enables Compose screenshot tests).
             isIncludeAndroidResources = true
-            all { testLogging { showStandardStreams = true } }
         }
     }
     packaging {
@@ -142,4 +141,9 @@ dependencies {
     // classpath; ui-tooling must be present there (debug only, not in APK
     // release). Version aligned by the Compose BOM above.
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+// Show test stdout (screenshot diagnostics) in CI logs.
+tasks.withType<Test>().configureEach {
+    testLogging { showStandardStreams = true }
 }
