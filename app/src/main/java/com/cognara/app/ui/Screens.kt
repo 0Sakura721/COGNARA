@@ -422,7 +422,7 @@ fun CreateScreen(
 }
 
 @Composable
-private fun OutlineRow(
+internal fun OutlineRow(
     item: OutlineItem,
     canUp: Boolean,
     canDown: Boolean,
@@ -569,7 +569,7 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
 }
 
 @Composable
-private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
+internal fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         modifier = modifier,
@@ -783,7 +783,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
 }
 
 @Composable
-private fun SettingsSection(title: String, icon: String, content: @Composable () -> Unit) {
+internal fun SettingsSection(title: String, icon: String, content: @Composable () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -797,7 +797,7 @@ private fun SettingsSection(title: String, icon: String, content: @Composable ()
 }
 
 @Composable
-private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium)

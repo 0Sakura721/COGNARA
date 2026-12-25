@@ -394,7 +394,7 @@ fun IconAction(kind: String, description: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Whiteboard(scene: Scene, laserEnabled: Boolean) {
+internal fun Whiteboard(scene: Scene, laserEnabled: Boolean) {
     val actions = remember(scene.id) { ActionEngine.actionsFor(scene) }
     var started by remember(scene.id) { mutableStateOf(false) }
     LaunchedEffect(scene.id) { started = true }
@@ -519,7 +519,7 @@ private fun Whiteboard(scene: Scene, laserEnabled: Boolean) {
 }
 
 @Composable
-private fun DiscussionPanel(
+internal fun DiscussionPanel(
     discussion: List<Pair<String, String>>,
     fromModel: Boolean,
     busy: Boolean,
@@ -594,7 +594,7 @@ private fun DiscussionPanel(
 }
 
 @Composable
-private fun FinishedSummary(
+internal fun FinishedSummary(
     course: Course,
     quizSummary: Pair<Int, Int>?,
     onRestart: () -> Unit,
