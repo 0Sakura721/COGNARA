@@ -400,7 +400,9 @@ object MaterialImport {
     }
 
     fun extractXlsxText(bytes: ByteArray): String {
-        val entries = readZipEntries(bytes) { it.startsWith("xl/") && it.endsWith(".xml") }
+        val entries = readZipEntries(bytes) {
+            it.startsWith("xl/") && (it.endsWith(".xml") || it.endsWith(".rels"))
+        }
         val sheetPaths = entries.keys
             .filter {
                 val lower = it.lowercase()
