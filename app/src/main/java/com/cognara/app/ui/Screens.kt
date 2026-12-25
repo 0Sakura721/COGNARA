@@ -1212,9 +1212,8 @@ fun CreateScreen(
                         onClick = {
                             viewModel.generateCourse(
                                 topic, effectiveMaterial, current, useResearch,
-                            ) { course ->
-                                onOpenCourse(course)
-                            }
+                                onDone = { course -> onOpenCourse(course) },
+                            )
                         },
                         enabled = busy == null && !generating && current.items.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth(),
