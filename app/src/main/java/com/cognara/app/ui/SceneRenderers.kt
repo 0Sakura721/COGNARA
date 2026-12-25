@@ -1304,7 +1304,7 @@ fun DslSim(spec: SimDslSpec) {
                             "t" to if (n <= 1) 0.0 else i.toDouble() / (n - 1),
                         )
                         val x = xExpr.eval(env)
-                        val y = yExpr.eval(env)
+                        val y = yExpr.eval(env + ("x" to x))
                         if (x.isFinite() && y.isFinite() &&
                             x in spec.xMin..spec.xMax && y in spec.yMin..spec.yMax
                         ) {
