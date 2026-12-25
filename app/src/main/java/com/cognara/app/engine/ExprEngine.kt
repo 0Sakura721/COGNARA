@@ -39,7 +39,7 @@ import kotlin.math.tan
 object ExprEngine {
 
     /** A compiled expression; evaluate many times with different variables. */
-    class Compiled internal constructor(
+    class Compiled private constructor(
         val source: String,
         private val root: Node,
         val variables: Set<String>,
