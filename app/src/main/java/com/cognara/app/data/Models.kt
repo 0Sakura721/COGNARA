@@ -10,7 +10,8 @@ enum class SceneType(val label: String) {
     SIM("交互仿真"),
     PBL("项目制学习"),
     MINDMAP("思维导图"),
-    CODE("代码讲解");
+    CODE("代码讲解"),
+    GAME("互动游戏");
 
     companion object {
         fun fromName(name: String): SceneType =
@@ -53,6 +54,16 @@ data class Scene(
     val mindNodes: List<String> = emptyList(),
     /** Whiteboard action lines: text:… / shape:circle|rect|arrow / chart:1,2,3 */
     val whiteboard: List<String> = emptyList(),
+    /**
+     * Staged classroom action lines, one per line:
+     * speak:文本 / board:文本 / shape:circle|rect|arrow|line|triangle /
+     * chart:1,2,3 / spotlight:序号 / laser:0.5,0.4 / pause:秒 / ask:问题
+     */
+    val actions: List<String> = emptyList(),
+    /** GAME scene matching pairs, each "左=右". */
+    val gamePairs: List<String> = emptyList(),
+    /** PBL stage: 0 讨论 / 1 计划 / 2 动手 / 3 复盘. */
+    val pblStage: Int = 0,
 )
 
 data class Course(
@@ -67,6 +78,11 @@ data class Course(
     val source: String = "本地模板",
     val progressScene: Int = 0,
     val mastery: Int = 0,
+    /** Deterministic seed for the generated cover art. */
+    val coverSeed: Int = 0,
+    /** Accumulated study time in seconds. */
+    val studySeconds: Long = 0,
+    val completed: Boolean = false,
 )
 
 data class OutlineItem(
@@ -108,6 +124,11 @@ object Providers {
         ProviderPreset("moonshot", "Moonshot / Kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "长材料友好"),
         ProviderPreset("qwen", "通义千问 Qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "阿里云百炼兼容接口"),
         ProviderPreset("glm", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", "智谱开放平台"),
+        ProviderPreset("minimax", "MiniMax", "https://api.minimax.chat/v1", "MiniMax-Text-01", "MiniMax 开放平台兼容接口；模型名以平台为准，可改"),
+        ProviderPreset("doubao", "豆包 / 火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-pro-32k-250115", "火山方舟兼容接口；模型名通常填推理接入点 ID，以控制台为准，可改"),
+        ProviderPreset("siliconflow", "SiliconFlow 硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", "一个 Key 用多家开源模型"),
+        ProviderPreset("ollama", "Ollama（本机）", "http://127.0.0.1:11434/v1", "llama3.1", "本机或局域网 Ollama；Key 可填任意非空字符串，地址/模型可改"),
+        ProviderPreset("xai", "xAI / Grok", "https://api.x.ai/v1", "grok-3-mini", "xAI 官方兼容接口；模型名以平台为准，可改"),
         ProviderPreset("custom", "自定义（OpenAI 兼容）", "", "", "填任意兼容 /chat/completions 的地址"),
     )
 
@@ -126,4 +147,41 @@ data class AppSettings(
     val spotlightEnabled: Boolean = true,
     val laserEnabled: Boolean = true,
     val teacherName: String = "林老师",
+    /** Per-step model routing; empty = use [model]. */
+    val outlineModel: String = "",
+    val sceneModel: String = "",
+    val discussionModel: String = "",
+    val subtitleEnabled: Boolean = true,
+    val playbackSpeed: Float = 1f,
+    val ttsPitch: Float = 1f,
+    val immersive: Boolean = false,
+)
+
+/** A document in the knowledge base (imported material / notes). */
+data class KnowledgeDoc(
+    val id: String = newId(),
+    val title: String = "",
+    val folder: String = "",
+    val content: String = "",
+    /** Origin label: file name, URL, or 手动添加. */
+    val source: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+/** One message in the course-planning workbench conversation. role: user / assistant */
+data class WorkbenchMessage(
+    val id: String = newId(),
+    val role: String = "user",
+    val content: String = "",
+    val at: Long = System.currentTimeMillis(),
+)
+
+/** A quiz attempt that was not fully correct, derived from [AttemptRecord]. */
+data class WrongItem(
+    val courseTitle: String = "",
+    val sceneTitle: String = "",
+    val correct: Int = 0,
+    val total: Int = 0,
+    val at: Long = 0L,
 )

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
@@ -22,12 +24,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -35,8 +39,8 @@ import com.cognara.app.data.Course
 import kotlinx.coroutines.delay
 
 private enum class Tab(val label: String, val icon: String) {
+    HOME("首页", "courses"),
     CLASSROOM("课堂", "classroom"),
-    COURSES("课程", "courses"),
     CREATE("创建", "create"),
     REVIEW("复习", "review"),
     ME("我的", "me"),
@@ -48,8 +52,19 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
     val courses by viewModel.courses.collectAsState()
     val message by viewModel.message.collectAsState()
 
-    var tab by remember { mutableStateOf(Tab.COURSES) }
+    var tab by remember { mutableStateOf(Tab.HOME) }
     var openCourseId by remember { mutableStateOf<String?>(null) }
+    // Home hero / entry chips prefill the create page.
+    var createTopic by remember { mutableStateOf("") }
+    var createEntry by remember { mutableStateOf("") }
+    var createPrefillKey by remember { mutableIntStateOf(0) }
+
+    fun goCreate(topic: String, entry: String) {
+        createTopic = topic
+        createEntry = entry
+        createPrefillKey++
+        tab = Tab.CREATE
+    }
 
     LaunchedEffect(message) {
         if (message != null) {
@@ -79,16 +94,18 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                                     ClassroomScreen(
                                         course = recent,
                                         viewModel = viewModel,
-                                        onBack = { tab = Tab.COURSES },
+                                        onBack = { tab = Tab.HOME },
                                     )
                                 } else {
-                                    EmptyClassroom(onCreate = { tab = Tab.CREATE })
+                                    EmptyClassroom(onCreate = { goCreate("", "") })
                                 }
                             }
-                            tab == Tab.COURSES -> CoursesScreen(
+                            tab == Tab.HOME -> CoursesScreen(
                                 viewModel = viewModel,
                                 onOpenCourse = { openCourseId = it.id },
-                                onCreate = { tab = Tab.CREATE },
+                                onCreate = { goCreate("", "") },
+                                onCreateWithTopic = { topic -> goCreate(topic, "") },
+                                onCreateEntry = { entry -> goCreate("", entry) },
                             )
                             tab == Tab.CREATE -> CreateScreen(
                                 viewModel = viewModel,
@@ -97,6 +114,9 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                                     tab = Tab.CLASSROOM
                                 },
                                 onGoSettings = { tab = Tab.ME },
+                                initialTopic = createTopic,
+                                initialEntry = createEntry,
+                                prefillKey = createPrefillKey,
                             )
                             tab == Tab.REVIEW -> ReviewScreen(
                                 viewModel = viewModel,
@@ -105,6 +125,8 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                             tab == Tab.ME -> SettingsScreen(viewModel = viewModel)
                         }
                     }
+                    // Five tabs always visible except inside an opened course
+                    // (back button returns); no entry is ever hidden.
                     if (openCourseId == null) {
                         BottomBar(current = tab, onSelect = { tab = it })
                     }
@@ -144,7 +166,7 @@ private fun EmptyClassroom(onCreate: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
         )
-        androidx.compose.material3.Button(onClick = onCreate) { Text("创建课堂") }
+        Button(onClick = onCreate) { Text("创建课堂") }
     }
 }
 
@@ -170,10 +192,10 @@ private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
                 ) {
                     Box(
                         Modifier.size(52.dp).clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
+                            .background(CognaraBrandGradient),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CognaraIcon("create", size = 28.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                        CognaraIcon("create", size = 28.dp, tint = Color.White)
                     }
                     Text(
                         item.label,
@@ -186,10 +208,13 @@ private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.weight(1f)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(
-                            if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else androidx.compose.ui.graphics.Color.Transparent,
+                            if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                Color.Transparent
+                            },
                         )
                         .clickable { onSelect(item) }
                         .padding(vertical = 8.dp),
@@ -197,15 +222,21 @@ private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
                     CognaraIcon(
                         item.icon,
                         size = 24.dp,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                     Text(
                         item.label,
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
             }

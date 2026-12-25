@@ -5,6 +5,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,11 +23,20 @@ class ChatClient {
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    @Volatile
+    private var activeCall: Call? = null
+
+    /** Cancel the in-flight request, if any (used by cancelGeneration). */
+    fun cancelCurrent() {
+        activeCall?.cancel()
+    }
+
     fun chatUrl(baseUrl: String): String {
         val base = baseUrl.trim().trimEnd('/')
         return when {
             base.endsWith("/chat/completions") -> base
-            base.endsWith("/v1") || base.endsWith("/v4") -> "$base/chat/completions"
+            // Versioned base such as /v1, /v3 (火山方舟), /v4 (智谱).
+            Regex("""/v\d+$""").containsMatchIn(base) -> "$base/chat/completions"
             else -> "$base/v1/chat/completions"
         }
     }
@@ -63,41 +73,47 @@ class ChatClient {
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        http.newCall(request).execute().use { response ->
-            val responseBody = response.body ?: throw IOException("模型接口没有返回内容")
-            if (!response.isSuccessful) {
-                val detail = runCatching { responseBody.string().take(400) }.getOrDefault("")
-                throw IOException("模型接口返回 ${response.code}：$detail")
-            }
-            val full = StringBuilder()
-            val reader = BufferedReader(responseBody.charStream())
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                val current = line ?: break
-                if (!current.startsWith("data:")) continue
-                val data = current.removePrefix("data:").trim()
-                if (data == "[DONE]") break
-                val delta = runCatching {
-                    val json = JSONObject(data)
-                    val choices = json.optJSONArray("choices") ?: return@runCatching ""
-                    if (choices.length() == 0) return@runCatching ""
-                    val first = choices.optJSONObject(0) ?: return@runCatching ""
-                    val deltaObj = first.optJSONObject("delta")
-                    val messageObj = first.optJSONObject("message")
-                    when {
-                        deltaObj != null -> deltaObj.optString("content")
-                        messageObj != null -> messageObj.optString("content")
-                        else -> ""
-                    }
-                }.getOrDefault("")
-                if (delta.isNotEmpty()) {
-                    full.append(delta)
-                    onDelta(delta)
+        val call = http.newCall(request)
+        activeCall = call
+        try {
+            call.execute().use { response ->
+                val responseBody = response.body ?: throw IOException("模型接口没有返回内容")
+                if (!response.isSuccessful) {
+                    val detail = runCatching { responseBody.string().take(400) }.getOrDefault("")
+                    throw IOException("模型接口返回 ${response.code}：$detail")
                 }
+                val full = StringBuilder()
+                val reader = BufferedReader(responseBody.charStream())
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val current = line ?: break
+                    if (!current.startsWith("data:")) continue
+                    val data = current.removePrefix("data:").trim()
+                    if (data == "[DONE]") break
+                    val delta = runCatching {
+                        val json = JSONObject(data)
+                        val choices = json.optJSONArray("choices") ?: return@runCatching ""
+                        if (choices.length() == 0) return@runCatching ""
+                        val first = choices.optJSONObject(0) ?: return@runCatching ""
+                        val deltaObj = first.optJSONObject("delta")
+                        val messageObj = first.optJSONObject("message")
+                        when {
+                            deltaObj != null -> deltaObj.optString("content")
+                            messageObj != null -> messageObj.optString("content")
+                            else -> ""
+                        }
+                    }.getOrDefault("")
+                    if (delta.isNotEmpty()) {
+                        full.append(delta)
+                        onDelta(delta)
+                    }
+                }
+                val text = full.toString()
+                if (text.isBlank()) throw IOException("模型返回了空内容，请检查模型名称或稍后重试")
+                text
             }
-            val text = full.toString()
-            if (text.isBlank()) throw IOException("模型返回了空内容，请检查模型名称或稍后重试")
-            text
+        } finally {
+            if (activeCall === call) activeCall = null
         }
     }
 

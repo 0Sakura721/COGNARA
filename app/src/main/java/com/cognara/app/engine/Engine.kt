@@ -55,11 +55,59 @@ sealed class ClassroomAction {
     data class BoardChart(val values: List<Float>) : ClassroomAction()
     data class Spotlight(val bulletIndex: Int) : ClassroomAction()
     data class Laser(val xFraction: Float, val yFraction: Float) : ClassroomAction()
+    data class Pause(val seconds: Float) : ClassroomAction()
+    data class Ask(val question: String) : ClassroomAction()
 }
 
 object ActionEngine {
-    /** Derive the staged action sequence for a scene from its content. */
+    /**
+     * Parse one action line:
+     * speak:文本 / board:文本 / shape:circle|rect|arrow|line|triangle /
+     * chart:1,2,3 / spotlight:序号 / laser:0.5,0.4 / pause:秒 / ask:问题
+     * (legacy text:文本 is accepted as board text). Null = not a valid action.
+     */
+    fun parseAction(line: String): ClassroomAction? {
+        val trimmed = line.trim()
+        val sep = trimmed.indexOf(':')
+        if (sep <= 0) return null
+        val kind = trimmed.substring(0, sep).trim().lowercase()
+        val rest = trimmed.substring(sep + 1).trim()
+        return when (kind) {
+            "speak" -> rest.takeIf { it.isNotEmpty() }?.let { ClassroomAction.Speak(it) }
+            "board", "text" -> rest.takeIf { it.isNotEmpty() }?.let { ClassroomAction.BoardText(it) }
+            "shape" -> rest.lowercase().takeIf {
+                it in setOf("circle", "rect", "arrow", "line", "triangle")
+            }?.let { ClassroomAction.BoardShape(it) }
+            "chart" -> rest.split(",").mapNotNull { it.trim().toFloatOrNull() }
+                .takeIf { it.isNotEmpty() }?.let { ClassroomAction.BoardChart(it) }
+            "spotlight" -> rest.toIntOrNull()?.takeIf { it >= 0 }
+                ?.let { ClassroomAction.Spotlight(it) }
+            "laser" -> {
+                val parts = rest.split(",").mapNotNull { it.trim().toFloatOrNull() }
+                if (parts.size == 2) {
+                    ClassroomAction.Laser(
+                        parts[0].coerceIn(0f, 1f),
+                        parts[1].coerceIn(0f, 1f),
+                    )
+                } else null
+            }
+            "pause" -> rest.toFloatOrNull()?.takeIf { it >= 0f }
+                ?.let { ClassroomAction.Pause(it.coerceAtMost(30f)) }
+            "ask" -> rest.takeIf { it.isNotEmpty() }?.let { ClassroomAction.Ask(it) }
+            else -> null
+        }
+    }
+
+    /**
+     * Staged action sequence for a scene. Explicit [com.cognara.app.data.Scene.actions]
+     * win; when absent (or entirely unparseable) the sequence is derived from
+     * narration / whiteboard / bullets as before.
+     */
     fun actionsFor(scene: com.cognara.app.data.Scene): List<ClassroomAction> {
+        if (scene.actions.isNotEmpty()) {
+            val parsed = scene.actions.mapNotNull { parseAction(it) }
+            if (parsed.isNotEmpty()) return parsed
+        }
         val actions = mutableListOf<ClassroomAction>()
         if (scene.narration.isNotBlank()) actions.add(ClassroomAction.Speak(scene.narration))
         scene.whiteboard.forEach { line ->
@@ -140,6 +188,15 @@ object Exporter {
             if (scene.milestones.isNotEmpty()) sb.append("\n")
             if (scene.mindNodes.isNotEmpty()) {
                 sb.append("思维导图节点：").append(scene.mindNodes.joinToString(" · ")).append("\n\n")
+            }
+            if (scene.gamePairs.isNotEmpty()) {
+                sb.append("配对游戏：\n")
+                scene.gamePairs.forEach { sb.append("- ").append(it).append("\n") }
+                sb.append("\n")
+            }
+            if (scene.type == SceneType.PBL) {
+                val stages = listOf("讨论", "计划", "动手", "复盘")
+                sb.append("项目阶段：").append(stages.getOrElse(scene.pblStage) { "讨论" }).append("\n\n")
             }
         }
         return sb.toString()

@@ -24,24 +24,34 @@ object Classmates {
  */
 object LocalCourse {
 
-    fun outline(topic: String, material: String): CourseOutline {
+    fun outline(topic: String, material: String, steer: String = ""): CourseOutline {
         val t = topic.ifBlank { "未命名主题" }
         return CourseOutline(
             title = t,
-            summary = "围绕「$t」的一节互动课堂：导入、核心概念、仿真探究、测验与项目实践。",
+            summary = "围绕「$t」的一节互动课堂：导入、核心概念、仿真探究、互动游戏、测验与项目实践。" +
+                if (steer.isNotBlank()) "（附加指令：$steer；本地模板仅记录，接入模型后会真正遵循）" else "",
             items = listOf(
                 OutlineItem(type = SceneType.SLIDE, title = "导入：为什么学「$t」", goal = "建立学习动机与问题情境"),
                 OutlineItem(type = SceneType.SLIDE, title = "核心概念", goal = "拆解关键概念与关系"),
                 OutlineItem(type = SceneType.MINDMAP, title = "知识结构图", goal = "把概念连成网络"),
                 OutlineItem(type = SceneType.SIM, title = "动手仿真", goal = "调参数观察变化"),
+                OutlineItem(type = SceneType.GAME, title = "互动游戏：概念配对", goal = "在配对中巩固概念对应关系"),
                 OutlineItem(type = SceneType.QUIZ, title = "随堂测验", goal = "即时检测理解"),
-                OutlineItem(type = SceneType.PBL, title = "项目实践", goal = "把知识用出来"),
+                OutlineItem(
+                    type = SceneType.PBL, title = "项目实践",
+                    goal = "四阶段推进：讨论→计划→动手→复盘，把知识用出来",
+                ),
                 OutlineItem(type = SceneType.SLIDE, title = "总结与迁移", goal = "收束并迁移到新情境"),
             ),
         )
     }
 
-    fun course(topic: String, material: String, outline: CourseOutline): Course {
+    fun course(
+        topic: String,
+        material: String,
+        outline: CourseOutline,
+        steer: String = "",
+    ): Course {
         val t = topic.ifBlank { outline.title }
         val materialNote = material.trim().take(600)
         val scenes = outline.items.map { item ->
@@ -51,6 +61,11 @@ object LocalCourse {
                     title = item.title,
                     body = "先独立作答，再看解析。题目由本地模板生成，接入模型后会按主题出题。",
                     narration = "来做个小测验，看看刚才的概念有没有真正理解。",
+                    actions = listOf(
+                        "speak:来做个小测验，看看刚才的概念有没有真正理解。",
+                        "pause:2",
+                        "ask:先独立想一想，你的答案是什么？",
+                    ),
                     questions = listOf(
                         QuizQuestion(
                             kind = "SINGLE",
@@ -81,17 +96,48 @@ object LocalCourse {
                     narration = "我们来动手试一试。先猜一猜参数变大时会发生什么，再拖动验证。",
                     simKind = "function",
                     whiteboard = listOf("text:先预测，再验证", "shape:arrow"),
+                    actions = listOf(
+                        "speak:我们来动手试一试。先猜一猜，再拖动验证。",
+                        "board:先预测，再验证",
+                        "shape:arrow",
+                        "laser:0.5,0.45",
+                        "ask:参数变大时，你预测会发生什么？",
+                    ),
+                )
+                SceneType.GAME -> Scene(
+                    type = item.type,
+                    title = item.title,
+                    body = "把左边和右边一一配对。配对由本地模板生成，接入模型后会按「$t」的概念出题。",
+                    narration = "来玩个配对游戏，看看概念和它的含义能不能对上号。",
+                    gamePairs = listOf(
+                        "核心概念=本节最关键的定义",
+                        "关键方法=解决问题的步骤",
+                        "典型例子=把概念落到具体情境",
+                        "常见误区=最容易混淆的地方",
+                        "实际应用=在生活中用出来",
+                    ),
+                    actions = listOf(
+                        "speak:来玩个配对游戏，把左右两边对上号。",
+                        "pause:2",
+                        "ask:哪一对你最有把握？先配它。",
+                    ),
                 )
                 SceneType.PBL -> Scene(
                     type = item.type,
                     title = item.title,
-                    body = "用一个小项目把「$t」用出来，按里程碑推进，每完成一步就勾选。",
-                    narration = "最后做一个小项目。不要追求完美，先做出能运行的版本。",
+                    body = "用一个小项目把「$t」用出来，按讨论→计划→动手→复盘四阶段推进，每完成一步就勾选。",
+                    narration = "最后做一个小项目。先讨论，再计划，动手做出来，最后复盘。不要追求完美，先做出能运行的版本。",
+                    pblStage = 0,
                     milestones = listOf(
-                        Milestone(title = "定目标", detail = "一句话写清要做出什么、给谁看"),
-                        Milestone(title = "搭骨架", detail = "列出主要部分与先后顺序"),
-                        Milestone(title = "做出来", detail = "完成最小可用版本"),
-                        Milestone(title = "讲给别人听", detail = "用三分钟讲清原理与取舍"),
+                        Milestone(title = "讨论：定目标", detail = "一句话写清要做出什么、给谁看，列出疑问"),
+                        Milestone(title = "计划：搭骨架", detail = "列出主要部分、先后顺序与分工"),
+                        Milestone(title = "动手：做出来", detail = "完成最小可用版本，边做边记录问题"),
+                        Milestone(title = "复盘：讲给别人听", detail = "用三分钟讲清原理与取舍，总结改进点"),
+                    ),
+                    actions = listOf(
+                        "speak:最后做一个小项目，按四阶段推进。",
+                        "board:讨论 → 计划 → 动手 → 复盘",
+                        "ask:先讨论：我们要做出什么？",
                     ),
                 )
                 SceneType.MINDMAP -> Scene(
@@ -100,14 +146,25 @@ object LocalCourse {
                     body = "中心是主题，四周是关键分支。试着说出任意两个分支之间的关系。",
                     narration = "把刚才的概念连成一张网，关系比孤立的点更重要。",
                     mindNodes = listOf(t, "核心概念", "关键方法", "典型例子", "常见误区", "实际应用"),
+                    actions = listOf(
+                        "speak:把刚才的概念连成一张网。",
+                        "board:$t",
+                        "shape:circle",
+                        "ask:任意两个分支之间有什么关系？",
+                    ),
                 )
                 SceneType.CODE -> Scene(
                     type = item.type,
                     title = item.title,
                     body = "阅读代码时先看输入输出，再看中间步骤。",
                     narration = "我们逐行看这段代码，注意每一步在解决什么问题。",
-                    code = "fun main() {\n    val topic = \"$t\"\n    println(\"开始学习：\" + topic)\n}",
+                    code = "val topic = \"$t\"\nprint(\"开始学习：\" + topic)",
                     codeLanguage = "kotlin",
+                    actions = listOf(
+                        "speak:我们逐行看这段代码。",
+                        "board:先看输入输出，再看中间步骤",
+                        "ask:运行前先猜一猜，输出是什么？",
+                    ),
                 )
                 SceneType.SLIDE -> Scene(
                     type = item.type,
@@ -121,16 +178,68 @@ object LocalCourse {
                     ),
                     narration = "这一页我们讲「${item.title}」。${item.goal}，请先想想你已有的认识。",
                     whiteboard = listOf("text:${item.title}", "shape:rect"),
+                    actions = listOf(
+                        "speak:这一页我们讲「${item.title}」。",
+                        "board:${item.title}",
+                        "spotlight:0",
+                        "spotlight:1",
+                        "ask:关于这一页，你已经知道什么？",
+                    ),
                 )
             }
         }
         return Course(
             title = outline.title.ifBlank { t },
             topic = t,
-            summary = outline.summary,
+            summary = outline.summary +
+                if (steer.isNotBlank() && !outline.summary.contains(steer)) {
+                    "（附加指令：$steer；本地模板仅记录，接入模型后会真正遵循）"
+                } else "",
             scenes = scenes,
             source = "本地模板",
+            coverSeed = (t.hashCode() and 0x7fffffff) % 100000,
         )
+    }
+
+    /**
+     * Honest local rewrite fallback (no model): structural adjustments only,
+     * clearly labelled. Understands 精简/详细/例子 style instructions;
+     * anything else is recorded as a note rather than faked.
+     */
+    fun localRewrite(scene: Scene, instruction: String): Scene {
+        val note = "（本地改写：未接入模型，按「$instruction」做了结构化调整）"
+        return when {
+            instruction.contains("精简") || instruction.contains("简短") ||
+                instruction.contains("短一点") -> scene.copy(
+                body = scene.body.take(120),
+                bullets = scene.bullets.take(2),
+                narration = scene.narration.take(80) + note,
+            )
+            instruction.contains("详细") || instruction.contains("展开") ||
+                instruction.contains("多讲") -> scene.copy(
+                bullets = scene.bullets + listOf(
+                    "再想一层：这个结论成立的前提是什么？",
+                    "换个角度：如果条件变了，结果会怎样？",
+                ),
+                narration = scene.narration + "我们再展开讲一讲背后的原因。" + note,
+            )
+            instruction.contains("例子") || instruction.contains("举例") -> scene.copy(
+                bullets = scene.bullets + "生活例子：把「${scene.title}」放到日常情境里想一想，会发生什么？",
+                narration = scene.narration + "举个生活中的例子来体会一下。" + note,
+            )
+            instruction.contains("难") -> scene.copy(
+                bullets = scene.bullets + "挑战：试着自己推导一遍，并想想有没有反例。",
+                narration = scene.narration + note,
+            )
+            instruction.contains("简单") || instruction.contains("易懂") -> scene.copy(
+                body = "用一句话说：${scene.bullets.firstOrNull() ?: scene.body.take(60)}",
+                narration = "我们放慢一点，用最简单的话再讲一遍。" + note,
+            )
+            else -> scene.copy(
+                body = (scene.body + "\n" + note).trim(),
+                narration = scene.narration + note,
+            )
+        }
     }
 
     /** Scripted classmate discussion, labelled as local script in the UI. */
@@ -147,8 +256,9 @@ object SampleCourse {
         id = "sample-quadratic",
         title = "二次函数：从抛物线到最值",
         topic = "二次函数",
-        summary = "一节完整的示例课：幻灯片、思维导图、函数仿真、测验、代码与项目，全部原生渲染。",
+        summary = "一节完整的示例课：幻灯片、思维导图、函数仿真、互动游戏、测验、代码与项目，全部原生渲染。",
         source = "示例课",
+        coverSeed = 20261225,
         scenes = listOf(
             Scene(
                 type = SceneType.SLIDE,
@@ -158,6 +268,14 @@ object SampleCourse {
                 formula = "y = ax² + bx + c (a ≠ 0)",
                 narration = "同学们好。把一颗球抛出去，它先上升、到最高点、再落下。这条轨迹，就是我们今天的主角——抛物线。",
                 whiteboard = listOf("text:y = ax² + bx + c", "shape:arrow", "chart:1,3,5,3,1"),
+                actions = listOf(
+                    "speak:同学们好。把一颗球抛出去，它先上升、到最高点、再落下。",
+                    "board:y = ax² + bx + c",
+                    "chart:1,3,5,3,1",
+                    "spotlight:0",
+                    "laser:0.5,0.35",
+                    "ask:最高点出现在哪里？先猜一猜。",
+                ),
             ),
             Scene(
                 type = SceneType.SLIDE,
@@ -189,6 +307,24 @@ object SampleCourse {
                 body = "改变初速度与角度，观察射程与最高点。角度 45° 时射程最大，想想为什么。",
                 narration = "把函数放回物理：初速度和角度共同决定轨迹。试着找到射程最大的角度。",
                 simKind = "projectile",
+            ),
+            Scene(
+                type = SceneType.GAME,
+                title = "互动游戏：式子配对",
+                body = "把左边的式子或概念和右边的含义一一配对，全部配对成功才算过关。",
+                narration = "来玩个配对游戏。先找最有把握的一对，再逐个排除。",
+                gamePairs = listOf(
+                    "y = a(x-h)²+k=顶点式",
+                    "x = -b/(2a)=对称轴",
+                    "a > 0=开口向上",
+                    "a < 0=开口向下",
+                    "(h, k)=顶点坐标",
+                ),
+                actions = listOf(
+                    "speak:来玩个配对游戏，把式子和含义对上号。",
+                    "pause:2",
+                    "ask:哪一对你最有把握？",
+                ),
             ),
             Scene(
                 type = SceneType.QUIZ,
@@ -236,13 +372,19 @@ object SampleCourse {
             Scene(
                 type = SceneType.PBL,
                 title = "项目：设计一次投篮分析",
-                body = "用二次函数分析一次投篮：记录出手高度、角度与命中情况，建立模型并汇报。",
-                narration = "最后做项目。把今天的函数用在真实投篮上，按里程碑一步步推进。",
+                body = "用二次函数分析一次投篮：记录出手高度、角度与命中情况，建立模型并汇报。按讨论→计划→动手→复盘四阶段推进。",
+                narration = "最后做项目。把今天的函数用在真实投篮上，按讨论、计划、动手、复盘四阶段一步步推进。",
+                pblStage = 0,
                 milestones = listOf(
-                    Milestone(title = "采集数据", detail = "记录出手点与最高点的大致坐标"),
-                    Milestone(title = "建立模型", detail = "用三点确定抛物线方程"),
-                    Milestone(title = "预测验证", detail = "预测落点并与实际比较"),
-                    Milestone(title = "汇报", detail = "三分钟讲清模型与误差来源"),
+                    Milestone(title = "讨论：采集什么数据", detail = "商量记录出手点与最高点的大致坐标"),
+                    Milestone(title = "计划：建立模型", detail = "用三点确定抛物线方程，定好分工"),
+                    Milestone(title = "动手：预测验证", detail = "预测落点并与实际比较"),
+                    Milestone(title = "复盘：汇报", detail = "三分钟讲清模型与误差来源"),
+                ),
+                actions = listOf(
+                    "speak:最后做项目，按四阶段推进。",
+                    "board:讨论 → 计划 → 动手 → 复盘",
+                    "ask:先讨论：我们要记录哪些数据？",
                 ),
             ),
             Scene(

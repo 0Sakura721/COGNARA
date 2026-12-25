@@ -1,5 +1,6 @@
 package com.cognara.app.ui
 
+import android.app.Activity
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,14 +11,18 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -32,18 +37,26 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,8 +67,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.cognara.app.agent.Classmates
 import com.cognara.app.data.Course
 import com.cognara.app.data.Scene
@@ -65,6 +82,7 @@ import com.cognara.app.engine.ClassroomAction
 import com.cognara.app.engine.Playback
 import com.cognara.app.engine.PlaybackState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.sin
 
 @Composable
@@ -79,8 +97,11 @@ fun ClassroomScreen(
     val discussionBusy by viewModel.discussionBusy.collectAsState()
     val askAnswer by viewModel.askAnswer.collectAsState()
     val askBusy by viewModel.askBusy.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var currentCourse by remember(course.id) { mutableStateOf(course) }
+    LaunchedEffect(course) { currentCourse = course }
     var playback by remember(course.id) {
         mutableStateOf(
             PlaybackState(
@@ -88,265 +109,631 @@ fun ClassroomScreen(
             ),
         )
     }
-    var showBoard by remember { mutableStateOf(true) }
-    var showCatalog by remember { mutableStateOf(false) }
+    var showBoard by remember(course.id) { mutableStateOf(false) }
     var showAsk by remember { mutableStateOf(false) }
     var askText by remember { mutableStateOf("") }
+    var teacherQuestion by remember { mutableStateOf<String?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
     var quizSummary by remember(course.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var speedOverride by remember(course.id) { mutableStateOf<Float?>(null) }
+    var subtitleOverride by remember(course.id) { mutableStateOf<Boolean?>(null) }
+    var immersiveOverride by remember(course.id) { mutableStateOf<Boolean?>(null) }
+    val speed = speedOverride ?: settings.playbackSpeed
+    val subtitleOn = subtitleOverride ?: settings.subtitleEnabled
+    val immersive = immersiveOverride ?: settings.immersive
 
-    val tts = rememberTeacherTts(settings.ttsRate)
+    val tts = rememberTeacherTts(settings.ttsRate * speed, settings.ttsPitch)
     val scene = currentCourse.scenes.getOrNull(playback.sceneIndex)
+    val actions = remember(scene?.id, scene?.actions, scene?.narration, scene?.whiteboard, scene?.bullets) {
+        scene?.let { ActionEngine.actionsFor(it) } ?: emptyList()
+    }
+    var actionIndex by remember(scene?.id) { mutableStateOf(0) }
+    var subtitleText by remember(scene?.id) { mutableStateOf(scene?.narration ?: "") }
+    var laserPos by remember(scene?.id) { mutableStateOf<Pair<Float, Float>?>(null) }
+    val boardActionCount = actions.count {
+        it is ClassroomAction.BoardText ||
+            it is ClassroomAction.BoardShape ||
+            it is ClassroomAction.BoardChart
+    }
+    val boardReveal = if (actionIndex == 0 && !playback.playing) {
+        boardActionCount
+    } else {
+        actions.take(actionIndex + 1).count {
+            it is ClassroomAction.BoardText ||
+                it is ClassroomAction.BoardShape ||
+                it is ClassroomAction.BoardChart
+        }
+    }
 
-    fun persistProgress(index: Int) {
-        val updated = currentCourse.copy(progressScene = index)
-        currentCourse = updated
-        viewModel.saveCourse(updated)
+    // Study-time bookkeeping: record on scene change, finish and exit.
+    var sceneEnteredAt by remember(course.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    val latestCourse by rememberUpdatedState(currentCourse)
+    val latestIndex by rememberUpdatedState(playback.sceneIndex)
+    val latestFinished by rememberUpdatedState(playback.finished)
+    fun flushStudy(completed: Boolean) {
+        val seconds = (System.currentTimeMillis() - sceneEnteredAt) / 1000
+        sceneEnteredAt = System.currentTimeMillis()
+        if (seconds >= 2 || completed) {
+            viewModel.recordStudy(latestCourse, seconds, latestIndex, completed)
+        }
+    }
+    DisposableEffect(course.id) {
+        onDispose {
+            val seconds = (System.currentTimeMillis() - sceneEnteredAt) / 1000
+            if (seconds >= 2) {
+                viewModel.recordStudy(latestCourse, seconds, latestIndex, latestFinished)
+            }
+        }
+    }
+
+    // Immersive mode: hide system bars, always restore on exit.
+    val view = LocalView.current
+    DisposableEffect(immersive) {
+        val window = (view.context as? Activity)?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            if (immersive) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            val w = (view.context as? Activity)?.window
+            if (w != null) {
+                WindowCompat.getInsetsController(w, view)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
     }
 
     fun goNext() {
         val next = Playback.next(playback, currentCourse.scenes.size)
+        if (next.finished && !playback.finished) {
+            // Single record: elapsed time + completion together, so two
+            // whole-course saves cannot overwrite each other's seconds.
+            val seconds = (System.currentTimeMillis() - sceneEnteredAt) / 1000
+            sceneEnteredAt = System.currentTimeMillis()
+            viewModel.recordStudy(
+                currentCourse,
+                seconds,
+                maxOf(currentCourse.scenes.size - 1, 0),
+                true,
+            )
+        } else {
+            flushStudy(completed = false)
+        }
         playback = next
-        if (!next.finished) persistProgress(next.sceneIndex)
         viewModel.clearDiscussion()
     }
 
     fun goPrev() {
+        flushStudy(completed = false)
         playback = Playback.prev(playback)
-        persistProgress(playback.sceneIndex)
         viewModel.clearDiscussion()
     }
 
-    // Spotlight walks the bullets while playing.
-    LaunchedEffect(playback.playing, playback.sceneIndex, settings.spotlightEnabled) {
-        if (!playback.playing || !settings.spotlightEnabled || scene == null) return@LaunchedEffect
-        var index = 0
-        while (true) {
-            playback = playback.copy(spotlightIndex = if (scene.bullets.isEmpty()) -1 else index % scene.bullets.size)
-            delay(2600)
-            index++
+    fun jumpTo(index: Int) {
+        flushStudy(completed = false)
+        playback = Playback.jumpTo(playback, index, currentCourse.scenes.size)
+        viewModel.clearDiscussion()
+    }
+
+    fun togglePlay() {
+        if (playback.finished) {
+            actionIndex = 0
+            playback = PlaybackState(sceneIndex = 0, playing = true)
+            sceneEnteredAt = System.currentTimeMillis()
+            viewModel.recordStudy(currentCourse, 0L, 0, false)
+            return
         }
-    }
-
-    // Teacher narration on scene entry while playing.
-    LaunchedEffect(playback.playing, playback.sceneIndex, settings.ttsEnabled) {
-        if (playback.playing && settings.ttsEnabled && scene != null && scene.narration.isNotBlank()) {
-            tts.speak(scene.narration)
+        if (!playback.playing && actionIndex >= actions.size && actions.isNotEmpty()) {
+            actionIndex = 0 // replay this scene's action sequence
         }
-        if (!playback.playing) tts.stop()
+        playback = playback.copy(playing = !playback.playing)
+        if (playback.playing) tts.stop()
     }
 
-    // Auto-play pacing.
-    LaunchedEffect(playback.playing, playback.sceneIndex, settings.autoPlay) {
-        if (!playback.playing || !settings.autoPlay || playback.finished) return@LaunchedEffect
-        delay(9000)
-        goNext()
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        // Top bar
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconAction("back", "返回") { tts.stop(); onBack() }
-            Column(Modifier.weight(1f)) {
-                Text(currentCourse.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                Text(
-                    "场景 ${playback.sceneIndex + 1} / ${currentCourse.scenes.size} · ${currentCourse.source}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+    // Action sequencer: speak / board / spotlight / laser / pause / ask,
+    // executed in ActionEngine order. Pausing or skipping cancels the
+    // current delay because the effect keys change.
+    LaunchedEffect(playback.playing, playback.sceneIndex, actionIndex, speed, scene?.id) {
+        if (!playback.playing || scene == null || playback.finished) return@LaunchedEffect
+        val action = actions.getOrNull(actionIndex)
+        if (action == null) {
+            if (settings.autoPlay) {
+                goNext()
+            } else {
+                playback = playback.copy(playing = false)
             }
-            IconAction("list", "目录") { showCatalog = true }
-            IconAction("board", "白板") { showBoard = !showBoard }
-            IconAction("share", "导出") { /* handled by share in courses; hint here */ viewModel.showMessage("在「课程」页可导出本课 Markdown / JSON") }
+            return@LaunchedEffect
         }
-        LinearProgressIndicator(
-            progress = { Playback.progress(playback, currentCourse.scenes.size) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        )
-
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            if (playback.finished) {
-                FinishedSummary(
-                    course = currentCourse,
-                    quizSummary = quizSummary,
-                    onRestart = {
-                        playback = PlaybackState(playing = true)
-                        persistProgress(0)
-                    },
-                    onBack = onBack,
-                )
-            } else if (scene != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SceneTypeTag(scene)
-                    Spacer(Modifier.width(10.dp))
-                    Text(scene.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+        when (action) {
+            is ClassroomAction.Speak -> {
+                subtitleText = action.text
+                if (settings.ttsEnabled) tts.speak(action.text)
+                val millis = (action.text.length * 190L).coerceIn(2200L, 12000L)
+                delay((millis / speed).toLong().coerceAtLeast(600L))
+            }
+            is ClassroomAction.BoardText,
+            is ClassroomAction.BoardShape,
+            is ClassroomAction.BoardChart,
+            -> {
+                showBoard = true
+                delay((950f / speed).toLong().coerceAtLeast(250L))
+            }
+            is ClassroomAction.Spotlight -> {
+                if (settings.spotlightEnabled) {
+                    playback = playback.copy(spotlightIndex = action.bulletIndex)
                 }
+                delay((1700f / speed).toLong().coerceAtLeast(400L))
+            }
+            is ClassroomAction.Laser -> {
+                laserPos = action.xFraction to action.yFraction
+                showBoard = true
+                delay((1300f / speed).toLong().coerceAtLeast(300L))
+            }
+            is ClassroomAction.Pause -> {
+                subtitleText = "（停顿 ${action.seconds.toInt().coerceAtLeast(1)} 秒，想一想刚才的内容）"
+                delay((action.seconds * 1000f / speed).toLong().coerceAtLeast(300L))
+            }
+            is ClassroomAction.Ask -> {
+                playback = playback.copy(playing = false)
+                teacherQuestion = action.question
+                askText = ""
+                showAsk = true
+                return@LaunchedEffect // wait for the learner; dialog advances
+            }
+        }
+        actionIndex++
+    }
 
-                if (showBoard && scene.whiteboard.isNotEmpty()) {
-                    Whiteboard(scene = scene, laserEnabled = settings.laserEnabled && playback.playing)
-                }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
 
-                Box {
-                    when (scene.type) {
-                        SceneType.SLIDE -> SlideScene(scene, playback.spotlightIndex, settings.spotlightEnabled)
-                        SceneType.QUIZ -> QuizScene(scene) { correct, total ->
-                            quizSummary = correct to total
-                            viewModel.recordAttempt(currentCourse, scene, correct, total)
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen,
+        drawerContent = {
+            ModalDrawerSheet {
+                Column(
+                    Modifier.fillMaxHeight().verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CognaraIcon("list", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "课堂目录",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconAction("close", "关闭目录") {
+                            scope.launch { drawerState.close() }
                         }
-                        SceneType.SIM -> SimScene(scene)
-                        SceneType.PBL -> PblScene(scene) { milestoneIndex ->
-                            val newScenes = currentCourse.scenes.mapIndexed { si, s ->
-                                if (si != playback.sceneIndex) s
-                                else s.copy(
-                                    milestones = s.milestones.mapIndexed { mi, m ->
+                    }
+                    Text(
+                        currentCourse.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    currentCourse.scenes.forEachIndexed { index, s ->
+                        val isCurrent = index == playback.sceneIndex && !playback.finished
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isCurrent) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    },
+                                )
+                                .clickable {
+                                    jumpTo(index)
+                                    scope.launch { drawerState.close() }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${index + 1}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            CognaraIcon(sceneTypeIcon(s.type), size = 18.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(s.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                                Text(
+                                    s.type.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isCurrent) {
+                                CognaraIcon("play", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 36.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconAction("edit", "编辑场景") {
+                                jumpTo(index)
+                                showEditor = true
+                                scope.launch { drawerState.close() }
+                            }
+                            if (index > 0) {
+                                IconAction("up", "上移场景") {
+                                    viewModel.moveScene(currentCourse, s.id, -1)
+                                }
+                            }
+                            if (index < currentCourse.scenes.size - 1) {
+                                IconAction("down", "下移场景") {
+                                    viewModel.moveScene(currentCourse, s.id, 1)
+                                }
+                            }
+                            IconAction("trash", "删除场景") {
+                                viewModel.deleteScene(currentCourse, s.id)
+                                if (playback.sceneIndex >= currentCourse.scenes.size - 1 &&
+                                    playback.sceneIndex > 0
+                                ) {
+                                    playback = playback.copy(
+                                        sceneIndex = playback.sceneIndex - 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text("添加场景", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SceneType.entries.forEach { type ->
+                            OutlinedButton(onClick = { viewModel.addScene(currentCourse, type) }) {
+                                CognaraIcon(sceneTypeIcon(type), size = 15.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(type.label)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        },
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            // Top bar
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconAction("back", "返回") {
+                    tts.stop()
+                    flushStudy(completed = playback.finished)
+                    onBack()
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(currentCourse.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(
+                        "场景 ${playback.sceneIndex + 1} / ${currentCourse.scenes.size} · ${currentCourse.source}" +
+                            if (currentCourse.completed) " · 已完成" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconAction("edit", "编辑当前场景") { if (scene != null) showEditor = true }
+                IconAction("list", "目录") { scope.launch { drawerState.open() } }
+                IconAction("expand", "沉浸全屏", active = immersive) {
+                    immersiveOverride = !immersive
+                }
+                IconAction("share", "导出 ZIP 课程包") {
+                    exportCourseZip(context, scope, viewModel, currentCourse)
+                }
+            }
+            LinearProgressIndicator(
+                progress = { Playback.progress(playback, currentCourse.scenes.size) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val landscape = maxWidth > maxHeight && maxWidth > 700.dp
+                if (playback.finished) {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        FinishedSummary(
+                            course = currentCourse,
+                            quizSummary = quizSummary,
+                            onRestart = {
+                                actionIndex = 0
+                                playback = PlaybackState(playing = true)
+                                sceneEnteredAt = System.currentTimeMillis()
+                            },
+                            onBack = onBack,
+                        )
+                    }
+                } else if (scene != null) {
+                    val stage: @Composable (Modifier) -> Unit = { stageModifier ->
+                        StageCard(
+                            course = currentCourse,
+                            scene = scene,
+                            playback = playback,
+                            settingsSpotlight = settings.spotlightEnabled,
+                            showBoard = showBoard,
+                            boardReveal = boardReveal,
+                            laserEnabled = settings.laserEnabled && playback.playing,
+                            laserPos = laserPos,
+                            onQuizSubmit = { correct, total ->
+                                quizSummary = correct to total
+                                viewModel.recordAttempt(currentCourse, scene, correct, total)
+                            },
+                            onToggleMilestone = { milestoneIndex ->
+                                val updatedScene = scene.copy(
+                                    milestones = scene.milestones.mapIndexed { mi, m ->
                                         if (mi == milestoneIndex) m.copy(done = !m.done) else m
                                     },
                                 )
-                            }
-                            val updated = currentCourse.copy(scenes = newScenes)
-                            currentCourse = updated
-                            viewModel.saveCourse(updated)
-                        }
-                        SceneType.MINDMAP -> MindmapScene(scene)
-                        SceneType.CODE -> CodeScene(scene)
+                                viewModel.updateScene(currentCourse, updatedScene)
+                            },
+                            modifier = stageModifier,
+                        )
                     }
-                }
-
-                // Teacher subtitle
-                if (scene.narration.isNotBlank()) {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+                    val sidePanel: @Composable (Modifier) -> Unit = { panelModifier ->
+                        Column(
+                            panelModifier.verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            TeacherCard(
+                                teacherName = settings.teacherName,
+                                narration = scene.narration,
+                                playing = playback.playing,
+                                onSpeak = { tts.speak(scene.narration) },
+                                ttsEnabled = settings.ttsEnabled,
+                            )
+                            if (settings.classmatesEnabled) {
+                                DiscussionPanel(
+                                    discussion = discussion,
+                                    fromModel = discussionFromModel,
+                                    busy = discussionBusy,
+                                    onLoad = { viewModel.loadDiscussion(scene) },
+                                )
+                            }
+                        }
+                    }
+                    if (landscape) {
+                        Row(Modifier.fillMaxSize()) {
                             Box(
-                                Modifier.size(40.dp).clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center,
+                                Modifier.weight(1.65f).fillMaxHeight()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 16.dp, top = 14.dp, bottom = 14.dp),
                             ) {
-                                CognaraIcon("voice", size = 22.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                                stage(Modifier.fillMaxWidth())
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    settings.teacherName,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            sidePanel(Modifier.weight(1f).fillMaxHeight())
+                        }
+                    } else {
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            stage(Modifier.fillMaxWidth())
+                            TeacherCard(
+                                teacherName = settings.teacherName,
+                                narration = scene.narration,
+                                playing = playback.playing,
+                                onSpeak = { tts.speak(scene.narration) },
+                                ttsEnabled = settings.ttsEnabled,
+                            )
+                            if (settings.classmatesEnabled) {
+                                DiscussionPanel(
+                                    discussion = discussion,
+                                    fromModel = discussionFromModel,
+                                    busy = discussionBusy,
+                                    onLoad = { viewModel.loadDiscussion(scene) },
                                 )
-                                Text(
-                                    scene.narration,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
                             }
-                            if (settings.ttsEnabled) {
-                                IconAction("play", "朗读") { tts.speak(scene.narration) }
-                            }
+                            Spacer(Modifier.height(4.dp))
                         }
                     }
                 }
+            }
 
-                // Classmate discussion
-                if (settings.classmatesEnabled) {
-                    DiscussionPanel(
-                        discussion = discussion,
-                        fromModel = discussionFromModel,
-                        busy = discussionBusy,
-                        onLoad = { viewModel.loadDiscussion(scene) },
+            // Subtitle bar
+            if (subtitleOn && !playback.finished && subtitleText.isNotBlank()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AvatarBadge(settings.teacherName, 30.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        subtitleText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-        }
 
-        // Playback controls
-        Row(
-            Modifier.fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            IconAction("prev", "上一页") { goPrev() }
-            Button(
-                onClick = {
-                    playback = Playback.togglePlay(playback)
-                    if (!playback.playing) tts.stop()
-                },
+            // Playback controls
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
-                CognaraIcon(if (playback.playing) "pause" else "play", size = 20.dp, tint = MaterialTheme.colorScheme.onPrimary)
-                Spacer(Modifier.width(8.dp))
-                Text(if (playback.playing) "暂停" else "开始上课")
-            }
-            OutlinedButton(onClick = { showAsk = true }) {
-                CognaraIcon("hand", size = 20.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("举手")
-            }
-            IconAction("next", "下一页") { goNext() }
-        }
-    }
-
-    if (showCatalog) {
-        AlertDialog(
-            onDismissRequest = { showCatalog = false },
-            title = { Text("课堂目录") },
-            text = {
-                Column(
-                    Modifier.height(380.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    currentCourse.scenes.forEachIndexed { index, s ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (index == playback.sceneIndex) MaterialTheme.colorScheme.primaryContainer
-                                    else Color.Transparent,
-                                )
-                                .clickable {
-                                    playback = Playback.jumpTo(playback, index, currentCourse.scenes.size)
-                                    persistProgress(index)
-                                    viewModel.clearDiscussion()
-                                    showCatalog = false
-                                }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("${index + 1}.", style = MaterialTheme.typography.bodyMedium)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(s.title, style = MaterialTheme.typography.bodyLarge)
-                                Text(s.type.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    IconAction("prev", "上一页") { goPrev() }
+                    Box(
+                        Modifier.size(54.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable { togglePlay() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CognaraIcon(
+                            if (playback.playing) "pause" else "play",
+                            size = 26.dp,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
+                    IconAction("next", "下一页") { goNext() }
+                    IconAction("skip", "跳过当前动作") {
+                        tts.stop()
+                        if (actionIndex < actions.size) actionIndex++
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable {
+                                val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+                                val next = speeds.firstOrNull { it > speed + 0.01f } ?: speeds.first()
+                                speedOverride = next
+                                viewModel.updateSettings { it.copy(playbackSpeed = next) }
                             }
-                            if (index == playback.sceneIndex) {
-                                CognaraIcon("play", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CognaraIcon("speed", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "${speed}x",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    IconAction("subtitle", "字幕开关", active = subtitleOn) {
+                        subtitleOverride = !subtitleOn
+                    }
+                    IconAction("board", "白板开关", active = showBoard) {
+                        showBoard = !showBoard
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .clickable {
+                                playback = playback.copy(playing = false)
+                                tts.stop()
+                                teacherQuestion = null
+                                showAsk = true
                             }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CognaraIcon(
+                                "hand",
+                                size = 18.dp,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "举手",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showCatalog = false }) { Text("关闭") } },
+                Text(
+                    if (playback.finished) {
+                        "本课已完成"
+                    } else {
+                        "动作 ${minOf(actionIndex + 1, maxOf(actions.size, 1))} / ${actions.size}" +
+                            if (playback.playing) " · 播放中" else " · 已暂停，点播放继续"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+                )
+            }
+        }
+    }
+
+    if (showEditor && scene != null) {
+        SceneEditorDialog(
+            course = currentCourse,
+            scene = scene,
+            viewModel = viewModel,
+            onDismiss = { showEditor = false },
         )
     }
 
     if (showAsk && scene != null) {
+        fun closeAsk(advancePastAsk: Boolean) {
+            showAsk = false
+            askText = ""
+            teacherQuestion = null
+            viewModel.clearAsk()
+            if (advancePastAsk &&
+                actions.getOrNull(actionIndex) is ClassroomAction.Ask
+            ) {
+                actionIndex++
+            }
+        }
         AlertDialog(
-            onDismissRequest = { showAsk = false },
-            title = { Text("举手提问") },
+            onDismissRequest = { closeAsk(advancePastAsk = true) },
+            title = {
+                Text(if (teacherQuestion != null) "${settings.teacherName}提问" else "举手提问")
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = askText,
-                        onValueChange = { askText = it },
-                        label = { Text("想问${settings.teacherName}什么？") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2,
-                    )
+                    teacherQuestion?.let { question ->
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            ),
+                        ) {
+                            Text(
+                                question,
+                                modifier = Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = askText,
+                            onValueChange = { askText = it },
+                            label = {
+                                Text(
+                                    if (teacherQuestion != null) {
+                                        "你的回答 / 追问"
+                                    } else {
+                                        "想问${settings.teacherName}什么？"
+                                    },
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                            minLines = 2,
+                        )
+                        VoiceInputButton(
+                            onText = { spoken ->
+                                askText = if (askText.isBlank()) spoken else "$askText $spoken"
+                            },
+                            onError = { viewModel.showMessage(it) },
+                        )
+                    }
                     if (askBusy && askAnswer.isEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(Modifier.size(18.dp))
@@ -355,52 +742,223 @@ fun ClassroomScreen(
                         }
                     }
                     if (askAnswer.isNotBlank()) {
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                            Text(
-                                askAnswer,
-                                modifier = Modifier.padding(14.dp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
+                        Row(verticalAlignment = Alignment.Top) {
+                            AvatarBadge(settings.teacherName, 34.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    askAnswer,
+                                    modifier = Modifier.padding(14.dp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = { viewModel.askTeacher(currentCourse, scene, askText.trim()) },
+                    onClick = {
+                        val question = teacherQuestion
+                        val text = if (question != null) {
+                            "老师刚才问：「$question」我的回答是：${askText.trim()}。请点评并继续讲解。"
+                        } else {
+                            askText.trim()
+                        }
+                        viewModel.askTeacher(currentCourse, scene, text)
+                    },
                     enabled = askText.isNotBlank() && !askBusy,
-                ) { Text("提问") }
+                ) { Text(if (teacherQuestion != null) "回答" else "提问") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showAsk = false
-                    askText = ""
-                    viewModel.clearAsk()
-                }) { Text("回到课堂") }
+                TextButton(onClick = { closeAsk(advancePastAsk = true) }) {
+                    Text("回到课堂")
+                }
+            },
+        )
+    }
+}
+
+/** The 16:9-feel slide stage: gradient header strip + scene content + board overlay. */
+@Composable
+private fun StageCard(
+    course: Course,
+    scene: Scene,
+    playback: PlaybackState,
+    settingsSpotlight: Boolean,
+    showBoard: Boolean,
+    boardReveal: Int,
+    laserEnabled: Boolean,
+    laserPos: Pair<Float, Float>?,
+    onQuizSubmit: (Int, Int) -> Unit,
+    onToggleMilestone: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(24.dp),
+        modifier = modifier,
+    ) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(coverBrush(course.coverSeed))
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        scene.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = Color.White,
+                    )
+                    Text(
+                        "${course.title} · 第 ${playback.sceneIndex + 1} 页",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                }
+                SceneTypeTag(scene)
+            }
+            Box(Modifier.fillMaxWidth().heightIn(min = 280.dp)) {
+                Box(Modifier.fillMaxWidth().padding(18.dp)) {
+                    when (scene.type) {
+                        SceneType.SLIDE -> SlideScene(
+                            scene,
+                            playback.spotlightIndex,
+                            settingsSpotlight,
+                        )
+                        SceneType.QUIZ -> QuizScene(scene, onQuizSubmit)
+                        SceneType.SIM -> SimScene(scene)
+                        SceneType.PBL -> PblScene(scene, onToggleMilestone)
+                        SceneType.MINDMAP -> MindmapScene(scene)
+                        SceneType.CODE -> CodeScene(scene)
+                        SceneType.GAME -> GameScene(scene, onQuizSubmit)
+                    }
+                }
+                if (showBoard) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                    ) {
+                        Whiteboard(
+                            scene = scene,
+                            laserEnabled = laserEnabled,
+                            revealCount = boardReveal,
+                            laserPos = laserPos,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeacherCard(
+    teacherName: String,
+    narration: String,
+    playing: Boolean,
+    onSpeak: () -> Unit,
+    ttsEnabled: Boolean,
+) {
+    if (narration.isBlank()) return
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+            AvatarBadge(teacherName, 42.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        teacherName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    if (playing) {
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                "讲解中",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    narration,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            if (ttsEnabled) {
+                IconAction("voice", "朗读讲解") { onSpeak() }
+            }
+        }
+    }
+}
+
+@Composable
+fun IconAction(
+    kind: String,
+    description: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(44.dp).clip(CircleShape)
+            .background(
+                if (active) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    Color.Transparent
+                },
+            )
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        CognaraIcon(
+            kind,
+            size = 24.dp,
+            tint = if (active) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
             },
         )
     }
 }
 
 @Composable
-fun IconAction(kind: String, description: String, onClick: () -> Unit) {
-    Box(
-        Modifier.size(44.dp).clip(CircleShape).clickable { onClick() },
-        contentAlignment = Alignment.Center,
-    ) {
-        CognaraIcon(kind, size = 24.dp)
+internal fun Whiteboard(
+    scene: Scene,
+    laserEnabled: Boolean,
+    revealCount: Int = -1,
+    laserPos: Pair<Float, Float>? = null,
+) {
+    val actions = remember(scene.id, scene.actions, scene.whiteboard) {
+        ActionEngine.actionsFor(scene)
     }
-}
-
-@Composable
-internal fun Whiteboard(scene: Scene, laserEnabled: Boolean) {
-    val actions = remember(scene.id) { ActionEngine.actionsFor(scene) }
     var started by remember(scene.id) { mutableStateOf(false) }
     LaunchedEffect(scene.id) { started = true }
+    val sequencerDriven = revealCount >= 0
     val progress by animateFloatAsState(
-        targetValue = if (started) 1f else 0f,
-        animationSpec = tween(durationMillis = 1100, easing = LinearEasing),
+        targetValue = if (started || sequencerDriven) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (sequencerDriven) 1 else 1100,
+            easing = LinearEasing,
+        ),
         label = "board",
     )
     val boardBg = MaterialTheme.colorScheme.surfaceVariant
@@ -422,13 +980,35 @@ internal fun Whiteboard(scene: Scene, laserEnabled: Boolean) {
                 CognaraIcon("board", size = 18.dp, tint = primary)
                 Spacer(Modifier.width(8.dp))
                 Text("老师白板", style = MaterialTheme.typography.labelLarge)
-            }
-            Box(Modifier.fillMaxWidth().height(170.dp)) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val boardActions = actions.filter { it !is ClassroomAction.Speak && it !is ClassroomAction.Spotlight }
-                    val visibleCount = (boardActions.size * progress).toInt().coerceAtLeast(
-                        if (boardActions.isEmpty()) 0 else 1,
+                if (sequencerDriven) {
+                    val total = actions.count {
+                        it is ClassroomAction.BoardText ||
+                            it is ClassroomAction.BoardShape ||
+                            it is ClassroomAction.BoardChart
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${minOf(revealCount, total)} / $total",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().height(170.dp)) {
+                val boardWidth = maxWidth
+                Canvas(Modifier.fillMaxSize()) {
+                    val boardActions = actions.filter {
+                        it is ClassroomAction.BoardText ||
+                            it is ClassroomAction.BoardShape ||
+                            it is ClassroomAction.BoardChart
+                    }
+                    val visibleCount = if (sequencerDriven) {
+                        revealCount.coerceIn(0, boardActions.size)
+                    } else {
+                        (boardActions.size * progress).toInt().coerceAtLeast(
+                            if (boardActions.isEmpty()) 0 else 1,
+                        )
+                    }
                     var textY = 44f
                     boardActions.take(visibleCount).forEach { action ->
                         when (action) {
@@ -439,7 +1019,9 @@ internal fun Whiteboard(scene: Scene, laserEnabled: Boolean) {
                                     textY,
                                     android.graphics.Paint().apply {
                                         color = android.graphics.Color.rgb(
-                                            (ink.red * 255).toInt(), (ink.green * 255).toInt(), (ink.blue * 255).toInt(),
+                                            (ink.red * 255).toInt(),
+                                            (ink.green * 255).toInt(),
+                                            (ink.blue * 255).toInt(),
                                         )
                                         textSize = 40f
                                         isFakeBoldText = true
@@ -494,7 +1076,6 @@ internal fun Whiteboard(scene: Scene, laserEnabled: Boolean) {
                             else -> Unit
                         }
                     }
-                    // chalk underline
                     drawLine(
                         accent,
                         Offset(24f, size.height - 12f),
@@ -503,11 +1084,15 @@ internal fun Whiteboard(scene: Scene, laserEnabled: Boolean) {
                     )
                 }
                 if (laserEnabled) {
-                    val xFraction = 0.15f + 0.7f * laserPhase
-                    val yOffset = (sin(laserPhase * 6.28f) * 34).dp
+                    val xFraction = laserPos?.first ?: (0.15f + 0.7f * laserPhase)
+                    val yFraction = laserPos?.second
+                        ?: (0.42f + 0.2f * sin(laserPhase * 6.28f))
                     Box(
                         Modifier
-                            .offset(x = (320 * xFraction).dp, y = 70.dp + yOffset)
+                            .offset(
+                                x = boardWidth * xFraction.coerceIn(0f, 0.96f),
+                                y = 170.dp * yFraction.coerceIn(0f, 0.92f),
+                            )
                             .size(12.dp)
                             .clip(CircleShape)
                             .background(Color(0xFFE53935)),
@@ -528,6 +1113,8 @@ internal fun DiscussionPanel(
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                CognaraIcon("chat", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
                 Text("AI 同学讨论", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = onLoad, enabled = !busy) {
                     if (busy) {
@@ -537,21 +1124,17 @@ internal fun DiscussionPanel(
                     Text(if (discussion.isEmpty()) "开始讨论" else "换一轮")
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Classmates.all.forEach { mate ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier.size(44.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.tertiaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                mate.initial,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        AvatarBadge(mate.name, 44.dp)
+                        Spacer(Modifier.height(4.dp))
                         Text(mate.name, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            mate.persona,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -563,25 +1146,7 @@ internal fun DiscussionPanel(
                 )
             } else {
                 discussion.forEach { (name, text) ->
-                    Row(verticalAlignment = Alignment.Top) {
-                        Box(
-                            Modifier.size(34.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.tertiaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                name.take(1),
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(name, style = MaterialTheme.typography.labelLarge)
-                            Text(text, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
+                    ChatBubble(name = name, text = text, mine = false)
                 }
                 Text(
                     if (fromModel) "由模型实时生成" else "本地脚本讨论（未配置 API Key）",
@@ -602,15 +1167,18 @@ internal fun FinishedSummary(
 ) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(24.dp)) {
+            Column(
+                Modifier.background(coverBrush(course.coverSeed)).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CognaraIcon("check", size = 30.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    CognaraIcon("check", size = 30.dp, tint = Color.White)
                     Spacer(Modifier.width(12.dp))
                     Text(
                         "课堂完成",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = Color.White,
                     )
                 }
                 Text(
@@ -618,23 +1186,57 @@ internal fun FinishedSummary(
                         (quizSummary?.let { "本次测验 ${it.first} / ${it.second}。" } ?: "") +
                         if (course.mastery > 0) "当前掌握度 ${course.mastery}%。" else "",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = Color.White,
                 )
+                if (course.studySeconds > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CognaraIcon("clock", size = 16.dp, tint = Color.White)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "本课累计学习 ${formatStudyDuration(course.studySeconds)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.92f),
+                        )
+                    }
+                }
                 if (course.summary.isNotBlank()) {
-                    Text(course.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text(
+                        course.summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.92f),
+                    )
                 }
             }
         }
         Text("课后小结", style = MaterialTheme.typography.titleLarge)
         course.scenes.forEachIndexed { index, scene ->
             Row(verticalAlignment = Alignment.Top) {
-                Text("${index + 1}.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                Box(
+                    Modifier.size(26.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "${index + 1}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(scene.title, style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CognaraIcon(sceneTypeIcon(scene.type), size = 16.dp, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(6.dp))
+                        Text(scene.title, style = MaterialTheme.typography.titleMedium)
+                    }
                     val point = scene.bullets.firstOrNull() ?: scene.body.take(60)
                     if (point.isNotBlank()) {
-                        Text(point, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            point,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -642,7 +1244,13 @@ internal fun FinishedSummary(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onRestart, modifier = Modifier.weight(1f)) { Text("再学一遍") }
             OutlinedButton(
-                onClick = { shareText(context, course.title, com.cognara.app.engine.Exporter.toMarkdown(course)) },
+                onClick = {
+                    shareText(
+                        context,
+                        course.title,
+                        com.cognara.app.engine.Exporter.toMarkdown(course),
+                    )
+                },
                 modifier = Modifier.weight(1f),
             ) {
                 CognaraIcon("share", size = 18.dp)

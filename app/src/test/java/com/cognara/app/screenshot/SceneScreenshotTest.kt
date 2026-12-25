@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cognara.app.agent.SampleCourse
 import com.cognara.app.ui.CodeScene
+import com.cognara.app.ui.GameScene
 import com.cognara.app.ui.FinishedSummary
 import com.cognara.app.ui.MindmapScene
 import com.cognara.app.ui.PblScene
@@ -19,8 +20,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 无状态场景整屏截图：思维导图 / 代码 / PBL / 课后小结，亮 + 深。
- * 不需要 VM，直接传示例课场景（仍走基座播种保持环境一致）。
+ * 无状态场景整屏截图：思维导图 / GAME 配对 / 代码 / PBL 四阶段 / 课后小结，
+ * 亮 + 深。不需要 VM，直接传示例课场景（仍走基座播种保持环境一致）。
+ * 示例课场景：2 思维导图、5 GAME、7 代码、8 PBL。
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -49,11 +51,22 @@ class SceneScreenshotTest : ScreenshotTestBase() {
         }
     }
 
+    @Test fun game_light() = game(dark = false)
+    @Test fun game_dark() = game(dark = true)
+
+    private fun game(dark: Boolean) {
+        val scene = SampleCourse.create().scenes[5]
+        scenePage(dark, "game") {
+            SceneTypeTag(scene)
+            GameScene(scene) { _, _ -> }
+        }
+    }
+
     @Test fun code_light() = code(dark = false)
     @Test fun code_dark() = code(dark = true)
 
     private fun code(dark: Boolean) {
-        val scene = SampleCourse.create().scenes[6]
+        val scene = SampleCourse.create().scenes[7]
         scenePage(dark, "code") {
             SceneTypeTag(scene)
             CodeScene(scene)
@@ -64,7 +77,13 @@ class SceneScreenshotTest : ScreenshotTestBase() {
     @Test fun pbl_dark() = pbl(dark = true)
 
     private fun pbl(dark: Boolean) {
-        val scene = SampleCourse.create().scenes[7]
+        val base = SampleCourse.create().scenes[8]
+        val scene = base.copy(
+            pblStage = 1,
+            milestones = base.milestones.mapIndexed { index, milestone ->
+                if (index == 0) milestone.copy(done = true) else milestone
+            },
+        )
         scenePage(dark, "pbl") {
             SceneTypeTag(scene)
             PblScene(scene) {}

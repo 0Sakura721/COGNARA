@@ -18,6 +18,9 @@ object CourseJson {
         root.put("updatedAt", course.updatedAt)
         root.put("progressScene", course.progressScene)
         root.put("mastery", course.mastery)
+        root.put("coverSeed", course.coverSeed)
+        root.put("studySeconds", course.studySeconds)
+        root.put("completed", course.completed)
         val scenes = JSONArray()
         course.scenes.forEach { scenes.put(encodeScene(it)) }
         root.put("scenes", scenes)
@@ -46,6 +49,9 @@ object CourseJson {
                 source = root.optString("source").ifBlank { "导入" },
                 progressScene = root.optInt("progressScene", 0),
                 mastery = root.optInt("mastery", 0),
+                coverSeed = root.optInt("coverSeed", 0),
+                studySeconds = root.optLong("studySeconds", 0L),
+                completed = root.optBoolean("completed", false),
             )
         } catch (e: Exception) {
             null
@@ -140,6 +146,9 @@ object CourseJson {
         obj.put("codeLanguage", scene.codeLanguage)
         obj.put("mindNodes", JSONArray(scene.mindNodes))
         obj.put("whiteboard", JSONArray(scene.whiteboard))
+        obj.put("actions", JSONArray(scene.actions))
+        obj.put("gamePairs", JSONArray(scene.gamePairs))
+        obj.put("pblStage", scene.pblStage)
         val questions = JSONArray()
         scene.questions.forEach { q ->
             val qo = JSONObject()
@@ -211,7 +220,25 @@ object CourseJson {
             codeLanguage = obj.optString("codeLanguage").ifBlank { "kotlin" },
             mindNodes = stringList(obj.optJSONArray("mindNodes")),
             whiteboard = stringList(obj.optJSONArray("whiteboard")),
+            actions = stringList(obj.optJSONArray("actions")),
+            gamePairs = stringList(obj.optJSONArray("gamePairs")),
+            pblStage = obj.optInt("pblStage", 0).coerceIn(0, 3),
         )
+    }
+
+    /** Decode a single scene from model output (used by scene rewrite). */
+    fun decodeSceneJson(text: String): Scene? {
+        val json = extractJson(text) ?: return null
+        return try {
+            val root = JSONObject(json)
+            // Tolerate a wrapper object: {"scene": {...}} or {"scenes": [{...}]}
+            val sceneObj = root.optJSONObject("scene")
+                ?: root.optJSONArray("scenes")?.optJSONObject(0)
+                ?: root
+            decodeScene(sceneObj)
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun stringList(arr: JSONArray?): List<String> {

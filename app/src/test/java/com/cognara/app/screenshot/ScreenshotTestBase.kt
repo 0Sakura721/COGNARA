@@ -27,6 +27,7 @@ import com.cognara.app.data.AttemptRecord
 import com.cognara.app.data.CognaraDatabase
 import com.cognara.app.data.Course
 import com.cognara.app.data.CourseRepository
+import com.cognara.app.data.KnowledgeDoc
 import com.cognara.app.data.SettingsStore
 import com.cognara.app.ui.CognaraTheme
 import com.cognara.app.ui.CognaraViewModel
@@ -71,11 +72,30 @@ abstract class ScreenshotTestBase {
 
     /** 播种的示例课（掌握度/进度已设，课堂页从 progressScene 进入）。 */
     protected val sampleCourse: Course =
-        SampleCourse.create().copy(mastery = 82, progressScene = 1)
+        SampleCourse.create().copy(mastery = 82, progressScene = 1, studySeconds = 1800)
 
     protected val secondCourse: Course =
         LocalCourse.course("光合作用", "", LocalCourse.outline("光合作用", ""))
-            .copy(source = "本地模板", mastery = 64, progressScene = 2)
+            .copy(source = "本地模板", mastery = 64, progressScene = 2, studySeconds = 960)
+
+    /** 知识库播种资料（knowledge_docs 表，Room v2）。 */
+    protected val seedDocs: List<KnowledgeDoc> = listOf(
+        KnowledgeDoc(
+            id = "seed-doc-1",
+            title = "光合作用课文摘录",
+            folder = "生物",
+            content = "光合作用是绿色植物利用光能，把二氧化碳和水转化成有机物并释放氧气的过程。" +
+                "影响因素包括光照强度、二氧化碳浓度与温度。",
+            source = "导入文件",
+        ),
+        KnowledgeDoc(
+            id = "seed-doc-2",
+            title = "二次函数错题整理",
+            folder = "数学",
+            content = "顶点式 y = a(x-h)²+k 的顶点是 (h, k)，对称轴 x = h；注意 a 的符号决定开口方向。",
+            source = "手动添加",
+        ),
+    )
 
     @After
     fun tearDownViewModel() {
@@ -96,12 +116,16 @@ abstract class ScreenshotTestBase {
             classmatesEnabled = true,
             spotlightEnabled = true,
             laserEnabled = true,
+            subtitleEnabled = true,
+            playbackSpeed = 1.25f,
         )
         val repository = CourseRepository(app)
         runBlocking {
             val dao = CognaraDatabase.get(app).dao()
             dao.observeCourses().first().forEach { dao.deleteCourse(it.id) }
             dao.clearAttempts()
+            dao.observeDocs().first().forEach { dao.deleteDoc(it.id) }
+            seedDocs.forEach { repository.saveDoc(it) }
             repository.save(sampleCourse)
             repository.save(secondCourse)
             val now = System.currentTimeMillis()

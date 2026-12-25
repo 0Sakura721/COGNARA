@@ -1,0 +1,479 @@
+package com.cognara.app.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.cognara.app.data.KnowledgeDoc
+import com.cognara.app.data.newId
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
+
+/**
+ * Knowledge base: imported files / links / notes grouped by folder.
+ * Creating a course can @-reference selected docs (see [KnowledgePicker]).
+ */
+@Composable
+fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
+    val docs by viewModel.docs.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var folderFilter by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<KnowledgeDoc?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<KnowledgeDoc?>(null) }
+    var linkUrl by remember { mutableStateOf("") }
+    var importFolder by remember { mutableStateOf("默认文件夹") }
+    val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
+
+    val fileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val name = readUriName(context, uri)
+                val bytes = readUriBytes(context, uri)
+                if (bytes != null) {
+                    viewModel.importMaterial(name, bytes, importFolder.trim().ifBlank { "默认文件夹" })
+                } else {
+                    viewModel.showMessage("导入失败：读不到文件内容")
+                }
+            }
+        }
+    }
+    val imageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val name = readUriName(context, uri)
+                val bytes = readUriBytes(context, uri)
+                if (bytes != null) {
+                    viewModel.importMaterial(name, bytes, importFolder.trim().ifBlank { "默认文件夹" })
+                    viewModel.showMessage(
+                        "图片已存入知识库。说明：COGNARA 未内置 OCR，图片里的文字不会被自动识别，" +
+                            "生成课程时请同时粘贴文字材料",
+                    )
+                } else {
+                    viewModel.showMessage("导入失败：读不到图片内容")
+                }
+            }
+        }
+    }
+
+    val folders = docs.map { it.folder.ifBlank { "默认文件夹" } }.distinct().sorted()
+    val visible = docs.filter {
+        folderFilter == null || it.folder.ifBlank { "默认文件夹" } == folderFilter
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(
+                Modifier.padding(top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconAction("back", "返回") { onBack() }
+                Column(Modifier.weight(1f)) {
+                    Text("知识库", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "资料按文件夹整理，创建课堂时可 @引用",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Button(onClick = { creating = true }) {
+                    CognaraIcon("create", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("新建笔记")
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionHeader("导入资料", "upload")
+                    OutlinedTextField(
+                        value = importFolder,
+                        onValueChange = { importFolder = it },
+                        label = { Text("存入文件夹") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { fileLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            CognaraIcon("file", size = 17.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("导入文件")
+                        }
+                        OutlinedButton(
+                            onClick = { imageLauncher.launch("image/*") },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            CognaraIcon("image", size = 17.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("导入图片")
+                        }
+                    }
+                    Text(
+                        "支持文本 / Markdown / PDF 等文件；图片仅存档占位，未内置 OCR，不会自动识别图中文字。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = linkUrl,
+                            onValueChange = { linkUrl = it },
+                            label = { Text("网页链接 https://…") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.importUrl(
+                                    linkUrl.trim(),
+                                    importFolder.trim().ifBlank { "默认文件夹" },
+                                )
+                                linkUrl = ""
+                            },
+                            enabled = linkUrl.isNotBlank(),
+                        ) {
+                            CognaraIcon("link", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                            Spacer(Modifier.width(6.dp))
+                            Text("导入")
+                        }
+                    }
+                }
+            }
+        }
+        if (folders.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = folderFilter == null,
+                        onClick = { folderFilter = null },
+                        label = { Text("全部 ${docs.size}") },
+                    )
+                    folders.forEach { folder ->
+                        FilterChip(
+                            selected = folderFilter == folder,
+                            onClick = { folderFilter = folder },
+                            label = {
+                                Text("$folder ${docs.count { it.folder.ifBlank { "默认文件夹" } == folder }}")
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if (visible.isEmpty()) {
+            item {
+                EmptyHint(
+                    "library",
+                    if (docs.isEmpty()) "知识库还是空的" else "这个文件夹里没有资料",
+                    "导入课文、笔记或网页链接，创建课堂时 @引用它们，生成会围绕你的资料展开。",
+                )
+            }
+        }
+        items(visible, key = { it.id }) { doc ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth().clickable { editing = doc },
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CognaraIcon(
+                            when {
+                                doc.source.contains("链接") || doc.source.contains("http") -> "link"
+                                doc.source.contains("图片") -> "image"
+                                else -> "file"
+                            },
+                            size = 20.dp,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            doc.title.ifBlank { "未命名资料" },
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                        )
+                        IconAction("edit", "编辑") { editing = doc }
+                        IconAction("trash", "删除") { deleteTarget = doc }
+                    }
+                    if (doc.content.isNotBlank()) {
+                        Text(
+                            doc.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SourceTag(doc.folder.ifBlank { "默认文件夹" })
+                        Text(
+                            "${doc.source} · 更新于 ${dateFormat.format(Date(doc.updatedAt))}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (creating) {
+        DocEditorDialog(
+            initial = null,
+            onDismiss = { creating = false },
+            onSave = { doc ->
+                viewModel.saveDoc(doc)
+                creating = false
+            },
+        )
+    }
+    editing?.let { doc ->
+        DocEditorDialog(
+            initial = doc,
+            onDismiss = { editing = null },
+            onSave = { updated ->
+                viewModel.saveDoc(updated)
+                editing = null
+            },
+        )
+    }
+    deleteTarget?.let { doc ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除资料") },
+            text = { Text("确定删除「${doc.title}」吗？") },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.deleteDoc(doc.id)
+                    deleteTarget = null
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun DocEditorDialog(
+    initial: KnowledgeDoc?,
+    onDismiss: () -> Unit,
+    onSave: (KnowledgeDoc) -> Unit,
+) {
+    var title by remember(initial?.id) { mutableStateOf(initial?.title ?: "") }
+    var folder by remember(initial?.id) { mutableStateOf(initial?.folder ?: "默认文件夹") }
+    var content by remember(initial?.id) { mutableStateOf(initial?.content ?: "") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "新建笔记" else "编辑资料") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("标题") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = folder,
+                    onValueChange = { folder = it },
+                    label = { Text("文件夹") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("内容") },
+                    minLines = 5,
+                    maxLines = 12,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (initial != null && initial.source.isNotBlank()) {
+                    Text(
+                        "来源：${initial.source}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val now = System.currentTimeMillis()
+                    onSave(
+                        KnowledgeDoc(
+                            id = initial?.id ?: newId(),
+                            title = title.trim().ifBlank { "未命名资料" },
+                            folder = folder.trim().ifBlank { "默认文件夹" },
+                            content = content,
+                            source = initial?.source ?: "手动笔记",
+                            createdAt = initial?.createdAt ?: now,
+                            updatedAt = now,
+                        ),
+                    )
+                },
+                enabled = title.isNotBlank() || content.isNotBlank(),
+            ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/**
+ * @-reference picker used on the create page: tick docs to fold their
+ * content into the generation material.
+ */
+@Composable
+fun KnowledgePicker(
+    docs: List<KnowledgeDoc>,
+    selectedIds: Set<String>,
+    onToggle: (String) -> Unit,
+    onOpenKnowledge: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CognaraIcon("at", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "引用知识库资料（已选 ${selectedIds.size}）",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onOpenKnowledge) { Text("管理知识库") }
+        }
+        if (docs.isEmpty()) {
+            Text(
+                "知识库还没有资料。先去导入课文/笔记/链接，生成时就能 @引用。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            docs.take(30).forEach { doc ->
+                val selected = doc.id in selectedIds
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        )
+                        .clickable { onToggle(doc.id) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = selected, onCheckedChange = { onToggle(doc.id) })
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            doc.title.ifBlank { "未命名资料" },
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                        Text(
+                            "${doc.folder.ifBlank { "默认文件夹" }} · ${doc.content.length} 字",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (selected) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                "@引用中",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+            if (docs.size > 30) {
+                Text(
+                    "仅显示前 30 份资料，其余在知识库里管理。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/** Fold selected docs into a material string for generation. */
+fun materialWithDocs(base: String, docs: List<KnowledgeDoc>, selectedIds: Set<String>): String {
+    val picked = docs.filter { it.id in selectedIds && it.content.isNotBlank() }
+    if (picked.isEmpty()) return base
+    val sb = StringBuilder(base.trim())
+    picked.forEach { doc ->
+        if (sb.isNotEmpty()) sb.append("\n\n")
+        sb.append("【知识库资料：").append(doc.title).append("】\n").append(doc.content.take(6000))
+    }
+    return sb.toString()
+}
