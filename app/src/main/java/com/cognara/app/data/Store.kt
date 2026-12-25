@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -133,6 +134,8 @@ class SettingsStore(private val context: Context) {
         val playbackSpeed = floatPreferencesKey("playback_speed")
         val ttsPitch = floatPreferencesKey("tts_pitch")
         val immersive = booleanPreferencesKey("immersive")
+        val activeProfileId = stringPreferencesKey("active_profile_id")
+        val ttsVoicePreset = stringPreferencesKey("tts_voice_preset")
         val usageRequests = longPreferencesKey("usage_requests")
         val usageInputTokens = longPreferencesKey("usage_input_tokens")
         val usageOutputTokens = longPreferencesKey("usage_output_tokens")
@@ -160,6 +163,8 @@ class SettingsStore(private val context: Context) {
             playbackSpeed = prefs[Keys.playbackSpeed] ?: defaults.playbackSpeed,
             ttsPitch = prefs[Keys.ttsPitch] ?: defaults.ttsPitch,
             immersive = prefs[Keys.immersive] ?: defaults.immersive,
+            activeProfileId = ProfileLogic.normalizeId(prefs[Keys.activeProfileId]),
+            ttsVoicePreset = prefs[Keys.ttsVoicePreset] ?: defaults.ttsVoicePreset,
         )
     }
 
@@ -193,6 +198,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.playbackSpeed] = next.playbackSpeed
             prefs[Keys.ttsPitch] = next.ttsPitch
             prefs[Keys.immersive] = next.immersive
+            prefs[Keys.activeProfileId] = ProfileLogic.normalizeId(next.activeProfileId)
+            prefs[Keys.ttsVoicePreset] = next.ttsVoicePreset
         }
     }
 
@@ -262,6 +269,16 @@ data class CourseEntity(
     val title: String,
     val json: String,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "'default'")
+    val profileId: String = DEFAULT_PROFILE_ID,
+)
+
+@Entity(tableName = "profiles")
+data class ProfileEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val colorSeed: Int,
+    val createdAt: Long,
 )
 
 @Entity(tableName = "attempts")
@@ -273,6 +290,8 @@ data class AttemptEntity(
     val correct: Int,
     val total: Int,
     val at: Long,
+    @ColumnInfo(defaultValue = "'default'")
+    val profileId: String = DEFAULT_PROFILE_ID,
 )
 
 @Entity(tableName = "knowledge_docs")
@@ -284,6 +303,8 @@ data class KnowledgeDocEntity(
     val source: String,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "'default'")
+    val profileId: String = DEFAULT_PROFILE_ID,
 )
 
 @Dao
@@ -314,11 +335,35 @@ interface CognaraDao {
 
     @Query("DELETE FROM knowledge_docs WHERE id = :id")
     suspend fun deleteDoc(id: String)
+
+    @Query("SELECT * FROM profiles ORDER BY createdAt ASC")
+    fun observeProfiles(): Flow<List<ProfileEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProfile(entity: ProfileEntity)
+
+    @Query("DELETE FROM profiles WHERE id = :id")
+    suspend fun deleteProfile(id: String)
+
+    @Query("DELETE FROM courses WHERE profileId = :profileId")
+    suspend fun deleteCoursesByProfile(profileId: String)
+
+    @Query("DELETE FROM attempts WHERE profileId = :profileId")
+    suspend fun deleteAttemptsByProfile(profileId: String)
+
+    @Query("DELETE FROM knowledge_docs WHERE profileId = :profileId")
+    suspend fun deleteDocsByProfile(profileId: String)
+
+    @Query("DELETE FROM attempts WHERE profileId = :profileId")
+    suspend fun clearAttemptsByProfile(profileId: String)
 }
 
 @Database(
-    entities = [CourseEntity::class, AttemptEntity::class, KnowledgeDocEntity::class],
-    version = 2,
+    entities = [
+        CourseEntity::class, AttemptEntity::class, KnowledgeDocEntity::class,
+        ProfileEntity::class,
+    ],
+    version = 3,
     exportSchema = false,
 )
 abstract class CognaraDatabase : RoomDatabase() {
@@ -338,6 +383,43 @@ abstract class CognaraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2 -> v3: local multi-profile. Adds the profiles table (seeded
+         * with the default profile) and a profileId column on courses /
+         * attempts / knowledge_docs. Existing rows get the column default
+         * 'default', i.e. all pre-v3 data belongs to the default profile;
+         * nothing is rewritten or dropped. The SQL defaults must match
+         * the @ColumnInfo(defaultValue) on the entities exactly, or Room
+         * schema validation rejects the migrated database.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `profiles` (" +
+                        "`id` TEXT NOT NULL, `name` TEXT NOT NULL, " +
+                        "`colorSeed` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO `profiles` (`id`, `name`, `colorSeed`, `createdAt`) " +
+                        "VALUES ('$DEFAULT_PROFILE_ID', '$DEFAULT_PROFILE_NAME', 0, " +
+                        System.currentTimeMillis() + ")",
+                )
+                db.execSQL(
+                    "ALTER TABLE `courses` ADD COLUMN `profileId` TEXT NOT NULL " +
+                        "DEFAULT '$DEFAULT_PROFILE_ID'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `attempts` ADD COLUMN `profileId` TEXT NOT NULL " +
+                        "DEFAULT '$DEFAULT_PROFILE_ID'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_docs` ADD COLUMN `profileId` TEXT NOT NULL " +
+                        "DEFAULT '$DEFAULT_PROFILE_ID'",
+                )
+            }
+        }
+
         @Volatile
         private var instance: CognaraDatabase? = null
 
@@ -348,7 +430,7 @@ abstract class CognaraDatabase : RoomDatabase() {
                     CognaraDatabase::class.java,
                     "cognara.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     // Safety net only for unknown future version gaps.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
@@ -359,21 +441,68 @@ abstract class CognaraDatabase : RoomDatabase() {
 class CourseRepository(context: Context) {
     private val dao = CognaraDatabase.get(context).dao()
 
-    // JSON decoding happens off the collector's (main) thread.
+    // JSON decoding happens off the collector's (main) thread. The
+    // profileId column is authoritative over the copy inside the JSON.
     val courses: Flow<List<Course>> = dao.observeCourses().map { entities ->
-        entities.mapNotNull { CourseJson.decodeCourse(it.json) }
+        entities.mapNotNull { entity ->
+            CourseJson.decodeCourse(entity.json)?.copy(
+                profileId = ProfileLogic.normalizeId(entity.profileId),
+            )
+        }
     }.flowOn(Dispatchers.Default)
 
     val attempts: Flow<List<AttemptRecord>> = dao.observeAttempts().map { entities ->
         entities.map {
-            AttemptRecord(it.id, it.courseId, it.courseTitle, it.sceneTitle, it.correct, it.total, it.at)
+            AttemptRecord(
+                it.id, it.courseId, it.courseTitle, it.sceneTitle,
+                it.correct, it.total, it.at,
+                profileId = ProfileLogic.normalizeId(it.profileId),
+            )
         }
     }
 
+    val profiles: Flow<List<LearnerProfile>> = dao.observeProfiles().map { entities ->
+        entities.map { LearnerProfile(it.id, it.name, it.colorSeed, it.createdAt) }
+    }
+
+    /** Fresh installs have no profiles row yet; migrated ones already do. */
+    suspend fun ensureDefaultProfile() {
+        if (dao.observeProfiles().first().isEmpty()) {
+            dao.upsertProfile(
+                ProfileEntity(
+                    DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME,
+                    ProfileLogic.colorSeedFor(DEFAULT_PROFILE_NAME),
+                    System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    suspend fun saveProfile(profile: LearnerProfile) {
+        dao.upsertProfile(
+            ProfileEntity(profile.id, profile.name, profile.colorSeed, profile.createdAt),
+        )
+    }
+
+    /** Delete a profile and every row it owns (courses/attempts/docs). */
+    suspend fun deleteProfileCascade(profileId: String) {
+        val id = ProfileLogic.normalizeId(profileId)
+        dao.deleteCoursesByProfile(id)
+        dao.deleteAttemptsByProfile(id)
+        dao.deleteDocsByProfile(id)
+        dao.deleteProfile(id)
+    }
+
     suspend fun save(course: Course) {
-        val stamped = course.copy(updatedAt = System.currentTimeMillis())
+        val stamped = course.copy(
+            updatedAt = System.currentTimeMillis(),
+            profileId = ProfileLogic.normalizeId(course.profileId),
+        )
         dao.upsertCourse(
-            CourseEntity(stamped.id, stamped.title, CourseJson.encodeCourse(stamped), stamped.updatedAt),
+            CourseEntity(
+                stamped.id, stamped.title, CourseJson.encodeCourse(stamped),
+                stamped.updatedAt, stamped.profileId,
+            ),
         )
     }
 
@@ -384,24 +513,35 @@ class CourseRepository(context: Context) {
             AttemptEntity(
                 record.id, record.courseId, record.courseTitle,
                 record.sceneTitle, record.correct, record.total, record.at,
+                ProfileLogic.normalizeId(record.profileId),
             ),
         )
     }
 
     suspend fun clearAttempts() = dao.clearAttempts()
 
+    suspend fun clearAttempts(profileId: String) =
+        dao.clearAttemptsByProfile(ProfileLogic.normalizeId(profileId))
+
     val docs: Flow<List<KnowledgeDoc>> = dao.observeDocs().map { entities ->
         entities.map {
-            KnowledgeDoc(it.id, it.title, it.folder, it.content, it.source, it.createdAt, it.updatedAt)
+            KnowledgeDoc(
+                it.id, it.title, it.folder, it.content, it.source,
+                it.createdAt, it.updatedAt,
+                profileId = ProfileLogic.normalizeId(it.profileId),
+            )
         }
     }.flowOn(Dispatchers.Default)
 
     suspend fun saveDoc(doc: KnowledgeDoc) {
-        val stamped = doc.copy(updatedAt = System.currentTimeMillis())
+        val stamped = doc.copy(
+            updatedAt = System.currentTimeMillis(),
+            profileId = ProfileLogic.normalizeId(doc.profileId),
+        )
         dao.upsertDoc(
             KnowledgeDocEntity(
                 stamped.id, stamped.title, stamped.folder, stamped.content,
-                stamped.source, stamped.createdAt, stamped.updatedAt,
+                stamped.source, stamped.createdAt, stamped.updatedAt, stamped.profileId,
             ),
         )
     }

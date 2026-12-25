@@ -310,7 +310,7 @@ object PptxExporter {
 
     private fun slide(scene: Scene, index: Int): String {
         val lines = mutableListOf<String>()
-        if (scene.body.isNotBlank()) lines.add(scene.body.take(300))
+        if (scene.body.isNotBlank()) lines.add(SimDsl.stripFromBody(scene.body).take(300))
         scene.bullets.forEach { lines.add("• $it") }
         if (scene.formula.isNotBlank()) lines.add("公式：${scene.formula}")
         scene.questions.forEachIndexed { qi, q -> lines.add("测验 ${qi + 1}：${q.prompt}") }

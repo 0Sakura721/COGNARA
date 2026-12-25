@@ -76,6 +76,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -121,7 +126,14 @@ fun ClassroomScreen(
     var showBoard by remember(course.id) { mutableStateOf(false) }
     var showAsk by rememberSaveable { mutableStateOf(false) }
     var askText by rememberSaveable { mutableStateOf("") }
-    var teacherQuestion by remember { mutableStateOf<String?>(null) }
+    var teacherQuestion by rememberSaveable { mutableStateOf<String?>(null) }
+    // Voice/hand interrupt: whether playback was running when the ask
+    // dialog opened, so closing it (after the teacher answers) resumes
+    // exactly where the learner interrupted. Scene + actionIndex are
+    // untouched while the dialog is open, so state is fully restored.
+    var resumeAfterAsk by rememberSaveable { mutableStateOf(false) }
+    var voiceAskHint by rememberSaveable { mutableStateOf(false) }
+    var lastSpokenAnswer by rememberSaveable { mutableStateOf("") }
     var showEditor by remember { mutableStateOf(false) }
     var quizSummary by remember(course.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     var speedOverride by remember(course.id) { mutableStateOf<Float?>(null) }
@@ -188,6 +200,10 @@ fun ClassroomScreen(
         .filterIsInstance<ClassroomAction.SummaryCard>().lastOrNull()?.text
     val discussionTopic = executedActions
         .filterIsInstance<ClassroomAction.DiscussionStart>().lastOrNull()?.topic
+    val stageZoom = executedActions.filterIsInstance<ClassroomAction.Zoom>().lastOrNull()
+    val stageAnnotate = executedActions.filterIsInstance<ClassroomAction.Annotate>().lastOrNull()
+    val stagePoll = executedActions.filterIsInstance<ClassroomAction.Poll>().lastOrNull()
+    val stageTimer = executedActions.filterIsInstance<ClassroomAction.Timer>().lastOrNull()
 
     // Study-time bookkeeping: record on scene change, finish and exit.
     var sceneEnteredAt by remember(course.id) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -234,6 +250,7 @@ fun ClassroomScreen(
     }
 
     fun goNext() {
+        tts.stop()
         val next = Playback.next(playback, currentCourse.scenes.size)
         if (next.finished && !playback.finished) {
             // Single record: elapsed time + completion together, so two
@@ -254,12 +271,14 @@ fun ClassroomScreen(
     }
 
     fun goPrev() {
+        tts.stop()
         flushStudy(completed = false)
         playback = Playback.prev(playback)
         viewModel.clearDiscussion()
     }
 
     fun jumpTo(index: Int) {
+        tts.stop()
         flushStudy(completed = false)
         playback = Playback.jumpTo(playback, index, currentCourse.scenes.size)
         viewModel.clearDiscussion()
@@ -276,8 +295,24 @@ fun ClassroomScreen(
         if (!playback.playing && actionIndex >= actions.size && actions.isNotEmpty()) {
             actionIndex = 0 // replay this scene's action sequence
         }
-        playback = playback.copy(playing = !playback.playing)
-        if (playback.playing) tts.stop()
+        val wasPlaying = playback.playing
+        playback = playback.copy(playing = !wasPlaying)
+        // Pausing silences the teacher immediately; resuming re-speaks
+        // the current action through the sequencer.
+        if (wasPlaying) tts.stop()
+    }
+
+    /**
+     * Open the ask dialog as an interrupt: pause playback + TTS now,
+     * remember to resume on close. [voice] shows the tap-to-talk hint.
+     */
+    fun openAsk(voice: Boolean) {
+        resumeAfterAsk = playback.playing && !playback.finished
+        voiceAskHint = voice
+        playback = playback.copy(playing = false)
+        tts.stop()
+        teacherQuestion = null
+        showAsk = true
     }
 
     // Action sequencer: speak / board / spotlight / laser / pause / ask,
@@ -324,6 +359,8 @@ fun ClassroomScreen(
                 delay((action.seconds * 1000f / speed).toLong().coerceAtLeast(300L))
             }
             is ClassroomAction.Ask -> {
+                resumeAfterAsk = true
+                voiceAskHint = false
                 playback = playback.copy(playing = false)
                 teacherQuestion = action.question
                 askText = ""
@@ -357,6 +394,33 @@ fun ClassroomScreen(
                 subtitleText = action.text
                 if (settings.ttsEnabled) tts.speak(action.text)
                 delay((2800f / speed).toLong().coerceAtLeast(700L))
+            }
+            // v0.4 action kinds (engine-owned): compatible playback here —
+            // spotlight/subtitle/delay — without new action classes.
+            is ClassroomAction.Zoom -> {
+                if (settings.spotlightEnabled && action.bulletIndex >= 0) {
+                    playback = playback.copy(spotlightIndex = action.bulletIndex)
+                }
+                if (action.text.isNotBlank()) subtitleText = action.text
+                delay((1800f / speed).toLong().coerceAtLeast(450L))
+            }
+            is ClassroomAction.Annotate -> {
+                if (action.text.isNotBlank()) subtitleText = action.text
+                delay((1600f / speed).toLong().coerceAtLeast(400L))
+            }
+            is ClassroomAction.Poll -> {
+                subtitleText = "投票：${action.question}" +
+                    if (action.options.isNotEmpty()) {
+                        "（${action.options.joinToString(" / ")}）"
+                    } else {
+                        ""
+                    }
+                delay((3200f / speed).toLong().coerceAtLeast(800L))
+            }
+            is ClassroomAction.Timer -> {
+                val seconds = action.seconds.coerceIn(1, 120)
+                subtitleText = "${action.label}：$seconds 秒"
+                delay((seconds * 1000f / speed).toLong().coerceIn(500L, 30_000L))
             }
         }
         actionIndex++
@@ -403,6 +467,13 @@ fun ClassroomScreen(
                                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                     },
                                 )
+                                .semantics {
+                                    contentDescription =
+                                        "第 ${index + 1} 个场景：${s.title}（${s.type.label}）" +
+                                            if (isCurrent) "，当前场景" else ""
+                                    role = Role.Button
+                                    selected = isCurrent
+                                }
                                 .clickable {
                                     jumpTo(index)
                                     scope.launch { drawerState.close() }
@@ -515,7 +586,8 @@ fun ClassroomScreen(
             )
 
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val landscape = maxWidth > maxHeight && maxWidth > 700.dp
+                val landscape = maxWidth > 840.dp ||
+                    (maxWidth > maxHeight && maxWidth > 700.dp)
                 if (playback.finished) {
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -592,6 +664,15 @@ fun ClassroomScreen(
                                 onSpeak = { tts.speak(scene.narration) },
                                 ttsEnabled = settings.ttsEnabled,
                             )
+                            stageZoom?.let { zoom ->
+                                ActionZoomCard(
+                                    zoom,
+                                    scene.bullets.getOrNull(zoom.bulletIndex) ?: zoom.text,
+                                )
+                            }
+                            stageAnnotate?.let { ActionAnnotateCard(it) }
+                            stagePoll?.let { ActionPollCard(it) }
+                            stageTimer?.let { ActionTimerCard(it) }
                             if (settings.classmatesEnabled) {
                                 DiscussionPanel(
                                     discussion = discussion,
@@ -680,6 +761,10 @@ fun ClassroomScreen(
                     Box(
                         Modifier.size(54.dp).clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
+                            .semantics {
+                                contentDescription = if (playback.playing) "暂停播放" else "播放"
+                                role = Role.Button
+                            }
                             .clickable { togglePlay() },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -697,6 +782,10 @@ fun ClassroomScreen(
                     Box(
                         Modifier.clip(RoundedCornerShape(50))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .semantics {
+                                contentDescription = "播放倍速 ${speed}x，点按切换"
+                                role = Role.Button
+                            }
                             .clickable {
                                 val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
                                 val next = speeds.firstOrNull { it > speed + 0.01f } ?: speeds.first()
@@ -723,12 +812,11 @@ fun ClassroomScreen(
                     Box(
                         Modifier.clip(RoundedCornerShape(50))
                             .background(MaterialTheme.colorScheme.secondaryContainer)
-                            .clickable {
-                                playback = playback.copy(playing = false)
-                                tts.stop()
-                                teacherQuestion = null
-                                showAsk = true
+                            .semantics {
+                                contentDescription = "举手提问（暂停播放，答完恢复）"
+                                role = Role.Button
                             }
+                            .clickable { openAsk(voice = false) }
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -742,6 +830,30 @@ fun ClassroomScreen(
                                 "举手",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.tertiaryContainer)
+                            .semantics {
+                                contentDescription = "语音提问（暂停播放，答完恢复）"
+                                role = Role.Button
+                            }
+                            .clickable { openAsk(voice = true) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CognaraIcon(
+                                "mic",
+                                size = 18.dp,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "语音提问",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
                             )
                         }
                     }
@@ -771,16 +883,46 @@ fun ClassroomScreen(
         )
     }
 
+    // Speak the teacher's answer once it finishes streaming (voice preset
+    // rate/pitch already applied through rememberTeacherTts parameters).
+    LaunchedEffect(askBusy, askAnswer, showAsk) {
+        if (showAsk && !askBusy && askAnswer.isNotBlank() &&
+            askAnswer != lastSpokenAnswer && settings.ttsEnabled
+        ) {
+            lastSpokenAnswer = askAnswer
+            tts.speak(askAnswer)
+        }
+    }
+
     if (showAsk && scene != null) {
         fun closeAsk(advancePastAsk: Boolean) {
             showAsk = false
             askText = ""
             teacherQuestion = null
+            voiceAskHint = false
+            lastSpokenAnswer = ""
+            tts.stop()
             viewModel.clearAsk()
             if (advancePastAsk &&
                 actions.getOrNull(actionIndex) is ClassroomAction.Ask
             ) {
                 actionIndex++
+            }
+            // Restore the interrupted playback state.
+            if (resumeAfterAsk && !playback.finished) {
+                playback = playback.copy(playing = true)
+            }
+            resumeAfterAsk = false
+        }
+        fun submitAsk() {
+            val question = teacherQuestion
+            val text = if (question != null) {
+                "老师刚才问：「$question」我的回答是：${askText.trim()}。请点评并继续讲解。"
+            } else {
+                askText.trim()
+            }
+            if (text.isNotBlank() && !askBusy) {
+                viewModel.askTeacher(currentCourse, scene, text)
             }
         }
         AlertDialog(
@@ -804,6 +946,20 @@ fun ClassroomScreen(
                             )
                         }
                     }
+                    if (resumeAfterAsk) {
+                        Text(
+                            "课堂已暂停，老师回答完点「回到课堂」会从刚才的地方继续播放。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (voiceAskHint) {
+                        Text(
+                            "点右侧麦克风说话，说完会自动向${settings.teacherName}提问。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -825,7 +981,21 @@ fun ClassroomScreen(
                         )
                         VoiceInputButton(
                             onText = { spoken ->
-                                askText = if (askText.isBlank()) spoken else "$askText $spoken"
+                                val combined =
+                                    if (askText.isBlank()) spoken else "$askText $spoken"
+                                askText = combined
+                                // Voice question: submit as soon as it is
+                                // recognised; playback stays paused until
+                                // the answer is done and dialog closes.
+                                if (voiceAskHint) {
+                                    val question = teacherQuestion
+                                    val text = if (question != null) {
+                                        "老师刚才问：「$question」我的回答是：$combined。请点评并继续讲解。"
+                                    } else {
+                                        combined
+                                    }
+                                    viewModel.askTeacher(currentCourse, scene, text)
+                                }
                             },
                             onError = { viewModel.showMessage(it) },
                         )
@@ -860,21 +1030,13 @@ fun ClassroomScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val question = teacherQuestion
-                        val text = if (question != null) {
-                            "老师刚才问：「$question」我的回答是：${askText.trim()}。请点评并继续讲解。"
-                        } else {
-                            askText.trim()
-                        }
-                        viewModel.askTeacher(currentCourse, scene, text)
-                    },
+                    onClick = { submitAsk() },
                     enabled = askText.isNotBlank() && !askBusy,
                 ) { Text(if (teacherQuestion != null) "回答" else "提问") }
             },
             dismissButton = {
                 TextButton(onClick = { closeAsk(advancePastAsk = true) }) {
-                    Text("回到课堂")
+                    Text(if (resumeAfterAsk) "回到课堂继续播放" else "回到课堂")
                 }
             },
         )
@@ -1212,6 +1374,11 @@ fun IconAction(
                     Color.Transparent
                 },
             )
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+                selected = active
+            }
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
@@ -1621,7 +1788,7 @@ fun shareText(context: android.content.Context, title: String, text: String) {
 }
 
 
-/** Chinese label for the current classroom action (17 kinds). */
+/** Chinese label for the current classroom action (21 kinds). */
 internal fun actionLabel(action: ClassroomAction): String = when (action) {
     is ClassroomAction.Speak -> "老师讲解"
     is ClassroomAction.BoardText -> "白板板书"
@@ -1640,4 +1807,8 @@ internal fun actionLabel(action: ClassroomAction): String = when (action) {
     is ClassroomAction.QuizPrompt -> "测验提示"
     is ClassroomAction.DiscussionStart -> "同学讨论"
     is ClassroomAction.SummaryCard -> "总结卡"
+    is ClassroomAction.Zoom -> "放大聚焦"
+    is ClassroomAction.Annotate -> "手写批注"
+    is ClassroomAction.Poll -> "投票"
+    is ClassroomAction.Timer -> "思考计时"
 }

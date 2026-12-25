@@ -17,7 +17,15 @@ import com.cognara.app.data.AttemptRecord
 import com.cognara.app.data.Course
 import com.cognara.app.data.CourseOutline
 import com.cognara.app.data.CourseRepository
+import com.cognara.app.data.CourseShareCode
+import com.cognara.app.data.DEFAULT_PROFILE_ID
+import com.cognara.app.data.GenerationChecklist
+import com.cognara.app.data.GenerationStep
 import com.cognara.app.data.KnowledgeDoc
+import com.cognara.app.data.LearnerProfile
+import com.cognara.app.data.ProfileBackupCodec
+import com.cognara.app.data.ProfileLogic
+import com.cognara.app.data.WorkbenchContext
 import com.cognara.app.data.Milestone
 import com.cognara.app.data.ModelUsage
 import com.cognara.app.data.QuizQuestion
@@ -37,6 +45,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +66,24 @@ data class ConnectionTestState(
     val result: ConnectionTestResult? = null,
 )
 
+/** Per-profile row counts, for the profile manager / delete confirm. */
+data class ProfileCounts(
+    val courses: Int = 0,
+    val attempts: Int = 0,
+    val docs: Int = 0,
+)
+
+/**
+ * A generation that failed on the model (after one automatic retry) and
+ * fell back locally. The UI offers manual retry, optionally with a
+ * different model for that one attempt.
+ */
+data class GenerationFailure(
+    val label: String,
+    val message: String,
+    val modelUsed: String,
+)
+
 class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = CourseRepository(app)
     private val settingsStore = SettingsStore(app)
@@ -69,14 +96,53 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     private val askClient = ChatClient()
     private val discussionClient = ChatClient()
 
-    val courses: StateFlow<List<Course>> = repository.courses
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val attempts: StateFlow<List<AttemptRecord>> = repository.attempts
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val settings: StateFlow<AppSettings> = settingsStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
-    val docs: StateFlow<List<KnowledgeDoc>> = repository.docs
+
+    // Unfiltered rows; everything the UI sees is scoped to the active
+    // profile below, so profiles are fully isolated from each other.
+    private val allCourses: StateFlow<List<Course>> = repository.courses
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val allAttempts: StateFlow<List<AttemptRecord>> = repository.attempts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val allDocs: StateFlow<List<KnowledgeDoc>> = repository.docs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val profiles: StateFlow<List<LearnerProfile>> = repository.profiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val activeProfile: StateFlow<LearnerProfile?> =
+        combine(profiles, settings) { list, current ->
+            list.firstOrNull { it.id == ProfileLogic.normalizeId(current.activeProfileId) }
+                ?: list.firstOrNull()
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val courses: StateFlow<List<Course>> =
+        combine(allCourses, settings) { list, current ->
+            ProfileLogic.filterByProfile(list, current.activeProfileId) { it.profileId }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val attempts: StateFlow<List<AttemptRecord>> =
+        combine(allAttempts, settings) { list, current ->
+            ProfileLogic.filterByProfile(list, current.activeProfileId) { it.profileId }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val docs: StateFlow<List<KnowledgeDoc>> =
+        combine(allDocs, settings) { list, current ->
+            ProfileLogic.filterByProfile(list, current.activeProfileId) { it.profileId }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val profileCounts: StateFlow<Map<String, ProfileCounts>> =
+        combine(allCourses, allAttempts, allDocs) { courseList, attemptList, docList ->
+            val ids = (courseList.map { it.profileId } + attemptList.map { it.profileId } +
+                docList.map { it.profileId }).map { ProfileLogic.normalizeId(it) }.toSet()
+            ids.associateWith { id ->
+                ProfileCounts(
+                    courses = courseList.count { ProfileLogic.belongsTo(it.profileId, id) },
+                    attempts = attemptList.count { ProfileLogic.belongsTo(it.profileId, id) },
+                    docs = docList.count { ProfileLogic.belongsTo(it.profileId, id) },
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     /** Cumulative estimated model usage, persisted in DataStore. */
     val usage: StateFlow<ModelUsage> = settingsStore.usage
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ModelUsage())
@@ -131,6 +197,36 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     private val _exportProgress = MutableStateFlow<String?>(null)
     val exportProgress: StateFlow<String?> = _exportProgress.asStateFlow()
 
+    private val _generationSteps = MutableStateFlow<List<GenerationStep>>(emptyList())
+    /** 规划→大纲→逐场景→完成 checklist for the current/last generation. */
+    val generationSteps: StateFlow<List<GenerationStep>> = _generationSteps.asStateFlow()
+
+    private val _generationFailure = MutableStateFlow<GenerationFailure?>(null)
+    val generationFailure: StateFlow<GenerationFailure?> = _generationFailure.asStateFlow()
+
+    /** Parameters of the last failed generation, for manual retry. */
+    private var pendingRetry: RetryRequest? = null
+
+    private sealed interface RetryRequest {
+        data class Outline(
+            val topic: String, val material: String, val useResearch: Boolean,
+        ) : RetryRequest
+
+        data class CourseGen(
+            val topic: String,
+            val material: String,
+            val outline: CourseOutline,
+            val useResearch: Boolean,
+            val onDone: (Course) -> Unit,
+        ) : RetryRequest
+
+        data class Workbench(
+            val text: String,
+            val material: String,
+            val history: List<WorkbenchMessage>,
+        ) : RetryRequest
+    }
+
     /** What the last web-research step did (source / downgrade), for the UI. */
     private val _researchNote = MutableStateFlow<String?>(null)
     val researchNote: StateFlow<String?> = _researchNote.asStateFlow()
@@ -169,6 +265,18 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
             .forEach { it.usageListener = usageHook }
         viewModelScope.launch(Dispatchers.IO) {
             _hasKey.value = settingsStore.hasApiKey()
+            // Local profiles: fresh installs get the default profile row;
+            // if the stored active id no longer exists (profile deleted),
+            // fall back to the oldest remaining profile.
+            runCatching {
+                repository.ensureDefaultProfile()
+                val list = repository.profiles.first()
+                val stored = settingsStore.settings.first()
+                if (list.none { it.id == ProfileLogic.normalizeId(stored.activeProfileId) }) {
+                    val fallback = list.minByOrNull { it.createdAt }?.id ?: DEFAULT_PROFILE_ID
+                    settingsStore.update { it.copy(activeProfileId = fallback) }
+                }
+            }
             // Seed the sample course only on first launch. Seeding whenever
             // the library is empty resurrected it after the user deleted
             // every course.
@@ -190,13 +298,127 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     /** Freshest copy of [course] from the flow, so stale snapshots cannot
      *  revert edits/progress made since the caller captured it. */
     private fun latestCourse(course: Course): Course =
-        courses.value.firstOrNull { it.id == course.id } ?: course
+        allCourses.value.firstOrNull { it.id == course.id } ?: course
+
+    private fun activeProfileId(): String =
+        ProfileLogic.normalizeId(settings.value.activeProfileId)
+
+    /**
+     * A profile captured at the start of an async operation may have been
+     * deleted meanwhile; saving into it would orphan the row (invisible
+     * in every profile). Fall back to the active profile in that case.
+     */
+    private fun existingProfileOrActive(profileId: String): String {
+        val list = profiles.value
+        return if (list.isEmpty() || list.any { it.id == profileId }) {
+            ProfileLogic.normalizeId(profileId)
+        } else {
+            activeProfileId()
+        }
+    }
 
     fun clearMessage() { _message.value = null }
     fun showMessage(text: String) { _message.value = text }
 
+    /**
+     * Existing courses keep their owning profile (edits/progress); brand
+     * new courses (generated / imported) belong to the active profile,
+     * whatever placeholder profileId they were constructed with.
+     */
     fun saveCourse(course: Course) {
-        launchSave { repository.save(course) }
+        val existing = allCourses.value.firstOrNull { it.id == course.id }
+        val stamped = course.copy(
+            profileId = existing?.profileId ?: activeProfileId(),
+        )
+        launchSave { repository.save(stamped) }
+    }
+
+    /* ---------------- local profiles ---------------- */
+
+    fun createProfile(name: String) {
+        val clean = ProfileLogic.normalizeName(name)
+        if (clean.isEmpty()) {
+            _message.value = "先给档案起个昵称"
+            return
+        }
+        if (ProfileLogic.isNameTaken(profiles.value, clean)) {
+            _message.value = "已经有叫「$clean」的档案了，换个昵称"
+            return
+        }
+        val profile = LearnerProfile(
+            name = clean,
+            colorSeed = ProfileLogic.colorSeedFor(clean),
+        )
+        launchSave {
+            repository.saveProfile(profile)
+            settingsStore.update { it.copy(activeProfileId = profile.id) }
+            clearProfileScopedState()
+            _message.value = "已新建并切换到档案「$clean」，课程与记录与其它档案互不干扰"
+        }
+    }
+
+    fun renameProfile(id: String, name: String) {
+        val clean = ProfileLogic.normalizeName(name)
+        val profile = profiles.value.firstOrNull { it.id == id } ?: return
+        if (clean.isEmpty()) {
+            _message.value = "昵称不能为空"
+            return
+        }
+        if (ProfileLogic.isNameTaken(profiles.value, clean, exceptId = id)) {
+            _message.value = "已经有叫「$clean」的档案了，换个昵称"
+            return
+        }
+        launchSave {
+            repository.saveProfile(profile.copy(name = clean))
+            _message.value = "档案已改名为「$clean」"
+        }
+    }
+
+    fun switchProfile(id: String) {
+        val profile = profiles.value.firstOrNull { it.id == id } ?: return
+        if (id == activeProfileId()) return
+        viewModelScope.launch {
+            settingsStore.update { it.copy(activeProfileId = id) }
+            clearProfileScopedState()
+            _message.value = "已切换到档案「${profile.name}」"
+        }
+    }
+
+    /**
+     * Delete a profile together with its courses/attempts/docs. The UI
+     * confirms first (with counts); the last profile cannot be deleted.
+     */
+    fun deleteProfile(id: String) {
+        val list = profiles.value
+        val profile = list.firstOrNull { it.id == id } ?: return
+        if (!ProfileLogic.canDelete(list, id)) {
+            _message.value = "至少保留一个档案，不能删除最后一个"
+            return
+        }
+        val fallback = ProfileLogic.fallbackAfterDelete(list, id)
+        launchSave {
+            if (id == activeProfileId() && fallback != null) {
+                settingsStore.update { it.copy(activeProfileId = fallback.id) }
+                clearProfileScopedState()
+            }
+            repository.deleteProfileCascade(id)
+            _message.value = "档案「${profile.name}」及其课程、作答记录和知识库资料已删除"
+        }
+    }
+
+    /** Conversation/outline state must not leak across profiles. */
+    private fun clearProfileScopedState() {
+        workbenchToken++
+        workbenchClient.cancelCurrent()
+        workbenchJob?.cancel()
+        _workbenchBusy.value = false
+        _workbench.value = emptyList()
+        _outline.value = null
+        _outlineFromModel.value = false
+        clearAsk()
+        clearDiscussion()
+        researchCacheTopic = ""
+        researchCacheBlock = ""
     }
 
     fun deleteCourse(id: String) {
@@ -220,6 +442,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                     sceneTitle = scene.title,
                     correct = correct,
                     total = total,
+                    profileId = ProfileLogic.normalizeId(course.profileId),
                 ),
             )
             val base = latestCourse(course)
@@ -228,8 +451,10 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Only the active profile's records are cleared. */
     fun clearAttempts() {
-        launchSave { repository.clearAttempts() }
+        val profileId = activeProfileId()
+        launchSave { repository.clearAttempts(profileId) }
     }
 
     /** Resume point + accumulated study time; completion is sticky. */
@@ -299,18 +524,117 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Parsing runs off the main thread; result arrives via [message]. */
+    /**
+     * Import pasted/file text into the ACTIVE profile. Accepts a course
+     * JSON, a 课堂分享码， or a whole-profile backup (which instead creates
+     * a new profile). Parsing runs off the main thread.
+     */
     fun importCourseJson(text: String): Boolean {
-        viewModelScope.launch(Dispatchers.Default) {
-            val course = Exporter.fromJson(text)
-            if (course == null) {
-                _message.value = "导入失败：不是有效的 COGNARA 课程 JSON"
-            } else {
-                saveCourse(course.copy(source = "导入"))
-                _message.value = "已导入课程「${course.title}」"
+        when {
+            CourseShareCode.isShareCode(text) -> importShareCode(text)
+            ProfileBackupCodec.isProfileBackup(text) -> importProfileBackup(text)
+            else -> viewModelScope.launch(Dispatchers.Default) {
+                val course = Exporter.fromJson(text)
+                if (course == null) {
+                    _message.value = "导入失败：不是有效的 COGNARA 课程 JSON / 分享码 / 档案备份"
+                } else {
+                    // Fresh id: re-importing must not overwrite the
+                    // original (possibly in another profile).
+                    saveCourse(
+                        course.copy(
+                            id = com.cognara.app.data.newId(),
+                            source = "导入",
+                            progressScene = 0,
+                            mastery = 0,
+                            studySeconds = 0,
+                            completed = false,
+                        ),
+                    )
+                    _message.value = "已导入课程「${course.title}」到当前档案"
+                }
             }
         }
         return true
+    }
+
+    /** Import a 课堂分享码 as an independent copy in the active profile. */
+    fun importShareCode(text: String) {
+        val targetProfileId = activeProfileId()
+        viewModelScope.launch(Dispatchers.Default) {
+            val decoded = CourseShareCode.decode(text)
+            if (decoded == null) {
+                _message.value = "分享码无效或已损坏（可能粘贴时被截断），请重新复制完整分享码"
+            } else {
+                val imported = CourseShareCode.prepareImported(
+                    decoded, existingProfileOrActive(targetProfileId),
+                )
+                withContext(Dispatchers.IO) { repository.save(imported) }
+                _message.value = "已通过分享码导入课程「${imported.title}」到当前档案"
+            }
+        }
+    }
+
+    /**
+     * Import a profile backup as a NEW profile (ids remapped, nothing
+     * overwritten), then switch to it.
+     */
+    fun importProfileBackup(text: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val backup = ProfileBackupCodec.decode(text)
+            if (backup == null) {
+                _message.value = "档案备份无效：不是有效的 COGNARA 档案备份文件"
+                return@launch
+            }
+            val baseName = backup.profileName
+            var name = ProfileLogic.normalizeName(baseName).ifBlank { baseName }
+            var suffix = 1
+            while (ProfileLogic.isNameTaken(profiles.value, name)) {
+                suffix++
+                // Keep the suffix inside the 16-char cap so the loop
+                // always makes progress even for long backup names.
+                val tag = "（导入$suffix）"
+                name = baseName.take(16 - tag.length) + tag
+            }
+            val profile = LearnerProfile(
+                name = ProfileLogic.normalizeName(name).ifBlank { baseName },
+                colorSeed = if (backup.colorSeed != 0) {
+                    backup.colorSeed
+                } else {
+                    ProfileLogic.colorSeedFor(name)
+                },
+            )
+            val remapped = ProfileBackupCodec.remapForImport(backup, profile.id)
+            withContext(Dispatchers.IO) {
+                saveMutex.withLock {
+                    repository.saveProfile(profile)
+                    remapped.courses.forEach { repository.save(it) }
+                    remapped.attempts.forEach { repository.recordAttempt(it) }
+                    remapped.docs.forEach { repository.saveDoc(it) }
+                    settingsStore.update { it.copy(activeProfileId = profile.id) }
+                }
+            }
+            clearProfileScopedState()
+            _message.value = "已导入档案「${profile.name}」：" +
+                "${remapped.courses.size} 门课程、${remapped.attempts.size} 条作答、" +
+                "${remapped.docs.size} 份资料，并已切换过去"
+        }
+    }
+
+    /**
+     * Backup text for the active profile. Call off the main thread for
+     * large libraries; the UI shares it as a file / text.
+     */
+    fun activeProfileBackupText(): String {
+        val profile = activeProfile.value ?: LearnerProfile(
+            id = activeProfileId(),
+            name = com.cognara.app.data.DEFAULT_PROFILE_NAME,
+        )
+        return ProfileBackupCodec.encode(
+            profile = profile,
+            courses = courses.value,
+            attempts = attempts.value,
+            docs = docs.value,
+        )
     }
 
     fun importCourseZip(bytes: ByteArray): Boolean {
@@ -319,8 +643,17 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
             if (course == null) {
                 _message.value = "导入失败：压缩包里没有有效的 course.json"
             } else {
-                saveCourse(course.copy(source = "导入"))
-                _message.value = "已导入课程「${course.title}」"
+                saveCourse(
+                    course.copy(
+                        id = com.cognara.app.data.newId(),
+                        source = "导入",
+                        progressScene = 0,
+                        mastery = 0,
+                        studySeconds = 0,
+                        completed = false,
+                    ),
+                )
+                _message.value = "已导入课程「${course.title}」到当前档案"
             }
         }
         return true
@@ -329,7 +662,9 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     /* ---------------- knowledge base ---------------- */
 
     fun saveDoc(doc: KnowledgeDoc) {
-        launchSave { repository.saveDoc(doc) }
+        val existing = allDocs.value.firstOrNull { it.id == doc.id }
+        val stamped = doc.copy(profileId = existing?.profileId ?: activeProfileId())
+        launchSave { repository.saveDoc(stamped) }
     }
 
     fun deleteDoc(id: String) {
@@ -344,6 +679,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
      * (create page), so this async message cannot overwrite the caller's.
      */
     fun importMaterial(name: String, bytes: ByteArray, folder: String, notify: Boolean = true) {
+        val targetProfileId = activeProfileId()
         viewModelScope.launch(Dispatchers.IO) {
             val text = MaterialImport.extractText(name, bytes)
             if (text.isBlank()) {
@@ -355,13 +691,17 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
             }
             val title = name.substringBeforeLast('.').ifBlank { name }
             repository.saveDoc(
-                KnowledgeDoc(title = title, folder = folder, content = text, source = name),
+                KnowledgeDoc(
+                    title = title, folder = folder, content = text, source = name,
+                    profileId = targetProfileId,
+                ),
             )
             if (notify) _message.value = "已存入知识库「$title」"
         }
     }
 
     fun importUrl(url: String, folder: String) {
+        val targetProfileId = activeProfileId()
         viewModelScope.launch {
             try {
                 val text = MaterialImport.fetchUrl(url)
@@ -372,6 +712,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                     repository.saveDoc(
                         KnowledgeDoc(
                             title = title, folder = folder, content = text, source = url.trim(),
+                            profileId = targetProfileId,
                         ),
                     )
                 }
@@ -388,13 +729,14 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportHtml(context: Context, course: Course) {
         launchExport(context, course, "离线 HTML", "text/html") { appContext, _ ->
-            ExportFiles.saveHtml(appContext, course)
+            ExportFiles.saveHtml(appContext, course) to null
         }
     }
 
     fun exportVideo(context: Context, course: Course) {
-        launchExport(context, course, "MP4 视频（无声）", "video/mp4") { appContext, onProgress ->
-            VideoExport.export(appContext, course, onProgress)
+        launchExport(context, course, "MP4 视频（语音讲解）", "video/mp4") { appContext, onProgress ->
+            val result = VideoExport.exportWithAudio(appContext, course, onProgress)
+            result.file to result.audioNote
         }
     }
 
@@ -403,7 +745,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         val courseAttempts = attempts.value.filter { it.courseId == course.id }
         val materials = docs.value
         launchExport(context, course, "课堂 ZIP（含材料与记录）", "application/zip") { appContext, _ ->
-            ExportFiles.saveFullZip(appContext, course, courseAttempts, materials)
+            ExportFiles.saveFullZip(appContext, course, courseAttempts, materials) to null
         }
     }
 
@@ -423,7 +765,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         course: Course,
         label: String,
         mimeType: String,
-        produce: suspend (Context, (Float) -> Unit) -> File?,
+        produce: suspend (Context, (Float) -> Unit) -> Pair<File?, String?>,
     ) {
         if (_exportProgress.value != null) {
             _message.value = "正在导出，请等当前导出完成"
@@ -433,7 +775,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         _exportProgress.value = "正在导出$label：${course.title}…"
         exportJob = viewModelScope.launch {
             try {
-                val file = withContext(Dispatchers.Default) {
+                val (file, note) = withContext(Dispatchers.Default) {
                     produce(appContext) { fraction ->
                         val percent = (fraction.coerceIn(0f, 1f) * 100).toInt()
                         _exportProgress.value = "正在导出$label：${course.title}（$percent%）"
@@ -443,7 +785,8 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                     file == null || !file.exists() || file.length() == 0L ->
                         _message.value = "导出$label 失败：没有生成有效文件"
                     shareExportedFile(context, file, mimeType) ->
-                        _message.value = "已导出$label「${course.title}」，请选择分享方式"
+                        _message.value = "已导出$label「${course.title}」，请选择分享方式" +
+                            (note?.let { "。$it" } ?: "")
                     else ->
                         _message.value = "已导出$label，但打开分享失败，文件在 ${file.absolutePath}"
                 }
@@ -602,10 +945,15 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                     apiKey.isNotBlank() && current.baseUrl.isNotBlank() && current.model.isNotBlank()
                 ) {
                     try {
-                        Generation.rewriteScene(
-                            client, current, apiKey, course.title, scene, instruction,
-                        ) { delta ->
-                            _streamPreview.value = (_streamPreview.value + delta).takeLast(600)
+                        withAutoRetry(
+                            onRetry = { _busy.value = "改写失败，自动重试一次…" },
+                        ) {
+                            Generation.rewriteScene(
+                                client, current, apiKey, course.title, scene, instruction,
+                            ) { delta ->
+                                _streamPreview.value =
+                                    (_streamPreview.value + delta).takeLast(600)
+                            }
                         }.also { _message.value = "场景「${scene.title}」已按指令改写" }
                     } catch (e: Exception) {
                         if (e is CancellationException || !isActive) throw CancellationException()
@@ -658,7 +1006,91 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         _busy.value = null
         _workbenchBusy.value = false
         _streamPreview.value = ""
+        _generationSteps.value = emptyList()
+        _generationFailure.value = null
+        pendingRetry = null
         _message.value = "已取消生成"
+    }
+
+    /** Settings for one generation, optionally with a one-off model. */
+    private fun effectiveSettings(modelOverride: String?): AppSettings {
+        val current = settings.value
+        val model = modelOverride?.trim().orEmpty()
+        return if (model.isEmpty()) {
+            current
+        } else {
+            // One-off retry model: step routing is bypassed for this
+            // attempt only; saved settings are not modified.
+            current.copy(model = model, outlineModel = "", sceneModel = "", discussionModel = "")
+        }
+    }
+
+    /**
+     * Run a model call, retrying exactly once on failure (never on
+     * cancellation). The second failure propagates to the caller's
+     * local-fallback handling, which records a [GenerationFailure] so
+     * the user can retry manually, optionally with another model.
+     */
+    private suspend fun <T> withAutoRetry(
+        onRetry: () -> Unit,
+        block: suspend () -> T,
+    ): T {
+        try {
+            return block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!currentCoroutineContext().isActive) throw CancellationException()
+            onRetry()
+            _streamPreview.value = ""
+            return block()
+        }
+    }
+
+    /** Manual retry of the last failed generation, optionally re-modelled. */
+    fun retryGeneration(alternateModel: String? = null) {
+        val request = pendingRetry ?: return
+        if (_busy.value != null || _workbenchBusy.value) return
+        pendingRetry = null
+        _generationFailure.value = null
+        when (request) {
+            is RetryRequest.Outline -> generateOutline(
+                request.topic, request.material, request.useResearch, alternateModel,
+            )
+            is RetryRequest.CourseGen -> generateCourse(
+                request.topic, request.material, request.outline,
+                request.useResearch, request.onDone, alternateModel,
+            )
+            is RetryRequest.Workbench -> sendWorkbench(
+                request.text, request.material, alternateModel, request.history,
+            )
+        }
+        val model = alternateModel?.trim().orEmpty()
+        if (model.isNotEmpty()) {
+            _message.value = "本次重试使用模型「$model」（未修改设置里的模型）"
+        }
+    }
+
+    fun dismissGenerationFailure() {
+        _generationFailure.value = null
+        pendingRetry = null
+    }
+
+    /** One-click local summary compression of the workbench conversation. */
+    fun compressWorkbenchContext() {
+        if (_workbenchBusy.value) {
+            _message.value = "规划智能体正在思考，等这一轮结束再压缩"
+            return
+        }
+        val before = _workbench.value
+        val after = WorkbenchContext.compress(before)
+        if (after.size >= before.size) {
+            _message.value = "对话还不长，暂时不用压缩"
+        } else {
+            _workbench.value = after
+            _message.value = "已本地摘要压缩对话：${before.size} 条 → ${after.size} 条" +
+                "（本地摘要，未使用模型；最近 ${WorkbenchContext.KEEP_RECENT_MESSAGES} 条原文保留）"
+        }
     }
 
     /** Record an extra instruction for the next generation (prompt/local template). */
@@ -673,7 +1105,12 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setOutline(outline: CourseOutline?) { _outline.value = outline }
 
-    fun generateOutline(topic: String, material: String, useResearch: Boolean = false) {
+    fun generateOutline(
+        topic: String,
+        material: String,
+        useResearch: Boolean = false,
+        modelOverride: String? = null,
+    ) {
         if (_busy.value != null) return
         val cleanTopic = topic.trim()
         if (cleanTopic.isEmpty() && material.isBlank()) {
@@ -684,27 +1121,43 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         val steer = _steerInstruction.value
         _busy.value = "正在规划大纲…"
         _streamPreview.value = ""
+        _generationFailure.value = null
+        _generationSteps.value = GenerationChecklist.activate(GenerationChecklist.STEP_PLAN)
         if (!useResearch) _researchNote.value = null
         val token = ++generationToken
         generationJob = viewModelScope.launch {
+            // Declared before try so the fallback in catch can use the
+            // research-enriched material too.
+            var effectiveMaterial = material
             try {
-                val effectiveMaterial =
+                effectiveMaterial =
                     if (useResearch) enrichWithResearch(cleanTopic, material) else material
+                _generationSteps.value =
+                    GenerationChecklist.activate(GenerationChecklist.STEP_OUTLINE)
                 _busy.value = "正在规划大纲…"
                 val apiKey = withContext(Dispatchers.IO) { settingsStore.apiKey() }
-                val current = settings.value
+                val current = effectiveSettings(modelOverride)
                 if (apiKey.isNotBlank() && current.baseUrl.isNotBlank() && current.model.isNotBlank()) {
-                    val result = Generation.modelOutline(
-                        client, current, apiKey, effectiveTopic, effectiveMaterial,
-                        { delta -> _streamPreview.value = (_streamPreview.value + delta).takeLast(600) },
-                        steer,
-                    )
+                    val result = withAutoRetry(
+                        onRetry = { _busy.value = "大纲生成失败，自动重试一次…" },
+                    ) {
+                        Generation.modelOutline(
+                            client, current, apiKey, effectiveTopic, effectiveMaterial,
+                            { delta ->
+                                _streamPreview.value =
+                                    (_streamPreview.value + delta).takeLast(600)
+                            },
+                            steer,
+                        )
+                    }
                     _outline.value = result
                     _outlineFromModel.value = true
+                    _generationSteps.value = GenerationChecklist.outlineDone()
                     _message.value = "大纲已生成，可以编辑后再生成课堂"
                 } else {
                     _outline.value = LocalCourse.outline(effectiveTopic, effectiveMaterial, steer)
                     _outlineFromModel.value = false
+                    _generationSteps.value = GenerationChecklist.outlineDone()
                     _message.value = "未配置 API Key，已用本地模板生成大纲（未使用模型）"
                 }
             } catch (e: CancellationException) {
@@ -713,7 +1166,15 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 if (!isActive) throw CancellationException()
                 _outline.value = LocalCourse.outline(effectiveTopic, effectiveMaterial, steer)
                 _outlineFromModel.value = false
-                _message.value = "模型生成失败（${e.message ?: "未知错误"}），已回退本地模板大纲"
+                _generationSteps.value = GenerationChecklist.fail(_generationSteps.value)
+                pendingRetry = RetryRequest.Outline(topic, material, useResearch)
+                _generationFailure.value = GenerationFailure(
+                    label = "大纲生成",
+                    message = e.message ?: "未知错误",
+                    modelUsed = effectiveSettings(modelOverride).model,
+                )
+                _message.value =
+                    "模型生成失败（自动重试后仍失败：${e.message ?: "未知错误"}），已回退本地模板大纲，可换模型重试"
             } finally {
                 if (token == generationToken) {
                     _busy.value = null
@@ -729,41 +1190,80 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         outline: CourseOutline,
         useResearch: Boolean = false,
         onDone: (Course) -> Unit,
+        modelOverride: String? = null,
     ) {
         if (_busy.value != null) return
         val effectiveTopic = topic.trim().ifBlank { outline.title }
         val steer = _steerInstruction.value
+        // The course belongs to the profile that started the generation,
+        // even if the user switches profiles while it runs.
+        val targetProfileId = activeProfileId()
         _message.value = null
         _busy.value = "正在逐场景生成课堂…"
         _streamPreview.value = ""
+        _generationFailure.value = null
+        _generationSteps.value = GenerationChecklist.activate(GenerationChecklist.STEP_SCENES)
         if (!useResearch) _researchNote.value = null
         val token = ++generationToken
         generationJob = viewModelScope.launch {
+            var effectiveMaterial = material
             try {
-                val effectiveMaterial =
+                effectiveMaterial =
                     if (useResearch) enrichWithResearch(topic.trim(), material) else material
+                _generationSteps.value =
+                    GenerationChecklist.activate(GenerationChecklist.STEP_SCENES)
                 _busy.value = "正在逐场景生成课堂…"
                 val apiKey = withContext(Dispatchers.IO) { settingsStore.apiKey() }
-                val current = settings.value
-                val course = if (apiKey.isNotBlank() && current.baseUrl.isNotBlank() && current.model.isNotBlank()) {
+                val current = effectiveSettings(modelOverride)
+                var modelFailed = false
+                val generated = if (
+                    apiKey.isNotBlank() && current.baseUrl.isNotBlank() && current.model.isNotBlank()
+                ) {
                     try {
-                        Generation.modelCourse(
-                            client, current, apiKey, effectiveTopic, effectiveMaterial, outline,
-                            { delta ->
-                                _streamPreview.value = (_streamPreview.value + delta).takeLast(600)
-                            },
-                            steer,
-                        )
+                        withAutoRetry(
+                            onRetry = { _busy.value = "课堂生成失败，自动重试一次…" },
+                        ) {
+                            Generation.modelCourse(
+                                client, current, apiKey, effectiveTopic, effectiveMaterial, outline,
+                                { delta ->
+                                    _streamPreview.value =
+                                        (_streamPreview.value + delta).takeLast(600)
+                                },
+                                steer,
+                            )
+                        }
                     } catch (e: Exception) {
                         if (e is CancellationException || !isActive) throw CancellationException()
-                        _message.value = "模型生成失败（${e.message ?: "未知错误"}），已回退本地模板课堂"
+                        modelFailed = true
+                        _generationSteps.value =
+                            GenerationChecklist.fail(_generationSteps.value)
+                        pendingRetry = RetryRequest.CourseGen(
+                            topic, material, outline, useResearch, onDone,
+                        )
+                        _generationFailure.value = GenerationFailure(
+                            label = "课堂生成",
+                            message = e.message ?: "未知错误",
+                            modelUsed = current.model,
+                        )
+                        _message.value =
+                            "模型生成失败（自动重试后仍失败：${e.message ?: "未知错误"}），已回退本地模板课堂，可换模型重试"
                         LocalCourse.course(effectiveTopic, effectiveMaterial, outline, steer)
                     }
                 } else {
                     _message.value = "未配置 API Key，已用本地模板生成课堂（未使用模型）"
                     LocalCourse.course(effectiveTopic, effectiveMaterial, outline, steer)
                 }
+                val course = generated.copy(
+                    profileId = existingProfileOrActive(targetProfileId),
+                )
+                if (!modelFailed) {
+                    _generationSteps.value =
+                        GenerationChecklist.activate(GenerationChecklist.STEP_DONE)
+                }
                 withContext(Dispatchers.IO) { repository.save(course) }
+                if (!modelFailed) {
+                    _generationSteps.value = GenerationChecklist.complete()
+                }
                 _steerInstruction.value = ""
                 _message.value = _message.value ?: "课堂「${course.title}」已生成"
                 if (token == generationToken) onDone(course)
@@ -771,6 +1271,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 if (!isActive) throw CancellationException()
+                _generationSteps.value = GenerationChecklist.fail(_generationSteps.value)
                 _message.value = "生成失败：${e.message ?: "未知错误"}"
             } finally {
                 if (token == generationToken) {
@@ -783,32 +1284,51 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
 
     /* ---------------- workbench planning chat ---------------- */
 
-    fun sendWorkbench(text: String, material: String) {
+    fun sendWorkbench(
+        text: String,
+        material: String,
+        modelOverride: String? = null,
+        retryHistory: List<WorkbenchMessage>? = null,
+    ) {
         val clean = text.trim()
         if (clean.isEmpty() || _workbenchBusy.value) return
-        val history = _workbench.value
-        _workbench.value = history + WorkbenchMessage(role = "user", content = clean)
+        // On manual retry the user message is already in the conversation;
+        // appending it again would duplicate the request.
+        val history = retryHistory ?: _workbench.value
+        if (retryHistory == null) {
+            _workbench.value = history + WorkbenchMessage(role = "user", content = clean)
+        }
         _workbenchBusy.value = true
+        _generationFailure.value = null
+        _generationSteps.value = GenerationChecklist.activate(GenerationChecklist.STEP_PLAN)
         val token = ++workbenchToken
         workbenchJob = viewModelScope.launch {
             try {
                 val apiKey = withContext(Dispatchers.IO) { settingsStore.apiKey() }
-                val current = settings.value
+                val current = effectiveSettings(modelOverride)
                 if (apiKey.isNotBlank() && current.baseUrl.isNotBlank() && current.model.isNotBlank()) {
-                    val (reply, outline) = Generation.workbenchOutline(
-                        workbenchClient, current, apiKey, clean, material, history,
-                    )
+                    _generationSteps.value =
+                        GenerationChecklist.activate(GenerationChecklist.STEP_OUTLINE)
+                    val (reply, outline) = withAutoRetry(
+                        onRetry = { _message.value = "规划失败，自动重试一次…" },
+                    ) {
+                        Generation.workbenchOutline(
+                            workbenchClient, current, apiKey, clean, material, history,
+                        )
+                    }
                     if (token != workbenchToken) return@launch
                     if (outline != null) {
                         _outline.value = outline
                         _outlineFromModel.value = true
                     }
+                    _generationSteps.value = GenerationChecklist.outlineDone()
                     _workbench.value = _workbench.value +
                         WorkbenchMessage(role = "assistant", content = reply)
                 } else {
                     val outline = LocalCourse.outline(clean.take(30), material)
                     _outline.value = outline
                     _outlineFromModel.value = false
+                    _generationSteps.value = GenerationChecklist.outlineDone()
                     _workbench.value = _workbench.value + WorkbenchMessage(
                         role = "assistant",
                         content = "（本地脚本，未使用模型）我先按「${outline.title}」排了一版大纲：" +
@@ -823,9 +1343,17 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 val outline = LocalCourse.outline(clean.take(30), material)
                 _outline.value = outline
                 _outlineFromModel.value = false
+                _generationSteps.value = GenerationChecklist.fail(_generationSteps.value)
+                pendingRetry = RetryRequest.Workbench(clean, material, history)
+                _generationFailure.value = GenerationFailure(
+                    label = "工作台规划",
+                    message = e.message ?: "未知错误",
+                    modelUsed = effectiveSettings(modelOverride).model,
+                )
                 _workbench.value = _workbench.value + WorkbenchMessage(
                     role = "assistant",
-                    content = "模型规划失败（${e.message ?: "未知错误"}），已用本地模板排了一版大纲并写入编辑区。",
+                    content = "模型规划失败（自动重试后仍失败：${e.message ?: "未知错误"}），" +
+                        "已用本地模板排了一版大纲并写入编辑区；可以点下方「换模型重试」再试。",
                 )
             } finally {
                 if (token == workbenchToken) _workbenchBusy.value = false
@@ -841,6 +1369,9 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         workbenchJob?.cancel()
         _workbenchBusy.value = false
         _workbench.value = emptyList()
+        _generationSteps.value = emptyList()
+        _generationFailure.value = null
+        pendingRetry = null
     }
 
     /* ---------------- classroom interaction ---------------- */

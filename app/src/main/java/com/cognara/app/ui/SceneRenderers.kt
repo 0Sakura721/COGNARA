@@ -59,7 +59,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cognara.app.data.Scene
 import com.cognara.app.data.SimKinds
+import com.cognara.app.engine.ClassroomAction
 import com.cognara.app.engine.CodeRunner
+import com.cognara.app.engine.ExprEngine
+import com.cognara.app.engine.SimDsl
+import com.cognara.app.engine.SimDslResult
+import com.cognara.app.engine.SimDslSpec
 import com.cognara.app.engine.Projection3D
 import com.cognara.app.engine.Vec3
 import com.cognara.app.engine.QuizGrader
@@ -280,9 +285,27 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
 
 @Composable
 fun SimScene(scene: Scene) {
+    // DSL simulations ride in the body (see SimDsl); they win over the
+    // fixed template so a model-generated sim runs even though simKind
+    // normalisation maps "dsl" to "function" on older data paths.
+    val dsl = remember(scene.id, scene.body, scene.simKind) { SimDsl.parseScene(scene) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (scene.body.isNotBlank()) Text(scene.body, style = MaterialTheme.typography.bodyLarge)
-        when (SimKinds.normalize(scene.simKind)) {
+        val explanation = SimDsl.stripFromBody(scene.body)
+        if (explanation.isNotBlank()) Text(explanation, style = MaterialTheme.typography.bodyLarge)
+        when (dsl) {
+            is SimDslResult.Ready -> DslSim(dsl.spec)
+            is SimDslResult.Broken -> {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                    Text(
+                        "仿真 DSL 解析失败，已降级为函数仿真模板。原因：" + dsl.reason,
+                        modifier = Modifier.padding(14.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+                FunctionSim()
+            }
+            is SimDslResult.Absent -> when (SimKinds.normalize(scene.simKind)) {
             "cube3d", "molecule3d", "terrain3d" -> Scene3DSim(SimKinds.normalize(scene.simKind))
             "projectile" -> ProjectileSim()
             "probability" -> ProbabilitySim()
@@ -290,7 +313,8 @@ fun SimScene(scene: Scene) {
             "wave" -> WaveSim()
             "circuit" -> CircuitSim()
             "gravity", "energy" -> EnergySim()
-            else -> FunctionSim()
+                else -> FunctionSim()
+            }
         }
         if (scene.bullets.isNotEmpty()) {
             scene.bullets.forEach { bullet ->
@@ -1040,6 +1064,7 @@ fun Scene3DSim(simKind: String) {
     val edge = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
     val bond = MaterialTheme.colorScheme.outline
     val labelColor = MaterialTheme.colorScheme.onSurface
+    val surfaceColor = MaterialTheme.colorScheme.surface
 
     val title = when (kind) {
         "molecule3d" -> if (solidIndex == 0) "分子结构：甲烷球棍模型（中心碳 + 四个氢）" else "分子结构：水分子 H₂O（弯曲形）"
@@ -1101,7 +1126,7 @@ fun Scene3DSim(simKind: String) {
                                 Projection3D.rotate(Vec3(0.3f, 0.5f, 1f), yaw * 0.2f, pitch * 0.2f),
                             )
                             drawCircle(
-                                lerp(MaterialTheme.colorScheme.surface, base, 0.35f + 0.65f * shade),
+                                lerp(surfaceColor, base, 0.35f + 0.65f * shade),
                                 radius,
                                 Offset(point.x, point.y),
                             )
@@ -1155,7 +1180,7 @@ fun Scene3DSim(simKind: String) {
                             drawPath(
                                 path,
                                 lerp(
-                                    MaterialTheme.colorScheme.surface,
+                                    surfaceColor,
                                     base,
                                     0.30f + 0.70f * shade,
                                 ),
@@ -1198,6 +1223,443 @@ fun Scene3DSim(simKind: String) {
             CognaraIcon("refresh", size = 16.dp)
             Spacer(Modifier.width(8.dp))
             Text("重置视角")
+        }
+    }
+}
+
+/**
+ * DSL simulation renderer: curves y=f(x), a particle/point set and marked
+ * points from a [SimDslSpec], with one slider per declared variable.
+ * Expressions are compiled once and re-evaluated on every slider move.
+ */
+@Composable
+fun DslSim(spec: SimDslSpec) {
+    val values = remember(spec) {
+        mutableStateMapOf<String, Float>().apply {
+            spec.variables.forEach { put(it.name, it.value.toFloat()) }
+        }
+    }
+    val compiledCurves = remember(spec) {
+        spec.curves.map { it to ExprEngine.compile(it.expr) }
+    }
+    val compiledPoints = remember(spec) {
+        spec.points.map {
+            Triple(it, ExprEngine.compile(it.xExpr), ExprEngine.compile(it.yExpr))
+        }
+    }
+    val compiledParticles = remember(spec) {
+        spec.particles?.let {
+            Triple(it, ExprEngine.compile(it.xExpr), ExprEngine.compile(it.yExpr))
+        }
+    }
+    val palette = listOf(
+        MaterialTheme.colorScheme.primary,
+        MaterialTheme.colorScheme.secondary,
+        MaterialTheme.colorScheme.tertiary,
+        MaterialTheme.colorScheme.error,
+    )
+    val axis = MaterialTheme.colorScheme.outline
+    val grid = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+    val vars: Map<String, Double> = values.mapValues { it.value.toDouble() }
+
+    SimCard {
+        Text(spec.title, style = MaterialTheme.typography.titleMedium)
+        if (spec.note.isNotBlank()) {
+            Text(
+                spec.note,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Canvas(
+            Modifier.fillMaxWidth().height(260.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+        ) {
+            fun px(x: Double): Float =
+                ((x - spec.xMin) / (spec.xMax - spec.xMin) * size.width).toFloat()
+            fun py(y: Double): Float =
+                (size.height - (y - spec.yMin) / (spec.yMax - spec.yMin) * size.height).toFloat()
+            // grid + axes
+            for (i in 1..3) {
+                val gx = size.width * i / 4f
+                val gy = size.height * i / 4f
+                drawLine(grid, Offset(gx, 0f), Offset(gx, size.height), 1f)
+                drawLine(grid, Offset(0f, gy), Offset(size.width, gy), 1f)
+            }
+            if (spec.yMin < 0.0 && spec.yMax > 0.0) {
+                drawLine(axis, Offset(0f, py(0.0)), Offset(size.width, py(0.0)), 2f)
+            }
+            if (spec.xMin < 0.0 && spec.xMax > 0.0) {
+                drawLine(axis, Offset(px(0.0), 0f), Offset(px(0.0), size.height), 2f)
+            }
+            // particles / point set under the curves
+            compiledParticles?.let { (particles, xExpr, yExpr) ->
+                if (xExpr != null && yExpr != null) {
+                    val n = particles.count
+                    for (i in 0 until n) {
+                        val env = vars + mapOf(
+                            "i" to i.toDouble(),
+                            "n" to n.toDouble(),
+                            "t" to if (n <= 1) 0.0 else i.toDouble() / (n - 1),
+                        )
+                        val x = xExpr.eval(env)
+                        val y = yExpr.eval(env)
+                        if (x.isFinite() && y.isFinite() &&
+                            x in spec.xMin..spec.xMax && y in spec.yMin..spec.yMax
+                        ) {
+                            drawCircle(
+                                palette[1].copy(alpha = 0.75f),
+                                5f,
+                                Offset(px(x), py(y)),
+                            )
+                        }
+                    }
+                }
+            }
+            // curves
+            compiledCurves.forEachIndexed { index, (_, compiled) ->
+                if (compiled == null) return@forEachIndexed
+                val path = Path()
+                var started = false
+                val samples = 180
+                for (i in 0..samples) {
+                    val x = spec.xMin + (spec.xMax - spec.xMin) * i / samples
+                    val y = compiled.eval(vars + ("x" to x))
+                    if (y.isFinite() && y in spec.yMin..spec.yMax) {
+                        if (!started) {
+                            path.moveTo(px(x), py(y))
+                            started = true
+                        } else {
+                            path.lineTo(px(x), py(y))
+                        }
+                    } else {
+                        started = false
+                    }
+                }
+                drawPath(path, palette[index % palette.size], style = Stroke(width = 5f))
+            }
+            // marked points
+            compiledPoints.forEach { (_, xExpr, yExpr) ->
+                if (xExpr == null || yExpr == null) return@forEach
+                val x = xExpr.eval(vars)
+                val y = yExpr.eval(vars)
+                if (x.isFinite() && y.isFinite() &&
+                    x in spec.xMin..spec.xMax && y in spec.yMin..spec.yMax
+                ) {
+                    drawCircle(palette[3], 10f, Offset(px(x), py(y)))
+                    drawCircle(Color.White, 4f, Offset(px(x), py(y)))
+                }
+            }
+        }
+        // legend + live point readouts
+        compiledCurves.forEachIndexed { index, (curve, _) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(width = 18.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(palette[index % palette.size]),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(curve.label, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        compiledPoints.forEach { (point, xExpr, yExpr) ->
+            if (xExpr != null && yExpr != null) {
+                val x = xExpr.eval(vars)
+                val y = yExpr.eval(vars)
+                if (x.isFinite() && y.isFinite()) {
+                    Text(
+                        (point.label.ifBlank { "标记点" }) +
+                            " (%.2f, %.2f)".format(x, y),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+        spec.variables.forEach { variable ->
+            ParamSlider(
+                variable.label,
+                values[variable.name] ?: variable.value.toFloat(),
+                variable.min.toFloat()..variable.max.toFloat(),
+                "%.2f",
+            ) { values[variable.name] = it }
+        }
+        Text(
+            "x ∈ [${trimNum(spec.xMin)}, ${trimNum(spec.xMax)}] · " +
+                "y ∈ [${trimNum(spec.yMin)}, ${trimNum(spec.yMax)}]",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private fun trimNum(v: Double): String =
+    if (v == v.toLong().toDouble()) v.toLong().toString() else "%.2f".format(v)
+
+/* ---------------- v0.4 action cards (zoom / annotate / poll / timer) ---- */
+
+/**
+ * Magnifier card for a zoom action: shows the focused bullet enlarged.
+ * [focusText] is the bullet text the caller resolved (by index or match);
+ * when blank the card falls back to naming the target position.
+ */
+@Composable
+fun ActionZoomCard(action: ClassroomAction.Zoom, focusText: String = "") {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CognaraIcon("search", size = 18.dp, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "放大看这里 · %.1f×".format(action.scale),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+            Text(
+                focusText.ifBlank { action.text }
+                    .ifBlank {
+                        if (action.bulletIndex >= 0) "要点 ${action.bulletIndex + 1}"
+                        else "舞台这个位置"
+                    },
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+/**
+ * Handwritten annotation card: the stroke (wave / check / star / bracket)
+ * draws itself over ~0.9s beside the note text.
+ */
+@Composable
+fun ActionAnnotateCard(action: ClassroomAction.Annotate) {
+    var progress by remember(action) { mutableFloatStateOf(0f) }
+    LaunchedEffect(action) {
+        progress = 0f
+        var last = withFrameMillis { it }
+        while (progress < 1f) {
+            val now = withFrameMillis { it }
+            progress = (progress + (now - last) / 900f).coerceAtMost(1f)
+            last = now
+        }
+    }
+    val stroke = MaterialTheme.colorScheme.error
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CognaraIcon("edit", size = 18.dp, tint = stroke)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (action.text.isNotBlank()) {
+                    Text(
+                        action.text,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = stroke,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Canvas(Modifier.fillMaxWidth().height(18.dp)) {
+                    val width = size.width * progress
+                    if (width <= 0f) return@Canvas
+                    val path = Path()
+                    when (action.style) {
+                        "check" -> {
+                            val midX = size.width * 0.35f
+                            path.moveTo(4f, size.height * 0.55f)
+                            if (progress < 0.4f) {
+                                path.lineTo(
+                                    4f + (midX - 4f) * (progress / 0.4f),
+                                    size.height * (0.55f + 0.35f * (progress / 0.4f)),
+                                )
+                            } else {
+                                path.lineTo(midX, size.height * 0.9f)
+                                val t = (progress - 0.4f) / 0.6f
+                                path.lineTo(
+                                    midX + (size.width * 0.9f - midX) * t,
+                                    size.height * (0.9f - 0.8f * t),
+                                )
+                            }
+                        }
+                        "star" -> {
+                            val cx = 16f
+                            val cy = size.height / 2
+                            val r = size.height * 0.48f
+                            for (i in 0..5) {
+                                val angle = -PI / 2 + i * 4 * PI / 5
+                                val x = cx + (r * cos(angle)).toFloat()
+                                val y = cy + (r * sin(angle)).toFloat()
+                                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            path.moveTo(40f, cy)
+                            path.lineTo(maxOf(40f, width), cy)
+                        }
+                        "bracket" -> {
+                            path.moveTo(14f, 2f)
+                            path.lineTo(4f, 2f)
+                            path.lineTo(4f, size.height - 2f)
+                            path.lineTo(14f, size.height - 2f)
+                            path.moveTo(24f, size.height / 2)
+                            path.lineTo(maxOf(24f, width), size.height / 2)
+                        }
+                        else -> {
+                            // wave underline, hand-drawn feel
+                            var x = 0f
+                            while (x <= width) {
+                                val y = size.height / 2 +
+                                    sin(x / size.width * 6 * PI).toFloat() * size.height * 0.28f
+                                if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
+                                x += 6f
+                            }
+                        }
+                    }
+                    drawPath(path, stroke, style = Stroke(width = 4f))
+                }
+                if (action.bulletIndex >= 0) {
+                    Text(
+                        "批注要点 ${action.bulletIndex + 1}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Instant vote card: tap an option, see your choice highlighted. */
+@Composable
+fun ActionPollCard(action: ClassroomAction.Poll) {
+    var voted by remember(action) { mutableStateOf<Int?>(null) }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CognaraIcon("hand", size = 18.dp, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "举手表决",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+            Text(
+                action.question,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            action.options.forEachIndexed { index, option ->
+                val chosen = voted == index
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (chosen) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surface,
+                        )
+                        .clickable { voted = index }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${'A' + index}. $option",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (chosen) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (chosen) {
+                        CognaraIcon("check", size = 18.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                }
+            }
+            if (voted != null) {
+                Text(
+                    "你选了 ${'A' + (voted ?: 0)}，可以改选；想一想为什么选它。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Thinking countdown card; auto-starts when the action executes so it stays
+ * in sync with the classroom sequencer, with pause / reset. No sound.
+ */
+@Composable
+fun ActionTimerCard(action: ClassroomAction.Timer) {
+    var remaining by remember(action) { mutableStateOf(action.seconds) }
+    var running by remember(action) { mutableStateOf(true) }
+    LaunchedEffect(running, action) {
+        while (running && remaining > 0) {
+            kotlinx.coroutines.delay(1000L)
+            if (running) remaining -= 1
+        }
+        if (remaining <= 0) running = false
+    }
+    val fraction = if (action.seconds > 0) {
+        remaining.toFloat() / action.seconds.toFloat()
+    } else {
+        0f
+    }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CognaraIcon("clock", size = 18.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    action.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "%d:%02d".format(remaining / 60, remaining % 60),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            LinearProgressCompat(fraction)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        if (remaining <= 0) remaining = action.seconds
+                        running = !running
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        when {
+                            running -> "暂停"
+                            remaining <= 0 -> "再来一次"
+                            remaining < action.seconds -> "继续"
+                            else -> "开始计时"
+                        },
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        running = false
+                        remaining = action.seconds
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("重置") }
+            }
+            if (remaining <= 0) {
+                Text(
+                    "时间到，把你的想法说出来吧。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
         }
     }
 }

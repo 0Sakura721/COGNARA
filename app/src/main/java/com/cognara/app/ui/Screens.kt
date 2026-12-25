@@ -7,9 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
@@ -45,6 +48,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,15 +63,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.cognara.app.data.AttemptRecord
 import com.cognara.app.data.Course
+import com.cognara.app.data.CourseShareCode
+import com.cognara.app.data.LearnerProfile
 import com.cognara.app.data.OutlineItem
+import com.cognara.app.data.ProfileLogic
 import com.cognara.app.data.Providers
 import com.cognara.app.data.SceneType
+import com.cognara.app.data.TtsVoicePresets
 import com.cognara.app.engine.Exporter
 import com.cognara.app.engine.PptxExporter
 import com.cognara.app.engine.ReportImage
@@ -90,10 +105,13 @@ fun CoursesScreen(
     onCreate: () -> Unit,
     onCreateWithTopic: (String) -> Unit = {},
     onCreateEntry: (String) -> Unit = {},
+    onOpenProfiles: () -> Unit = {},
 ) {
     val courses by viewModel.courses.collectAsState()
     val docs by viewModel.docs.collectAsState()
+    val activeProfile by viewModel.activeProfile.collectAsState()
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var deleteTarget by remember { mutableStateOf<Course?>(null) }
     var classroomZipTarget by remember { mutableStateOf<Course?>(null) }
@@ -120,192 +138,264 @@ fun CoursesScreen(
         }
     }
 
-    val visible = courses
-        .filter {
-            query.isBlank() ||
-                it.title.contains(query.trim(), ignoreCase = true) ||
-                it.topic.contains(query.trim(), ignoreCase = true) ||
-                it.summary.contains(query.trim(), ignoreCase = true)
-        }
-        .sortedByDescending { it.updatedAt }
-    val resumeCourse = courses
-        .filter { !it.completed && it.progressScene > 0 && it.scenes.isNotEmpty() }
-        .maxByOrNull { it.updatedAt }
+    // Filtering/sorting remembered: recomposition alone must not redo it.
+    val visible = remember(courses, query) {
+        val needle = query.trim()
+        courses
+            .filter {
+                needle.isBlank() ||
+                    it.title.contains(needle, ignoreCase = true) ||
+                    it.topic.contains(needle, ignoreCase = true) ||
+                    it.summary.contains(needle, ignoreCase = true)
+            }
+            .sortedByDescending { it.updatedAt }
+    }
+    val resumeCourse = remember(courses) {
+        courses
+            .filter { !it.completed && it.progressScene > 0 && it.scenes.isNotEmpty() }
+            .maxByOrNull { it.updatedAt }
+    }
 
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 168.dp),
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
-                            .background(CognaraBrandGradient),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CognaraIcon("spark", size = 26.dp, tint = Color.White)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("COGNARA", style = MaterialTheme.typography.headlineMedium)
-                        Text(
-                            "多智能体互动课堂 · 全原生渲染",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            importLauncher.launch(
-                                arrayOf("application/zip", "application/json", "text/plain", "*/*"),
-                            )
-                        },
-                    ) {
-                        CognaraIcon("upload", size = 16.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text("导入")
-                    }
+    fun copyShareCode(course: Course) {
+        scope.launch {
+            val code = withContext(Dispatchers.Default) { CourseShareCode.encode(course) }
+            clipboard.setText(AnnotatedString(code))
+            viewModel.showMessage(
+                "课堂分享码已复制：粘贴到另一档案（或另一台设备）的" +
+                    "「我的 → 本地档案 → 导入分享码 / 备份」即可导入。离线分享，无服务端同步",
+            )
+        }
+    }
+
+    fun exportShareCodeFile(course: Course) {
+        scope.launch {
+            val bytes = withContext(Dispatchers.Default) {
+                CourseShareCode.encode(course).toByteArray(Charsets.UTF_8)
+            }
+            val ok = shareExportFile(
+                context, safeFileName(course.title) + "-分享码.txt", bytes, "text/plain",
+            )
+            if (!ok) viewModel.showMessage("导出分享码文件失败")
+        }
+    }
+
+    val headerBlock: @Composable () -> Unit = {
+        Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                        .background(CognaraBrandGradient),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CognaraIcon("spark", size = 26.dp, tint = Color.White)
                 }
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("搜索课程…") },
-                    leadingIcon = { CognaraIcon("search", size = 20.dp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.fillMaxWidth(),
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("COGNARA", style = MaterialTheme.typography.headlineMedium)
+                    Text(
+                        "多智能体互动课堂 · 全原生渲染",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        importLauncher.launch(
+                            arrayOf("application/zip", "application/json", "text/plain", "*/*"),
+                        )
+                    },
+                ) {
+                    CognaraIcon("upload", size = 16.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("导入")
+                }
+            }
+            // Current local profile: tap to switch / manage in 我的.
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .semantics {
+                        contentDescription =
+                            "当前档案 ${activeProfile?.name ?: "默认档案"}，点按切换或管理档案"
+                        role = Role.Button
+                    }
+                    .clickable { onOpenProfiles() }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProfileAvatar(
+                    name = activeProfile?.name ?: "默认档案",
+                    colorSeed = activeProfile?.colorSeed ?: 0,
+                    size = 38.dp,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "当前档案：${activeProfile?.name ?: "默认档案"}",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                    )
+                    Text(
+                        "${courses.size} 门课程 · 本地档案，点按切换（无服务端同步）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                CognaraIcon("users", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(4.dp))
+                CognaraIcon(
+                    "next", size = 18.dp,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("搜索课程…") },
+                leadingIcon = { CognaraIcon("search", size = 20.dp) },
+                singleLine = true,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
+    }
 
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                shape = RoundedCornerShape(28.dp),
+    val heroBlock: @Composable () -> Unit = {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            shape = RoundedCornerShape(28.dp),
+        ) {
+            Column(
+                Modifier.background(CognaraBrandGradient).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Column(
-                    Modifier.background(CognaraBrandGradient).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "一句话生成一节课",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = Color.White,
+                    )
+                    Text(
+                        "老师讲解、AI 同学讨论、仿真、游戏与测验，一节课里全都有",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.88f),
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "一句话生成一节课",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White,
-                        )
-                        Text(
-                            "老师讲解、AI 同学讨论、仿真、游戏与测验，一节课里全都有",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.88f),
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    OutlinedTextField(
+                        value = heroTopic,
+                        onValueChange = { heroTopic = it },
+                        placeholder = { Text("想学什么？例如：光合作用") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(50),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.White,
+                            unfocusedContainerColor = Color.White,
+                            focusedTextColor = Color(0xFF1D2422),
+                            unfocusedTextColor = Color(0xFF1D2422),
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = {
+                            if (heroTopic.isNotBlank()) onCreateWithTopic(heroTopic.trim())
+                            else onCreate()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF0E6B5C),
+                        ),
                     ) {
-                        OutlinedTextField(
-                            value = heroTopic,
-                            onValueChange = { heroTopic = it },
-                            placeholder = { Text("想学什么？例如：光合作用") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(50),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Color.White,
-                                unfocusedContainerColor = Color.White,
-                                focusedTextColor = Color(0xFF1D2422),
-                                unfocusedTextColor = Color(0xFF1D2422),
-                                focusedBorderColor = Color.Transparent,
-                                unfocusedBorderColor = Color.Transparent,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = {
-                                if (heroTopic.isNotBlank()) onCreateWithTopic(heroTopic.trim())
-                                else onCreate()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color(0xFF0E6B5C),
-                            ),
+                        CognaraIcon("spark", size = 17.dp, tint = Color(0xFF0E6B5C))
+                        Spacer(Modifier.width(6.dp))
+                        Text("生成课堂", fontWeight = FontWeight.Bold)
+                    }
+                }
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        Triple("file", "粘贴材料", "material"),
+                        Triple("upload", "导入文件", "file"),
+                        Triple("link", "导入链接", "link"),
+                        Triple("at", "引用知识库", "knowledge"),
+                        Triple("chat", "Agent 工作台", "workbench"),
+                    ).forEach { (icon, label, entry) ->
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.18f))
+                                .semantics {
+                                    contentDescription = label
+                                    role = Role.Button
+                                }
+                                .clickable { onCreateEntry(entry) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CognaraIcon("spark", size = 17.dp, tint = Color(0xFF0E6B5C))
+                            CognaraIcon(icon, size = 15.dp, tint = Color.White)
                             Spacer(Modifier.width(6.dp))
-                            Text("生成课堂", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(
-                            Triple("file", "粘贴材料", "material"),
-                            Triple("upload", "导入文件", "file"),
-                            Triple("link", "导入链接", "link"),
-                            Triple("at", "引用知识库", "knowledge"),
-                            Triple("chat", "Agent 工作台", "workbench"),
-                        ).forEach { (icon, label, entry) ->
-                            Row(
-                                Modifier.clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.18f))
-                                    .clickable { onCreateEntry(entry) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                CognaraIcon(icon, size = 15.dp, tint = Color.White)
-                                Spacer(Modifier.width(6.dp))
-                                Text(label, color = Color.White, style = MaterialTheme.typography.bodySmall)
-                            }
+                            Text(label, color = Color.White, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
         }
+    }
 
+    val resumeBlock: @Composable () -> Unit = {
         if (resumeCourse != null && query.isBlank()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    ),
-                    modifier = Modifier.fillMaxWidth().clickable { onOpenCourse(resumeCourse) },
-                ) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(48.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CognaraIcon("play", size = 24.dp, tint = MaterialTheme.colorScheme.onPrimary)
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                "继续上课：${resumeCourse.title}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                            )
-                            Text(
-                                "断点续播 · 第 ${resumeCourse.progressScene + 1} / ${resumeCourse.scenes.size} 个场景" +
-                                    if (resumeCourse.studySeconds > 0) {
-                                        " · 已学 ${formatStudyDuration(resumeCourse.studySeconds)}"
-                                    } else {
-                                        ""
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        CognaraIcon("next", size = 20.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                ),
+                modifier = Modifier.fillMaxWidth()
+                    .semantics {
+                        contentDescription = "继续上课：${resumeCourse.title}"
+                        role = Role.Button
                     }
+                    .clickable { onOpenCourse(resumeCourse) },
+            ) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(48.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CognaraIcon("play", size = 24.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            "继续上课：${resumeCourse.title}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                        Text(
+                            "断点续播 · 第 ${resumeCourse.progressScene + 1} / ${resumeCourse.scenes.size} 个场景" +
+                                if (resumeCourse.studySeconds > 0) {
+                                    " · 已学 ${formatStudyDuration(resumeCourse.studySeconds)}"
+                                } else {
+                                    ""
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    CognaraIcon("next", size = 20.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
             }
         }
+    }
 
+    val courseGridItems: LazyGridScope.() -> Unit = {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -320,21 +410,19 @@ fun CoursesScreen(
                 )
             }
         }
-
         if (visible.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 EmptyHint(
                     "courses",
                     if (courses.isEmpty()) "还没有课程" else "没有找到匹配的课程",
                     if (courses.isEmpty()) {
-                        "在上方输入一句话主题，或导入已有的课程 ZIP / JSON。"
+                        "当前档案还没有课程。在上方输入一句话主题，或导入分享码 / 课程 ZIP / JSON。"
                     } else {
                         "换个关键词试试。"
                     },
                 )
             }
         }
-
         gridItems(visible, key = { it.id }) { course ->
             CourseCard(
                 course = course,
@@ -351,9 +439,56 @@ fun CoursesScreen(
                 onExportHtml = { viewModel.exportHtml(context, course) },
                 onExportVideo = { viewModel.exportVideo(context, course) },
                 onExportClassroomZip = { classroomZipTarget = course },
+                onCopyShareCode = { copyShareCode(course) },
+                onExportShareCode = { exportShareCodeFile(course) },
             )
         }
         item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(14.dp)) }
+    }
+
+    // Wide screens (tablet / landscape > 840dp): two panes — intro and
+    // resume on the left, the course grid on the right.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (maxWidth > 840.dp) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    headerBlock()
+                    heroBlock()
+                    resumeBlock()
+                    Spacer(Modifier.height(14.dp))
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 220.dp),
+                    modifier = Modifier.weight(1.35f).fillMaxHeight()
+                        .padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    courseGridItems()
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 168.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }) { headerBlock() }
+                item(span = { GridItemSpan(maxLineSpan) }) { heroBlock() }
+                if (resumeCourse != null && query.isBlank()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) { resumeBlock() }
+                }
+                courseGridItems()
+            }
+        }
     }
 
     classroomZipTarget?.let { course ->
@@ -362,7 +497,7 @@ fun CoursesScreen(
             title = { Text("导出课堂 ZIP") },
             text = {
                 Text(
-                    "完整包会包含课程内容、本课作答记录，以及知识库里的全部 " +
+                    "完整包会包含课程内容、本课作答记录，以及当前档案知识库里的全部 " +
                         "${docs.size} 份材料。分享前请确认材料里没有不想外发的内容。",
                 )
             },
@@ -486,12 +621,18 @@ fun CourseCard(
     onExportHtml: () -> Unit = {},
     onExportVideo: () -> Unit = {},
     onExportClassroomZip: () -> Unit = {},
+    onCopyShareCode: () -> Unit = {},
+    onExportShareCode: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Card(
+        onClick = onOpen,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth().clickable { onOpen() },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "打开课程「${course.title}」，${course.scenes.size} 个场景" +
+                if (course.completed) "，已完成" else ""
+        },
     ) {
         Column {
             CourseCover(course, height = 86.dp)
@@ -507,11 +648,19 @@ fun CourseCard(
                         IconAction("list", "更多") { menuOpen = true }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
+                                text = { Text("复制课堂分享码") },
+                                onClick = { menuOpen = false; onCopyShareCode() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出分享码文件") },
+                                onClick = { menuOpen = false; onExportShareCode() },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("导出离线 HTML") },
                                 onClick = { menuOpen = false; onExportHtml() },
                             )
                             DropdownMenuItem(
-                                text = { Text("导出 MP4 视频（无声）") },
+                                text = { Text("导出 MP4 视频（语音讲解）") },
                                 onClick = { menuOpen = false; onExportVideo() },
                             )
                             DropdownMenuItem(
@@ -637,6 +786,7 @@ fun CreateScreen(
     val hasKey by viewModel.hasKey.collectAsState()
     val docs by viewModel.docs.collectAsState()
     val researchNote by viewModel.researchNote.collectAsState()
+    val generationSteps by viewModel.generationSteps.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -654,7 +804,9 @@ fun CreateScreen(
     var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val materialFocus = remember { FocusRequester() }
 
-    val effectiveMaterial = materialWithDocs(material, docs, selectedDocIds)
+    val effectiveMaterial = remember(material, docs, selectedDocIds) {
+        materialWithDocs(material, docs, selectedDocIds)
+    }
 
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -679,7 +831,7 @@ fun CreateScreen(
                     } else {
                         viewModel.showMessage(
                             "已把「$name」存入知识库。二进制/图片文件无法直接当材料文本，" +
-                                "图片未内置 OCR，请同时粘贴文字材料",
+                                "图片可在知识库离线 OCR 识别，也可粘贴文字材料",
                         )
                     }
                 }
@@ -921,6 +1073,9 @@ fun CreateScreen(
         if (busy != null || generating) {
             GenerationControls(viewModel)
         }
+
+        GenerationChecklistCard(generationSteps)
+        GenerationFailureCard(viewModel)
 
         if (streamPreview.isNotBlank()) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -1213,15 +1368,20 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
     // Wrong-question book: latest imperfect attempt per course+scene.
-    val wrongBook = attempts
-        .filter { it.total > 0 && it.correct < it.total }
-        .groupBy { it.courseId + "|" + it.sceneTitle }
-        .map { (_, group) -> group.maxByOrNull { it.at }!! }
-        .sortedByDescending { it.at }
-    val reportCourse = courses
-        .filter { it.completed }
-        .maxByOrNull { it.updatedAt }
-        ?: courses.maxByOrNull { it.updatedAt }
+    // Remembered so scrolling/recomposition does not regroup every time.
+    val wrongBook = remember(attempts) {
+        attempts
+            .filter { it.total > 0 && it.correct < it.total }
+            .groupBy { it.courseId + "|" + it.sceneTitle }
+            .map { (_, group) -> group.maxByOrNull { it.at }!! }
+            .sortedByDescending { it.at }
+    }
+    val reportCourse = remember(courses) {
+        courses
+            .filter { it.completed }
+            .maxByOrNull { it.updatedAt }
+            ?: courses.maxByOrNull { it.updatedAt }
+    }
     val latestAttempt = attempts.maxByOrNull { it.at }
 
     LazyColumn(
@@ -1255,8 +1415,11 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
 
         item {
             Card(
+                onClick = { showKnowledge = true },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth().clickable { showKnowledge = true },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "打开知识库，当前档案 ${docs.size} 份资料"
+                },
             ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -1365,9 +1528,13 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
         items(wrongBook, key = { "wrong-" + it.id }) { attempt ->
             val course = courses.firstOrNull { it.id == attempt.courseId }
             Card(
+                onClick = { course?.let(onOpenCourse) },
+                enabled = course != null,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth()
-                    .clickable(enabled = course != null) { course?.let(onOpenCourse) },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "错题：${attempt.sceneTitle}，答对 ${attempt.correct} / ${attempt.total}" +
+                        if (course != null) "，点按去重练" else ""
+                },
             ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -1401,8 +1568,12 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
         item { Text("课程掌握度", style = MaterialTheme.typography.titleLarge) }
         items(courses, key = { "mastery-" + it.id }) { course ->
             Card(
+                onClick = { onOpenCourse(course) },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth().clickable { onOpenCourse(course) },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "打开课程「${course.title}」" +
+                        if (course.mastery > 0) "，掌握度 ${course.mastery}%" else "，未测验"
+                },
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1559,6 +1730,8 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
             )
         }
 
+        ProfileManagerSection(viewModel)
+
         SettingsSection("模型（BYOK）", "spark") {
             Text(
                 "选择服务商预设，或填任意 OpenAI 兼容接口。API Key 用 Android Keystore 加密保存在本机。",
@@ -1576,6 +1749,12 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                             },
                         )
+                        .semantics {
+                            contentDescription = "选择服务商 ${preset.name}" +
+                                if (settings.providerId == preset.id) "，当前已选" else ""
+                            role = Role.Button
+                            selected = settings.providerId == preset.id
+                        }
                         .clickable {
                             baseUrl = preset.baseUrl
                             model = preset.defaultModel
@@ -1828,12 +2007,57 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
             SwitchRow("老师朗读（TTS）", "播放时朗读讲解稿", settings.ttsEnabled) { value ->
                 viewModel.updateSettings { it.copy(ttsEnabled = value) }
             }
+            Text("音色预设", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "预设是音高 + 语速组合，应用到老师朗读与举手答疑；手动拖滑杆会切回「自定义」。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TtsVoicePresets.all.forEach { preset ->
+                    FilterChip(
+                        selected = settings.ttsVoicePreset == preset.id,
+                        onClick = {
+                            viewModel.updateSettings {
+                                it.copy(
+                                    ttsVoicePreset = preset.id,
+                                    ttsRate = preset.rate,
+                                    ttsPitch = preset.pitch,
+                                )
+                            }
+                            viewModel.showMessage("已应用音色预设「${preset.label}」")
+                        },
+                        label = { Text(preset.label) },
+                    )
+                }
+                FilterChip(
+                    selected = settings.ttsVoicePreset == TtsVoicePresets.CUSTOM_ID,
+                    onClick = {
+                        viewModel.updateSettings {
+                            it.copy(ttsVoicePreset = TtsVoicePresets.CUSTOM_ID)
+                        }
+                    },
+                    label = { Text("自定义") },
+                )
+            }
+            TtsVoicePresets.byId(settings.ttsVoicePreset)?.let { preset ->
+                Text(
+                    "${preset.label}：${preset.description}（语速 ${preset.rate}x · 音高 ${preset.pitch}）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text("语速 ${"%.1f".format(ttsRate)}x", style = MaterialTheme.typography.bodyMedium)
             Slider(
                 value = ttsRate,
                 onValueChange = { ttsRate = it },
                 onValueChangeFinished = {
-                    viewModel.updateSettings { it.copy(ttsRate = ttsRate) }
+                    viewModel.updateSettings {
+                        it.copy(ttsRate = ttsRate, ttsVoicePreset = TtsVoicePresets.CUSTOM_ID)
+                    }
                 },
                 valueRange = 0.6f..1.6f,
                 steps = 9,
@@ -1843,7 +2067,9 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 value = ttsPitch,
                 onValueChange = { ttsPitch = it },
                 onValueChangeFinished = {
-                    viewModel.updateSettings { it.copy(ttsPitch = ttsPitch) }
+                    viewModel.updateSettings {
+                        it.copy(ttsPitch = ttsPitch, ttsVoicePreset = TtsVoicePresets.CUSTOM_ID)
+                    }
                 },
                 valueRange = 0.5f..2f,
                 steps = 14,
@@ -1874,8 +2100,8 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
 
         SettingsSection("数据", "download") {
             Text(
-                "课程与记录只保存在本机。离线 HTML 可在浏览器打开，MP4 为无声视频，" +
-                    "课堂 ZIP 含材料与作答记录，PPTX 可在电脑上放映。",
+                "以下导出只含当前档案的课程与记录，数据只保存在本机（无服务端同步）。" +
+                    "离线 HTML 可在浏览器打开，MP4 带语音讲解（合成失败会降级无声并明说），课堂 ZIP 含材料与作答记录，PPTX 可在电脑上放映。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1924,7 +2150,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                             Text("离线 HTML")
                         }
                         TextButton(onClick = { viewModel.exportVideo(context, course) }) {
-                            Text("MP4 视频（无声）")
+                            Text("MP4 视频（语音讲解）")
                         }
                         TextButton(onClick = { classroomZipTarget = course }) {
                             Text("课堂 ZIP（含材料与记录）")
@@ -1946,12 +2172,12 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
             ) {
                 CognaraIcon("download", size = 18.dp)
                 Spacer(Modifier.width(8.dp))
-                Text("备份导出全部课程 JSON（${courses.size} 门）")
+                Text("备份导出当前档案课程 JSON（${courses.size} 门）")
             }
             OutlinedButton(
                 onClick = { viewModel.clearAttempts() },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("清空作答记录") }
+            ) { Text("清空当前档案作答记录") }
         }
 
         SettingsSection("关于 COGNARA", "courses") {
@@ -1977,7 +2203,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
             title = { Text("导出课堂 ZIP") },
             text = {
                 Text(
-                    "完整包会包含课程内容、本课作答记录，以及知识库里的全部 " +
+                    "完整包会包含课程内容、本课作答记录，以及当前档案知识库里的全部 " +
                         "${docs.size} 份材料。分享前请确认材料里没有不想外发的内容。",
                 )
             },
@@ -1989,6 +2215,272 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { classroomZipTarget = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+/**
+ * 本地多档案管理：新建 / 切换 / 改名 / 删除（连带其课程、作答、知识库，
+ * 删除前确认并显示数量）、档案级备份导出/导入、课堂分享码导入。
+ * 全部在本机完成，没有服务端同步；备份/分享码导入都是独立副本。
+ */
+@Composable
+internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
+    val profiles by viewModel.profiles.collectAsState()
+    val activeProfile by viewModel.activeProfile.collectAsState()
+    val counts by viewModel.profileCounts.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var newProfileName by rememberSaveable { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<LearnerProfile?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<LearnerProfile?>(null) }
+    var importText by rememberSaveable { mutableStateOf("") }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = readUriBytes(context, uri)
+                val text = bytes?.let { runCatching { it.decodeToString() }.getOrNull() }
+                if (text.isNullOrBlank()) {
+                    viewModel.showMessage("导入失败：读不到文件内容")
+                } else {
+                    viewModel.importCourseJson(text)
+                }
+            }
+        }
+    }
+
+    SettingsSection("本地档案", "users") {
+        Text(
+            "每个档案的课程、作答记录与知识库互相隔离，只保存在这台设备上，" +
+                "没有账号也没有服务端同步。换设备或给别人用分享码 / 档案备份导入。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        profiles.forEach { profile ->
+          key(profile.id) {
+            val isActive = profile.id == activeProfile?.id
+            val profileCounts = counts[profile.id]
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (isActive) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                    )
+                    .semantics {
+                        contentDescription = "档案 ${profile.name}" +
+                            if (isActive) "，当前档案" else "，点按切换"
+                        role = Role.Button
+                        selected = isActive
+                    }
+                    .clickable(enabled = !isActive) { viewModel.switchProfile(profile.id) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProfileAvatar(profile.name, profile.colorSeed, size = 44.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            profile.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                        )
+                        if (isActive) {
+                            Spacer(Modifier.width(8.dp))
+                            SourceTag("当前档案")
+                        }
+                    }
+                    Text(
+                        "${profileCounts?.courses ?: 0} 门课程 · " +
+                            "${profileCounts?.attempts ?: 0} 条作答 · " +
+                            "${profileCounts?.docs ?: 0} 份知识库资料",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!isActive) {
+                    TextButton(onClick = { viewModel.switchProfile(profile.id) }) {
+                        Text("切换")
+                    }
+                }
+                TextButton(onClick = {
+                    renameTarget = profile
+                    renameText = profile.name
+                }) { Text("改名") }
+                TextButton(
+                    onClick = { deleteTarget = profile },
+                    enabled = ProfileLogic.canDelete(profiles, profile.id),
+                ) {
+                    Text(
+                        "删除",
+                        color = if (ProfileLogic.canDelete(profiles, profile.id)) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+          }
+        }
+        if (profiles.size <= 1) {
+            Text(
+                "至少保留一个档案；新建第二个档案后才能删除旧的。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                value = newProfileName,
+                onValueChange = { newProfileName = it },
+                label = { Text("新档案昵称") },
+                placeholder = { Text("如：小明 / 妈妈 / 备考") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = {
+                    viewModel.createProfile(newProfileName)
+                    newProfileName = ""
+                },
+                enabled = newProfileName.isNotBlank(),
+            ) {
+                CognaraIcon("create", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                Spacer(Modifier.width(6.dp))
+                Text("新建并切换")
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    val profileName = activeProfile?.name ?: "默认档案"
+                    val bytes = withContext(Dispatchers.Default) {
+                        viewModel.activeProfileBackupText().toByteArray(Charsets.UTF_8)
+                    }
+                    val ok = shareExportFile(
+                        context,
+                        "COGNARA档案备份-" + safeFileName(profileName) + ".json",
+                        bytes,
+                        "application/json",
+                    )
+                    if (!ok) viewModel.showMessage("导出档案备份失败")
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            CognaraIcon("download", size = 18.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("导出当前档案备份（课程 + 作答 + 知识库）")
+        }
+        Text(
+            "导入分享码 / 备份",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            "分享码会导入到当前档案；档案备份会新建一个档案（不覆盖现有数据）。" +
+                "在首页课程卡菜单里可以复制某门课的分享码。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = importText,
+            onValueChange = { importText = it },
+            label = { Text("粘贴课堂分享码或档案备份") },
+            placeholder = { Text("COGNARA-SHARE-v1.…") },
+            minLines = 2,
+            maxLines = 5,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = {
+                    viewModel.importCourseJson(importText)
+                    importText = ""
+                },
+                enabled = importText.isNotBlank(),
+                modifier = Modifier.weight(1f),
+            ) { Text("粘贴导入") }
+            OutlinedButton(
+                onClick = {
+                    importFileLauncher.launch(
+                        arrayOf("application/json", "text/plain", "*/*"),
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                CognaraIcon("upload", size = 16.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("从文件导入")
+            }
+        }
+    }
+
+    renameTarget?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("档案改名") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("昵称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.renameProfile(profile.id, renameText)
+                        renameTarget = null
+                    },
+                    enabled = renameText.isNotBlank(),
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    deleteTarget?.let { profile ->
+        val profileCounts = counts[profile.id]
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除档案「${profile.name}」") },
+            text = {
+                Text(
+                    "将连带删除该档案的 ${profileCounts?.courses ?: 0} 门课程、" +
+                        "${profileCounts?.attempts ?: 0} 条作答记录和 " +
+                        "${profileCounts?.docs ?: 0} 份知识库资料，此操作不可恢复。" +
+                        if (profile.id == activeProfile?.id) {
+                            "这是当前档案，删除后会自动切换到其它档案。"
+                        } else {
+                            ""
+                        },
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.deleteProfile(profile.id)
+                    deleteTarget = null
+                }) { Text("删除档案及其数据") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
             },
         )
     }
@@ -2019,6 +2511,10 @@ internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChan
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            modifier = Modifier.semantics { contentDescription = title },
+        )
     }
 }

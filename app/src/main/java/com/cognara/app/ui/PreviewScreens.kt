@@ -643,7 +643,7 @@ private fun KnowledgePreviewContent() {
                 }
             }
             Text(
-                "支持文本 / Markdown / PDF 等文件；图片仅存档占位，未内置 OCR，不会自动识别图中文字。",
+                "支持文本 / Markdown / PDF 等文件；图片导入/拍照后离线 OCR 识别图中文字，识别不到可手动转录。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1495,7 +1495,7 @@ fun PreviewTerrain3DDark() = PreviewPage("DARK") {
 fun PreviewActionCardsLight() = PreviewPage("LIGHT") {
     Text("Action Engine 新动作", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
     Text(
-        "共 17 类动作：新增高亮 / 下划线 / 圈选 / 箭头 / 表格 / 代码行高亮 / 测验提示 / 讨论启动 / 总结卡。",
+        "共 21 类动作：含高亮 / 批注 / 放大聚焦 / 即时投票 / 思考倒计时等。",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -1601,4 +1601,74 @@ fun PreviewWorkbenchPlanLight() = PreviewPage("LIGHT") {
             }
         }
     }
+}
+
+/* ---------------- v0.4.0：21 类动作 / 仿真 DSL / 多档案 ---------------- */
+
+@Preview(name = "新动作21类-浅色", showBackground = true, widthDp = 411, heightDp = 1300)
+@Composable
+fun PreviewAction21Light() = PreviewPage("LIGHT") {
+    Text("Action Engine 21 类", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    ActionZoomCard(
+        com.cognara.app.engine.ClassroomAction.Zoom(0, 1.8f, 0.5f, 0.4f, ""),
+        "顶点式 y = a(x-h)² + k，顶点是 (h, k)",
+    )
+    ActionAnnotateCard(
+        com.cognara.app.engine.ClassroomAction.Annotate(0, "注意 a 的符号决定开口方向", "wave"),
+    )
+    ActionPollCard(
+        com.cognara.app.engine.ClassroomAction.Poll(
+            "开口方向由谁决定？",
+            listOf("a 的符号", "b 的大小", "c 的正负"),
+        ),
+    )
+    ActionTimerCard(com.cognara.app.engine.ClassroomAction.Timer(30, "先独立思考"))
+}
+
+@Preview(name = "仿真DSL-深色", showBackground = true, widthDp = 411, heightDp = 900)
+@Composable
+fun PreviewSimDslDark() = PreviewPage("DARK") {
+    Text("参数化仿真 DSL", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    SimScene(sampleScene(SceneType.SIM))
+}
+
+@Preview(name = "多档案-浅色", showBackground = true, widthDp = 411, heightDp = 800)
+@Composable
+fun PreviewProfilesLight() = PreviewPage("LIGHT") {
+    Text("学习档案（本地，无服务端同步）", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    listOf("默认档案" to "12 门课程 · 当前", "妹妹" to "3 门课程", "竞赛冲刺" to "5 门课程").forEach { (name, meta) ->
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
+            Row(
+                Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CognaraIcon("users", size = 20.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(name, style = MaterialTheme.typography.titleMedium)
+                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    Text(
+        "档案间课程与记录隔离；可用档案备份或课堂分享码在设备间迁移。",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Preview(name = "OCR与录音转写-深色", showBackground = true, widthDp = 411, heightDp = 800)
+@Composable
+fun PreviewOcrTranscriptDark() = PreviewPage("DARK") {
+    Text("材料摄取", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    ActionCard(icon = "search", title = "图片 OCR（离线）", text = "拍照或选图后自动识别图中文字进知识库，识别不到可手动转录。")
+    ActionCard(icon = "mic", title = "录音转写", text = "连续语音识别实时出字，停止后存为知识库资料。")
+    ActionCard(icon = "play", title = "MP4 语音讲解", text = "导出视频带老师语音，合成失败降级无声并明说。")
 }

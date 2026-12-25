@@ -6,6 +6,8 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -27,8 +29,22 @@ fun CognaraIcon(
     modifier: Modifier = Modifier,
     size: Dp = 24.dp,
     tint: Color = LocalContentColor.current,
+    /**
+     * Null (default) = decorative, skipped by screen readers because the
+     * surrounding control/text already describes it. Pass a label only
+     * when the icon itself carries the meaning.
+     */
+    contentDescription: String? = null,
 ) {
-    Canvas(modifier = modifier.size(size)) {
+    Canvas(
+        modifier = modifier.size(size).then(
+            if (contentDescription != null) {
+                Modifier.semantics { this.contentDescription = contentDescription }
+            } else {
+                Modifier
+            },
+        ),
+    ) {
         val w = this.size.width
         val h = this.size.height
         val s = Stroke(width = w * 0.09f, cap = StrokeCap.Round)
@@ -135,6 +151,10 @@ fun CognaraIcon(
             "wand" -> { line(0.22f, 0.78f, 0.62f, 0.38f); poly(listOf(0.72f to 0.12f, 0.78f to 0.30f, 0.94f to 0.34f, 0.80f to 0.42f, 0.78f to 0.58f, 0.70f to 0.44f, 0.56f to 0.42f, 0.66f to 0.32f), filled = true) }
             "at" -> { circle(0.5f, 0.5f, 0.38f); circle(0.5f, 0.5f, 0.16f); line(0.66f, 0.42f, 0.66f, 0.62f) }
             "skip" -> { poly(listOf(0.18f to 0.24f, 0.18f to 0.76f, 0.50f to 0.50f), filled = true); poly(listOf(0.48f to 0.24f, 0.48f to 0.76f, 0.80f to 0.50f), filled = true) }
+            "copy" -> { rect(0.30f, 0.30f, 0.52f, 0.56f); poly(listOf(0.70f to 0.30f, 0.70f to 0.14f, 0.18f to 0.14f, 0.18f to 0.70f, 0.30f to 0.70f)) }
+            "users" -> { circle(0.38f, 0.36f, 0.17f); poly(listOf(0.14f to 0.86f, 0.20f to 0.62f, 0.56f to 0.62f, 0.62f to 0.86f)); circle(0.70f, 0.40f, 0.13f); line(0.68f, 0.64f, 0.82f, 0.66f); line(0.82f, 0.66f, 0.88f, 0.86f) }
+            "key" -> { circle(0.36f, 0.62f, 0.22f); line(0.52f, 0.46f, 0.84f, 0.14f); line(0.70f, 0.28f, 0.82f, 0.40f); line(0.60f, 0.38f, 0.70f, 0.48f) }
+            "compress" -> { line(0.16f, 0.16f, 0.40f, 0.40f); poly(listOf(0.16f to 0.34f, 0.16f to 0.16f, 0.34f to 0.16f)); line(0.84f, 0.84f, 0.60f, 0.60f); poly(listOf(0.84f to 0.66f, 0.84f to 0.84f, 0.66f to 0.84f)); line(0.84f, 0.16f, 0.60f, 0.40f); poly(listOf(0.66f to 0.16f, 0.84f to 0.16f, 0.84f to 0.34f)); line(0.16f, 0.84f, 0.40f, 0.60f); poly(listOf(0.16f to 0.66f, 0.16f to 0.84f, 0.34f to 0.84f)) }
             else -> circle(0.5f, 0.5f, 0.34f)
         }
     }

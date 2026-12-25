@@ -105,7 +105,7 @@ object HtmlExport {
         sb.append("<div class=\"kicker\">").append(index + 1).append(" · ")
             .append(esc(scene.type.label)).append("</div>\n")
         sb.append("<h2>").append(esc(scene.title.ifBlank { "场景 ${index + 1}" })).append("</h2>\n")
-        paragraphs(sb, scene.body)
+        paragraphs(sb, SimDsl.stripFromBody(scene.body))
         if (scene.bullets.isNotEmpty()) {
             sb.append("<ul class=\"bullets\">\n")
             scene.bullets.forEach { sb.append("<li>").append(esc(it)).append("</li>\n") }
