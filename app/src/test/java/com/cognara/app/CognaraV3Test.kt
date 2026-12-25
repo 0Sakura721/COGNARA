@@ -230,7 +230,9 @@ class Projection3DTest {
     }
 }
 
-/** 工作台指令解析与本地结构化改写。 */
+/** 工作台指令解析与本地结构化改写。coursePrompt 走 CourseJson
+ *  (org.json)，纯 JUnit 下是 stub，必须 Robolectric 真实现。 */
+@RunWith(RobolectricTestRunner::class)
 class WorkbenchCommandsTest {
 
     @Test
