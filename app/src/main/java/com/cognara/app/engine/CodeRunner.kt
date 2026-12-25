@@ -1009,11 +1009,48 @@ object CodeRunner {
             } else if (c == '#') {
                 return line.substring(0, i)
             } else if (c == '/' && i + 1 < line.length && line[i + 1] == '/') {
-                return line.substring(0, i)
+                // Legacy // comment vs Python floor division: `7 // 2`
+                // is an operator, `println(x) // 求和` is a comment.
+                if (!isFloorDivision(line, i)) return line.substring(0, i)
+                i++
             }
             i++
         }
         return line
+    }
+
+    /**
+     * True when the `//` at [slash] is floor division rather than a
+     * legacy comment: an operand precedes it and an operand follows
+     * (number / bracket / quote / unary sign / single ASCII name not
+     * followed by more words). CJK text after // is a comment.
+     */
+    private fun isFloorDivision(line: String, slash: Int): Boolean {
+        var before = slash - 1
+        while (before >= 0 && line[before].isWhitespace()) before--
+        if (before < 0) return false
+        val prev = line[before]
+        if (!(prev.isLetterOrDigit() || prev == '_' || prev == ')' ||
+                prev == ']' || prev == '"' || prev == '\'')
+        ) return false
+        var after = slash + 2
+        while (after < line.length && line[after].isWhitespace()) after++
+        if (after >= line.length) return false
+        val next = line[after]
+        if (next.isDigit() || next == '(' || next == '[' || next == '"' ||
+            next == '\'' || next == '-' || next == '+'
+        ) return true
+        if (next in 'a'..'z' || next in 'A'..'Z' || next == '_') {
+            var end = after
+            while (end < line.length &&
+                (line[end].isLetterOrDigit() || line[end] == '_')
+            ) end++
+            var rest = end
+            while (rest < line.length && line[rest].isWhitespace()) rest++
+            // `a // b + 1` / `a // b)` operator; `a // note words` comment.
+            return rest >= line.length || line[rest] in "+-*/%()[],:{}<>=!."
+        }
+        return false
     }
 
     /* ---------------- block parser ---------------- */

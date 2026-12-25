@@ -25,9 +25,10 @@ import kotlin.math.tan
  *   and   := cmp (("&&" | "and") cmp)*
  *   cmp   := add ((==|!=|<=|>=|<|>) add)?          -> 1.0 / 0.0
  *   add   := mul ((+|-) mul)*
- *   mul   := pow ((*|/|%) pow | implicit-mul pow)*
- *   pow   := unary (^ pow)?                        right associative
- *   unary := (-|+|!|not) unary | primary
+ *   mul   := unary ((*|/|%) unary | implicit-mul unary)*
+ *   unary := (-|+|!|not) unary | pow
+ *   pow   := primary (^ unary)?                    right associative,
+ *           binds tighter than unary minus (-2^2 = -(2^2) = -4)
  *   primary := number | ident | ident(args) | ( expr )
  *
  * Constants: pi / e / tau. Functions: sin cos tan asin acos atan sqrt abs
@@ -292,17 +293,17 @@ object ExprEngine {
         }
 
         private fun parseMultiplicative(): Node {
-            var left = parsePower()
+            var left = parseUnary()
             while (true) {
                 val op = (peek() as? Token.Op)?.symbol
                 when {
                     op == "*" || op == "/" || op == "%" -> {
                         next()
-                        left = Node.Binary(op, left, parsePower())
+                        left = Node.Binary(op, left, parseUnary())
                     }
                     // implicit multiplication: 2x / 2(x+1) / (x+1)(x-1) / a sin(x)
                     peek() is Token.Number || peek() is Token.Ident || peekOp("(") -> {
-                        left = Node.Binary("*", left, parsePower())
+                        left = Node.Binary("*", left, parseUnary())
                     }
                     else -> return left
                 }
@@ -310,10 +311,12 @@ object ExprEngine {
         }
 
         private fun parsePower(): Node {
-            val base = parseUnary()
+            val base = parsePrimary()
             if (peekOp("^")) {
                 next()
-                return Node.Binary("^", base, parsePower())
+                // Exponent is a unary so 2^-2 works and ^ stays
+                // right-associative (2^3^2 = 2^(3^2)).
+                return Node.Binary("^", base, parseUnary())
             }
             return base
         }
@@ -331,7 +334,7 @@ object ExprEngine {
                 next()
                 Node.Not(parseUnary())
             }
-            else -> parsePrimary()
+            else -> parsePower()
         }
 
         private fun parsePrimary(): Node = when (val token = next()) {

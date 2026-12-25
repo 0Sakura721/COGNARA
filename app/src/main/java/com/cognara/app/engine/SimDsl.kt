@@ -29,7 +29,9 @@ import org.json.JSONObject
  *
  * Expressions go through [ExprEngine] only. Curve expressions may use `x`
  * plus every declared variable; particle expressions may use `i` (index),
- * `n` (count), `t` (i/(n-1), 0..1) plus the variables; point expressions
+ * `n` (count), `t` (i/(n-1), 0..1) plus the variables, and the particle
+ * y expression may also use `x` (that particle's computed x coordinate);
+ * point expressions
  * use the variables only.
  */
 data class SimVariable(
@@ -228,7 +230,9 @@ object SimDsl {
             val yExpr = particlesObj.optString("y")
             if (xExpr.isNotBlank() && yExpr.isNotBlank()) {
                 checkExpr(xExpr, declared + setOf("i", "n", "t"), "粒子")
-                checkExpr(yExpr, declared + setOf("i", "n", "t"), "粒子")
+                // y may reference x: the particle's own computed
+                // x coordinate (particles riding on a curve).
+                checkExpr(yExpr, declared + setOf("i", "n", "t", "x"), "粒子")
                 particles = SimParticles(
                     count = particlesObj.optInt("count", 60).coerceIn(1, 400),
                     xExpr = xExpr,
