@@ -946,7 +946,7 @@ object CodeRunner {
             val text = stripped.trim()
             if (text.isEmpty()) return@forEachIndexed
             val indent = stripped.takeWhile { it == ' ' || it == '\t' }
-                .sumOf { if (it == '\t') 4 else 1 }
+                .fold(0) { acc, ch -> acc + if (ch == '\t') 4 else 1 }
             val current = pending
             if (current != null) {
                 // Continuation of an unclosed bracket / trailing backslash.

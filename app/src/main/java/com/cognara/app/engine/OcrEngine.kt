@@ -63,7 +63,7 @@ private fun isCjk(c: Char): Boolean =
 c in '一'..'鿿' || // CJK unified ideographs
 c in '぀'..'ヿ' || // hiragana + katakana
 c in '가'..'힯' || // hangul syllables
-c in '，。、；：？！·…—「」『』（）《》〈〉％'
+c in "，。、；：？！·…—「」『』（）《》〈〉％"
 }
 
 /** Outcome of one OCR run; [text] blank + [error] set means honest failure. */
