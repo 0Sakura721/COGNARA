@@ -23,7 +23,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -34,6 +37,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,12 +50,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cognara.app.data.Scene
+import com.cognara.app.engine.CodeRunner
 import com.cognara.app.engine.QuizGrader
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SceneTypeTag(scene: Scene) {
@@ -61,6 +69,7 @@ fun SceneTypeTag(scene: Scene) {
         "PBL" -> "pbl"
         "MINDMAP" -> "mind"
         "CODE" -> "code"
+        "GAME" -> "game"
         else -> "classroom"
     }
     Row(
@@ -235,7 +244,19 @@ fun SimScene(scene: Scene) {
             "projectile" -> ProjectileSim()
             "probability" -> ProbabilitySim()
             "pendulum" -> PendulumSim()
+            "wave" -> WaveSim()
+            "circuit" -> CircuitSim()
+            "gravity", "energy" -> EnergySim()
             else -> FunctionSim()
+        }
+        if (scene.bullets.isNotEmpty()) {
+            scene.bullets.forEach { bullet ->
+                Row(verticalAlignment = Alignment.Top) {
+                    CognaraIcon("check", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(bullet, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                }
+            }
         }
     }
 }
@@ -480,12 +501,99 @@ fun CodeScene(scene: Scene) {
                 )
             }
         }
+        var output by remember(scene.id) { mutableStateOf<String?>(null) }
+        var running by remember(scene.id) { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        Button(
+            onClick = {
+                running = true
+                scope.launch {
+                    output = withContext(Dispatchers.Default) {
+                        runCatching { CodeRunner.run(scene.code) }
+                            .getOrElse { "运行失败：${it.message ?: "未知错误"}" }
+                    }
+                    running = false
+                }
+            },
+            enabled = !running && scene.code.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (running) {
+                CircularProgressIndicator(
+                    Modifier.size(16.dp),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(Modifier.width(8.dp))
+            } else {
+                CognaraIcon("play", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(if (running) "运行中…" else "运行代码")
+        }
+        output?.let { result ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CognaraIcon("code", size = 16.dp, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "运行输出",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                    Text(
+                        result.ifBlank { "（没有输出）" },
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    )
+                }
+            }
+        }
+        if (scene.bullets.isNotEmpty()) {
+            Text("讲解要点", style = MaterialTheme.typography.titleMedium)
+            scene.bullets.forEach { bullet ->
+                Row(verticalAlignment = Alignment.Top) {
+                    CognaraIcon("check", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(bullet, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                }
+            }
+        }
     }
 }
 
 @Composable
 fun PblScene(scene: Scene, onToggleMilestone: (Int) -> Unit) {
+    val stages = listOf("讨论", "计划", "动手", "复盘")
+    val stageHints = listOf(
+        "先和同学讨论：这个问题要解决什么？有哪些想法？",
+        "把想法拆成里程碑，排好顺序和分工。",
+        "按里程碑动手推进，遇到问题随时举手问老师。",
+        "对照目标复盘：做成了什么？下次怎么改进？",
+    )
+    var stage by remember(scene.id) { mutableStateOf(scene.pblStage.coerceIn(0, 3)) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            stages.forEachIndexed { index, label ->
+                FilterChip(
+                    selected = stage == index,
+                    onClick = { stage = index },
+                    label = { Text("${index + 1}. $label") },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+            Text(
+                stageHints[stage],
+                modifier = Modifier.padding(14.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+        }
         if (scene.body.isNotBlank()) Text(scene.body, style = MaterialTheme.typography.bodyLarge)
         val doneCount = scene.milestones.count { it.done }
         Text(
@@ -516,6 +624,308 @@ fun PblScene(scene: Scene, onToggleMilestone: (Int) -> Unit) {
                         CognaraIcon("check", size = 22.dp, tint = MaterialTheme.colorScheme.primary)
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Wave sim: y = A·sin(kx − ωt) shape from amplitude / wavelength sliders. */
+@Composable
+private fun WaveSim() {
+    var amplitude by remember { mutableFloatStateOf(1f) }
+    var wavelength by remember { mutableFloatStateOf(2f) }
+    val curve = MaterialTheme.colorScheme.primary
+    val axis = MaterialTheme.colorScheme.outline
+    val accent = MaterialTheme.colorScheme.secondary
+    SimCard {
+        Text("波形：振幅决定高低，波长决定疏密", style = MaterialTheme.typography.titleMedium)
+        Canvas(Modifier.fillMaxWidth().height(220.dp)) {
+            drawLine(axis, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 2f)
+            val path = Path()
+            var x = 0f
+            while (x <= size.width) {
+                val phase = 2 * PI.toFloat() * (x / size.width) * (4f / wavelength)
+                val y = size.height / 2 - sin(phase) * amplitude * size.height * 0.36f
+                if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
+                x += 4f
+            }
+            drawPath(path, curve, style = Stroke(width = 5f))
+            drawCircle(accent, 9f, Offset(size.width * 0.125f, size.height / 2 - amplitude * size.height * 0.36f))
+        }
+        Text(
+            "振幅 A = %.1f · 波长 λ = %.1f（相对单位）".format(amplitude, wavelength),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        ParamSlider("振幅 A", amplitude, 0.2f..1.6f, "%.1f") { amplitude = it }
+        ParamSlider("波长 λ", wavelength, 0.8f..4f, "%.1f") { wavelength = it }
+    }
+}
+
+/** Circuit sim: Ohm's law I = U / R with a bulb that brightens with current. */
+@Composable
+private fun CircuitSim() {
+    var voltage by remember { mutableFloatStateOf(6f) }
+    var resistance by remember { mutableFloatStateOf(10f) }
+    val wire = MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.secondary
+    val current = voltage / resistance
+    val power = voltage * current
+    SimCard {
+        Text("欧姆定律：I = U / R", style = MaterialTheme.typography.titleMedium)
+        Canvas(Modifier.fillMaxWidth().height(200.dp)) {
+            val left = size.width * 0.14f
+            val right = size.width * 0.86f
+            val top = size.height * 0.22f
+            val bottom = size.height * 0.82f
+            // rectangular loop
+            drawLine(wire, Offset(left, top), Offset(right, top), 5f)
+            drawLine(wire, Offset(right, top), Offset(right, bottom), 5f)
+            drawLine(wire, Offset(right, bottom), Offset(left, bottom), 5f)
+            drawLine(wire, Offset(left, bottom), Offset(left, top), 5f)
+            // battery on the left side
+            drawLine(accent, Offset(left - 26f, size.height * 0.44f), Offset(left + 26f, size.height * 0.44f), 8f)
+            drawLine(accent, Offset(left - 14f, size.height * 0.58f), Offset(left + 14f, size.height * 0.58f), 8f)
+            // resistor zigzag on top
+            val zig = Path()
+            val startX = size.width * 0.34f
+            val step = size.width * 0.05f
+            zig.moveTo(startX, top)
+            for (i in 1..6) {
+                zig.lineTo(startX + step * i, top + if (i % 2 == 1) -26f else 26f)
+            }
+            zig.lineTo(startX + step * 7, top)
+            drawPath(zig, accent, style = Stroke(width = 5f))
+            // bulb on the right, brightness follows current
+            val bulbCenter = Offset(right, size.height * 0.52f)
+            val glow = (current / 2f).coerceIn(0.08f, 1f)
+            drawCircle(accent.copy(alpha = 0.25f * glow), 58f * glow + 18f, bulbCenter)
+            drawCircle(accent.copy(alpha = 0.35f + 0.65f * glow), 30f, bulbCenter)
+            drawCircle(wire, 30f, bulbCenter, style = Stroke(width = 4f))
+        }
+        Text(
+            "电流 I = %.2f A · 功率 P = U·I = %.1f W".format(current, power),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        ParamSlider("电压 U/V", voltage, 1f..24f, "%.0f") { voltage = it }
+        ParamSlider("电阻 R/Ω", resistance, 2f..50f, "%.0f") { resistance = it }
+    }
+}
+
+/** Energy sim: gravitational potential vs kinetic on a falling ball. */
+@Composable
+private fun EnergySim() {
+    var height by remember { mutableFloatStateOf(10f) }
+    var mass by remember { mutableFloatStateOf(2f) }
+    val barPotential = MaterialTheme.colorScheme.tertiary
+    val barKinetic = MaterialTheme.colorScheme.secondary
+    val axis = MaterialTheme.colorScheme.outline
+    val potential = mass * 9.8f * height
+    val speed = sqrt(2 * 9.8f * height)
+    SimCard {
+        Text("重力势能与动能：Ep = mgh，落地速度 v = √(2gh)", style = MaterialTheme.typography.titleMedium)
+        Canvas(Modifier.fillMaxWidth().height(210.dp)) {
+            drawLine(axis, Offset(0f, size.height - 6f), Offset(size.width, size.height - 6f), 3f)
+            val maxEnergy = 5f * 9.8f * 20f
+            val epHeight = (potential / maxEnergy) * (size.height - 40f)
+            // potential bar (full at top) and kinetic bar (full at ground)
+            drawRect(
+                barPotential,
+                topLeft = Offset(size.width * 0.22f, size.height - 6f - epHeight),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.16f, epHeight),
+            )
+            drawRect(
+                barKinetic,
+                topLeft = Offset(size.width * 0.56f, size.height - 6f - epHeight),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.16f, epHeight),
+            )
+            // falling ball position mirrors height
+            val ballY = size.height - 30f - (height / 20f) * (size.height - 70f)
+            drawCircle(barKinetic, 16f, Offset(size.width * 0.86f, ballY))
+        }
+        Row {
+            Text("势能 Ep", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            Text("落地动能 Ek", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        }
+        Text(
+            "Ep = Ek = %.0f J · 落地速度约 %.1f m/s（与质量无关）".format(potential, speed),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        ParamSlider("高度 h/m", height, 1f..20f, "%.0f") { height = it }
+        ParamSlider("质量 m/kg", mass, 0.5f..5f, "%.1f") { mass = it }
+    }
+}
+
+/**
+ * Matching game scene: tap a left card, then its right partner.
+ * Pairs come from scene.gamePairs ("左=右"); falls back to bullets split
+ * on "：" / ":" when the generator did not emit explicit pairs.
+ */
+@Composable
+fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
+    val pairs = remember(scene.id) {
+        val fromPairs = scene.gamePairs.mapNotNull { line ->
+            val parts = line.split("=", limit = 2)
+            if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                parts[0].trim() to parts[1].trim()
+            } else {
+                null
+            }
+        }
+        val fallback = scene.bullets.mapNotNull { line ->
+            val parts = line.split("：", ":", limit = 2)
+            if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                parts[0].trim() to parts[1].trim()
+            } else {
+                null
+            }
+        }
+        (fromPairs.ifEmpty { fallback }).take(8)
+    }
+    val rightOrder = remember(scene.id) { pairs.indices.shuffled() }
+    var selectedLeft by remember(scene.id) { mutableStateOf<Int?>(null) }
+    var matched by remember(scene.id) { mutableStateOf<Set<Int>>(emptySet()) }
+    var mistakes by remember(scene.id) { mutableStateOf(0) }
+    var wrongRight by remember(scene.id) { mutableStateOf<Int?>(null) }
+    var reported by remember(scene.id) { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (scene.body.isNotBlank()) Text(scene.body, style = MaterialTheme.typography.bodyLarge)
+        if (pairs.isEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Text(
+                    "这个游戏场景还没有配对数据。可以点右上角编辑场景，或重新生成本课。",
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            return@Column
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CognaraIcon("game", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "点选配对：先点左边，再点右边的搭档",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${matched.size} / ${pairs.size}",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        LinearProgressCompat(matched.size.toFloat() / pairs.size)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                pairs.forEachIndexed { index, pair ->
+                    val done = index in matched
+                    GameCard(
+                        text = pair.first,
+                        state = when {
+                            done -> 2
+                            selectedLeft == index -> 1
+                            else -> 0
+                        },
+                        onClick = { if (!done) selectedLeft = index },
+                    )
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                rightOrder.forEach { pairIndex ->
+                    val done = pairIndex in matched
+                    GameCard(
+                        text = pairs[pairIndex].second,
+                        state = when {
+                            done -> 2
+                            wrongRight == pairIndex -> 3
+                            else -> 0
+                        },
+                        onClick = {
+                            val left = selectedLeft
+                            if (!done && left != null) {
+                                if (left == pairIndex) {
+                                    matched = matched + pairIndex
+                                    selectedLeft = null
+                                    wrongRight = null
+                                    if (matched.size == pairs.size && !reported) {
+                                        reported = true
+                                        val score = (pairs.size - mistakes).coerceAtLeast(0)
+                                        onSubmit(score, pairs.size)
+                                    }
+                                } else {
+                                    mistakes++
+                                    wrongRight = pairIndex
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        if (matched.size == pairs.size) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "全部配对成功！失误 $mistakes 次，得分 ${(pairs.size - mistakes).coerceAtLeast(0)} / ${pairs.size}，已记入复习记录。",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    OutlinedButton(onClick = {
+                        matched = emptySet()
+                        selectedLeft = null
+                        mistakes = 0
+                        wrongRight = null
+                        reported = false
+                    }) { Text("再玩一次") }
+                }
+            }
+        } else if (mistakes > 0) {
+            Text(
+                "已失误 $mistakes 次，继续加油",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinearProgressCompat(fraction: Float) {
+    Box(
+        Modifier.fillMaxWidth().height(8.dp)
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Box(
+            Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.primary),
+        )
+    }
+}
+
+/** state: 0 idle, 1 selected, 2 matched, 3 wrong flash */
+@Composable
+private fun GameCard(text: String, state: Int, onClick: () -> Unit) {
+    val container = when (state) {
+        1 -> MaterialTheme.colorScheme.primaryContainer
+        2 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        3 -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+        else -> MaterialTheme.colorScheme.surface
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = container),
+        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            if (state == 2) {
+                CognaraIcon("check", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+            } else if (state == 3) {
+                CognaraIcon("close", size = 18.dp, tint = MaterialTheme.colorScheme.error)
             }
         }
     }

@@ -29,9 +29,13 @@ class CourseJsonTest {
         assertNotNull(decoded)
         assertEquals(course.title, decoded!!.title)
         assertEquals(course.scenes.size, decoded.scenes.size)
-        assertEquals(course.scenes[5].questions.size, decoded.scenes[5].questions.size)
-        assertEquals(listOf(0, 1, 2), decoded.scenes[5].questions[1].answer)
-        assertEquals(course.scenes[7].milestones.size, decoded.scenes[7].milestones.size)
+        val quiz = decoded.scenes.first { it.type == SceneType.QUIZ }
+        assertEquals(4, quiz.questions.size)
+        assertEquals(listOf(0, 1, 2), quiz.questions[1].answer)
+        val pbl = decoded.scenes.first { it.type == SceneType.PBL }
+        assertEquals(4, pbl.milestones.size)
+        val game = decoded.scenes.first { it.type == SceneType.GAME }
+        assertEquals(5, game.gamePairs.size)
     }
 
     @Test
@@ -155,7 +159,9 @@ class GenerationAndExportTest {
         assertTrue(course.scenes.any { it.type == SceneType.QUIZ && it.questions.isNotEmpty() })
         assertTrue(course.scenes.any { it.type == SceneType.PBL && it.milestones.isNotEmpty() })
         assertTrue(course.scenes.any { it.type == SceneType.SIM })
+        assertTrue(course.scenes.any { it.type == SceneType.GAME && it.gamePairs.isNotEmpty() })
         assertTrue(course.scenes.all { it.narration.isNotBlank() })
+        assertTrue(course.scenes.all { it.actions.isNotEmpty() })
     }
 
     @Test
@@ -189,6 +195,10 @@ class GenerationAndExportTest {
     fun promptsContainTopicAndJsonContract() {
         assertTrue(Generation.outlinePrompt("光合作用", "").contains("光合作用"))
         val outline = LocalCourse.outline("光合作用", "")
-        assertTrue(Generation.coursePrompt("光合作用", "", outline).contains("narration"))
+        val coursePrompt = Generation.coursePrompt("光合作用", "", outline)
+        assertTrue(coursePrompt.contains("narration"))
+        assertTrue(coursePrompt.contains("gamePairs"))
+        assertTrue(coursePrompt.contains("actions"))
+        assertTrue(Generation.outlinePrompt("光合作用", "").contains("GAME"))
     }
 }

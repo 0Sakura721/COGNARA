@@ -21,6 +21,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -106,6 +108,13 @@ class SettingsStore(private val context: Context) {
         val spotlightEnabled = booleanPreferencesKey("spotlight_enabled")
         val laserEnabled = booleanPreferencesKey("laser_enabled")
         val teacherName = stringPreferencesKey("teacher_name")
+        val outlineModel = stringPreferencesKey("outline_model")
+        val sceneModel = stringPreferencesKey("scene_model")
+        val discussionModel = stringPreferencesKey("discussion_model")
+        val subtitleEnabled = booleanPreferencesKey("subtitle_enabled")
+        val playbackSpeed = floatPreferencesKey("playback_speed")
+        val ttsPitch = floatPreferencesKey("tts_pitch")
+        val immersive = booleanPreferencesKey("immersive")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data
@@ -124,6 +133,13 @@ class SettingsStore(private val context: Context) {
                 spotlightEnabled = prefs[Keys.spotlightEnabled] ?: defaults.spotlightEnabled,
                 laserEnabled = prefs[Keys.laserEnabled] ?: defaults.laserEnabled,
                 teacherName = prefs[Keys.teacherName] ?: defaults.teacherName,
+                outlineModel = prefs[Keys.outlineModel] ?: defaults.outlineModel,
+                sceneModel = prefs[Keys.sceneModel] ?: defaults.sceneModel,
+                discussionModel = prefs[Keys.discussionModel] ?: defaults.discussionModel,
+                subtitleEnabled = prefs[Keys.subtitleEnabled] ?: defaults.subtitleEnabled,
+                playbackSpeed = prefs[Keys.playbackSpeed] ?: defaults.playbackSpeed,
+                ttsPitch = prefs[Keys.ttsPitch] ?: defaults.ttsPitch,
+                immersive = prefs[Keys.immersive] ?: defaults.immersive,
             )
         }
 
@@ -141,6 +157,13 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.spotlightEnabled] = next.spotlightEnabled
             prefs[Keys.laserEnabled] = next.laserEnabled
             prefs[Keys.teacherName] = next.teacherName
+            prefs[Keys.outlineModel] = next.outlineModel
+            prefs[Keys.sceneModel] = next.sceneModel
+            prefs[Keys.discussionModel] = next.discussionModel
+            prefs[Keys.subtitleEnabled] = next.subtitleEnabled
+            prefs[Keys.playbackSpeed] = next.playbackSpeed
+            prefs[Keys.ttsPitch] = next.ttsPitch
+            prefs[Keys.immersive] = next.immersive
         }
     }
 
@@ -182,6 +205,17 @@ data class AttemptEntity(
     val at: Long,
 )
 
+@Entity(tableName = "knowledge_docs")
+data class KnowledgeDocEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val folder: String,
+    val content: String,
+    val source: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
 @Dao
 interface CognaraDao {
     @Query("SELECT * FROM courses ORDER BY updatedAt DESC")
@@ -201,13 +235,39 @@ interface CognaraDao {
 
     @Query("DELETE FROM attempts")
     suspend fun clearAttempts()
+
+    @Query("SELECT * FROM knowledge_docs ORDER BY updatedAt DESC")
+    fun observeDocs(): Flow<List<KnowledgeDocEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDoc(entity: KnowledgeDocEntity)
+
+    @Query("DELETE FROM knowledge_docs WHERE id = :id")
+    suspend fun deleteDoc(id: String)
 }
 
-@Database(entities = [CourseEntity::class, AttemptEntity::class], version = 1, exportSchema = false)
+@Database(
+    entities = [CourseEntity::class, AttemptEntity::class, KnowledgeDocEntity::class],
+    version = 2,
+    exportSchema = false,
+)
 abstract class CognaraDatabase : RoomDatabase() {
     abstract fun dao(): CognaraDao
 
     companion object {
+        /** v1 -> v2: add the knowledge-base table; existing data is kept. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `knowledge_docs` (" +
+                        "`id` TEXT NOT NULL, `title` TEXT NOT NULL, `folder` TEXT NOT NULL, " +
+                        "`content` TEXT NOT NULL, `source` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
+            }
+        }
+
         @Volatile
         private var instance: CognaraDatabase? = null
 
@@ -217,7 +277,11 @@ abstract class CognaraDatabase : RoomDatabase() {
                     context.applicationContext,
                     CognaraDatabase::class.java,
                     "cognara.db",
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    // Safety net only for unknown future version gaps.
+                    .fallbackToDestructiveMigration()
+                    .build().also { instance = it }
             }
     }
 }
@@ -254,4 +318,22 @@ class CourseRepository(context: Context) {
     }
 
     suspend fun clearAttempts() = dao.clearAttempts()
+
+    val docs: Flow<List<KnowledgeDoc>> = dao.observeDocs().map { entities ->
+        entities.map {
+            KnowledgeDoc(it.id, it.title, it.folder, it.content, it.source, it.createdAt, it.updatedAt)
+        }
+    }
+
+    suspend fun saveDoc(doc: KnowledgeDoc) {
+        val stamped = doc.copy(updatedAt = System.currentTimeMillis())
+        dao.upsertDoc(
+            KnowledgeDocEntity(
+                stamped.id, stamped.title, stamped.folder, stamped.content,
+                stamped.source, stamped.createdAt, stamped.updatedAt,
+            ),
+        )
+    }
+
+    suspend fun deleteDoc(id: String) = dao.deleteDoc(id)
 }

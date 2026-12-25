@@ -115,6 +115,26 @@ fun CognaraIcon(
             "pbl" -> { rect(0.18f, 0.20f, 0.64f, 0.62f); line(0.34f, 0.40f, 0.44f, 0.50f); line(0.44f, 0.50f, 0.66f, 0.30f) }
             "mind" -> { circle(0.5f, 0.5f, 0.13f, true); circle(0.22f, 0.24f, 0.09f); circle(0.80f, 0.28f, 0.09f); circle(0.26f, 0.78f, 0.09f); circle(0.78f, 0.76f, 0.09f); line(0.42f, 0.42f, 0.28f, 0.30f); line(0.58f, 0.42f, 0.73f, 0.33f); line(0.42f, 0.58f, 0.31f, 0.72f); line(0.58f, 0.58f, 0.72f, 0.70f) }
             "code" -> { line(0.38f, 0.30f, 0.18f, 0.50f); line(0.18f, 0.50f, 0.38f, 0.70f); line(0.62f, 0.30f, 0.82f, 0.50f); line(0.82f, 0.50f, 0.62f, 0.70f) }
+            "search" -> { circle(0.42f, 0.42f, 0.28f); line(0.62f, 0.62f, 0.84f, 0.84f) }
+            "mic" -> { rect(0.40f, 0.12f, 0.20f, 0.44f); drawArc(tint, 0f, 180f, false, Offset(w * 0.26f, h * 0.30f), Size(w * 0.48f, h * 0.48f), style = s); line(0.5f, 0.78f, 0.5f, 0.90f); line(0.36f, 0.90f, 0.64f, 0.90f) }
+            "folder" -> { poly(listOf(0.14f to 0.78f, 0.14f to 0.26f, 0.40f to 0.26f, 0.50f to 0.38f, 0.86f to 0.38f, 0.86f to 0.78f)) }
+            "link" -> { drawArc(tint, 90f, 270f, false, Offset(w * 0.10f, h * 0.34f), Size(w * 0.44f, h * 0.32f), style = s); drawArc(tint, -90f, 270f, false, Offset(w * 0.46f, h * 0.34f), Size(w * 0.44f, h * 0.32f), style = s) }
+            "file" -> { poly(listOf(0.28f to 0.88f, 0.28f to 0.12f, 0.58f to 0.12f, 0.76f to 0.30f, 0.76f to 0.88f)); line(0.58f, 0.12f, 0.58f, 0.30f); line(0.58f, 0.30f, 0.76f, 0.30f); line(0.40f, 0.52f, 0.64f, 0.52f); line(0.40f, 0.68f, 0.64f, 0.68f) }
+            "image" -> { rect(0.14f, 0.18f, 0.72f, 0.64f); circle(0.34f, 0.38f, 0.07f, true); poly(listOf(0.14f to 0.76f, 0.40f to 0.52f, 0.56f to 0.66f, 0.68f to 0.56f, 0.86f to 0.72f)) }
+            "game" -> { poly(listOf(0.24f to 0.34f, 0.76f to 0.34f, 0.88f to 0.68f, 0.72f to 0.78f, 0.60f to 0.62f, 0.40f to 0.62f, 0.28f to 0.78f, 0.12f to 0.68f)); line(0.30f, 0.50f, 0.44f, 0.50f); line(0.37f, 0.43f, 0.37f, 0.57f); circle(0.64f, 0.46f, 0.04f, true); circle(0.74f, 0.56f, 0.04f, true) }
+            "edit" -> { poly(listOf(0.18f to 0.82f, 0.24f to 0.58f, 0.66f to 0.16f, 0.84f to 0.34f, 0.42f to 0.76f)); line(0.58f, 0.24f, 0.76f, 0.42f) }
+            "expand" -> { line(0.16f, 0.36f, 0.16f, 0.16f); line(0.16f, 0.16f, 0.36f, 0.16f); line(0.64f, 0.16f, 0.84f, 0.16f); line(0.84f, 0.16f, 0.84f, 0.36f); line(0.84f, 0.64f, 0.84f, 0.84f); line(0.84f, 0.84f, 0.64f, 0.84f); line(0.36f, 0.84f, 0.16f, 0.84f); line(0.16f, 0.84f, 0.16f, 0.64f) }
+            "subtitle" -> { rect(0.10f, 0.24f, 0.80f, 0.52f); line(0.22f, 0.62f, 0.52f, 0.62f); line(0.60f, 0.62f, 0.78f, 0.62f); line(0.22f, 0.44f, 0.78f, 0.44f) }
+            "speed" -> { drawArc(tint, 150f, 240f, false, Offset(w * 0.14f, h * 0.14f), Size(w * 0.72f, h * 0.72f), style = s); line(0.5f, 0.52f, 0.68f, 0.34f); circle(0.5f, 0.52f, 0.05f, true) }
+            "library" -> { line(0.24f, 0.16f, 0.24f, 0.84f); line(0.42f, 0.16f, 0.42f, 0.84f); line(0.60f, 0.20f, 0.78f, 0.82f); line(0.16f, 0.84f, 0.86f, 0.84f) }
+            "clock" -> { circle(0.5f, 0.5f, 0.38f); line(0.5f, 0.32f, 0.5f, 0.52f); line(0.5f, 0.52f, 0.66f, 0.60f) }
+            "flame" -> { poly(listOf(0.5f to 0.10f, 0.66f to 0.36f, 0.78f to 0.56f, 0.70f to 0.80f, 0.52f to 0.90f, 0.34f to 0.82f, 0.24f to 0.60f, 0.36f to 0.38f, 0.44f to 0.52f)) }
+            "target" -> { circle(0.5f, 0.5f, 0.38f); circle(0.5f, 0.5f, 0.24f); circle(0.5f, 0.5f, 0.09f, true) }
+            "stop" -> { rect(0.26f, 0.26f, 0.48f, 0.48f) }
+            "chat" -> { poly(listOf(0.16f to 0.20f, 0.84f to 0.20f, 0.84f to 0.64f, 0.44f to 0.64f, 0.28f to 0.82f, 0.28f to 0.64f, 0.16f to 0.64f)); line(0.30f, 0.38f, 0.70f, 0.38f); line(0.30f, 0.52f, 0.56f, 0.52f) }
+            "wand" -> { line(0.22f, 0.78f, 0.62f, 0.38f); poly(listOf(0.72f to 0.12f, 0.78f to 0.30f, 0.94f to 0.34f, 0.80f to 0.42f, 0.78f to 0.58f, 0.70f to 0.44f, 0.56f to 0.42f, 0.66f to 0.32f), filled = true) }
+            "at" -> { circle(0.5f, 0.5f, 0.38f); circle(0.5f, 0.5f, 0.16f); line(0.66f, 0.42f, 0.66f, 0.62f) }
+            "skip" -> { poly(listOf(0.18f to 0.24f, 0.18f to 0.76f, 0.50f to 0.50f), filled = true); poly(listOf(0.48f to 0.24f, 0.48f to 0.76f, 0.80f to 0.50f), filled = true) }
             else -> circle(0.5f, 0.5f, 0.34f)
         }
     }

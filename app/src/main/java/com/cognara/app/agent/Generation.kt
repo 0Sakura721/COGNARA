@@ -5,45 +5,67 @@ import com.cognara.app.data.Course
 import com.cognara.app.data.CourseJson
 import com.cognara.app.data.CourseOutline
 import com.cognara.app.data.Scene
+import com.cognara.app.data.WorkbenchMessage
 import com.cognara.app.net.ChatClient
 import com.cognara.app.net.ChatTurn
 
 /**
  * Two-stage generation, mirroring OpenMAIC: outline first (editable),
  * then scene-by-scene content. All model output is strict JSON parsed
- * tolerantly by [CourseJson].
+ * tolerantly by [CourseJson]. Per-step model routing: settings.outlineModel /
+ * sceneModel / discussionModel override the main model when non-blank.
  */
 object Generation {
 
     private val systemPrompt = """
         你是 COGNARA 的课程生成引擎，负责把主题或材料变成一节多智能体互动课堂。
         只输出 JSON，不要输出解释、不要用代码围栏。
-        场景类型只能是 SLIDE / QUIZ / SIM / PBL / MINDMAP / CODE。
+        场景类型只能是 SLIDE / QUIZ / SIM / PBL / MINDMAP / CODE / GAME。
         全部使用简体中文，内容准确、具体、适合课堂讲授。
     """.trimIndent()
 
-    fun outlinePrompt(topic: String, material: String): String = """
+    private fun outlineModelOf(settings: AppSettings): String =
+        settings.outlineModel.ifBlank { settings.model }
+
+    private fun sceneModelOf(settings: AppSettings): String =
+        settings.sceneModel.ifBlank { settings.model }
+
+    private fun discussionModelOf(settings: AppSettings): String =
+        settings.discussionModel.ifBlank { settings.model }
+
+    fun outlinePrompt(topic: String, material: String, steer: String = ""): String = """
         为主题「$topic」规划一节互动课堂大纲。
         ${if (material.isNotBlank()) "参考材料：\n${material.take(6000)}\n" else ""}
+        ${if (steer.isNotBlank()) "用户追加指令（务必遵循）：$steer\n" else ""}
         输出 JSON：
         {"title":"课程标题","summary":"一句话简介","items":[
           {"type":"SLIDE","title":"场景标题","goal":"本场景教学目标"}
         ]}
-        要求：7-9 个场景；以 SLIDE 导入；包含至少一个 SIM、一个 QUIZ、一个 PBL、一个 MINDMAP；
-        顺序符合教学逻辑：导入→概念→结构→仿真→测验→项目→总结。
+        要求：8-10 个场景；以 SLIDE 导入；包含至少一个 SIM、一个 QUIZ、一个 GAME（互动游戏）、
+        一个 PBL、一个 MINDMAP；PBL 场景在 goal 里写清四阶段（讨论→计划→动手→复盘）；
+        顺序符合教学逻辑：导入→概念→结构→仿真→游戏→测验→项目→总结。
     """.trimIndent()
 
-    fun coursePrompt(topic: String, material: String, outline: CourseOutline): String {
+    fun coursePrompt(
+        topic: String,
+        material: String,
+        outline: CourseOutline,
+        steer: String = "",
+    ): String {
         val outlineJson = CourseJson.encodeOutline(outline)
         return """
             按下面大纲为主题「$topic」生成完整课堂内容。
             大纲：$outlineJson
             ${if (material.isNotBlank()) "参考材料：\n${material.take(6000)}\n" else ""}
+            ${if (steer.isNotBlank()) "用户追加指令（务必遵循）：$steer\n" else ""}
             输出 JSON：
             {"title":"${outline.title}","summary":"${outline.summary}","scenes":[
               {"type":"SLIDE","title":"标题","body":"正文段落","bullets":["要点1","要点2"],
                "formula":"公式文本，可空","narration":"老师口头讲解稿，2-4句",
                "whiteboard":["text:板书文字","shape:circle","chart:1,3,5"],
+               "actions":["speak:老师开场白","board:板书文字","spotlight:0","laser:0.5,0.4","pause:2","ask:向学生提的问题"],
+               "gamePairs":["左=右","概念=定义"],
+               "pblStage":0,
                "simKind":"SIM场景填 function/projectile/probability/pendulum，其余空",
                "code":"CODE场景的代码，其余空","codeLanguage":"kotlin",
                "mindNodes":["MINDMAP场景节点，第一个是中心"],
@@ -52,8 +74,12 @@ object Generation {
                "milestones":[{"title":"里程碑","detail":"说明"}]}
             ]}
             要求：场景数量与大纲一致、类型一致；QUIZ 场景出 3-4 题，混合 SINGLE/MULTI/JUDGE/FILL，
-            answer 是正确选项下标数组（FILL 题填 fillAnswer）；PBL 场景给 4 个里程碑；
-            每个场景都要有 narration 讲解稿。
+            answer 是正确选项下标数组（FILL 题填 fillAnswer）；
+            GAME 场景给 4-6 组 gamePairs（每组「左=右」，左右一一对应、不要重复）；
+            PBL 场景给 4 个里程碑，依次对应讨论/计划/动手/复盘四阶段，pblStage 填当前阶段 0-3；
+            每个场景都要有 narration 讲解稿，并给 3-6 行 actions 动作编排：
+            speak: 开场、board: 板书、shape:circle|rect|arrow|line|triangle、
+            chart:1,2,3、spotlight:要点序号、laser:横坐标,纵坐标（0-1）、pause:秒数、ask:提问。
         """.trimIndent()
     }
 
@@ -64,10 +90,14 @@ object Generation {
         topic: String,
         material: String,
         onDelta: (String) -> Unit = {},
+        steer: String = "",
     ): CourseOutline {
         val text = client.stream(
-            settings.baseUrl, apiKey, settings.model,
-            listOf(ChatTurn("system", systemPrompt), ChatTurn("user", outlinePrompt(topic, material))),
+            settings.baseUrl, apiKey, outlineModelOf(settings),
+            listOf(
+                ChatTurn("system", systemPrompt),
+                ChatTurn("user", outlinePrompt(topic, material, steer)),
+            ),
             onDelta,
         )
         return CourseJson.decodeOutline(text, topic)
@@ -82,10 +112,14 @@ object Generation {
         material: String,
         outline: CourseOutline,
         onDelta: (String) -> Unit = {},
+        steer: String = "",
     ): Course {
         val text = client.stream(
-            settings.baseUrl, apiKey, settings.model,
-            listOf(ChatTurn("system", systemPrompt), ChatTurn("user", coursePrompt(topic, material, outline))),
+            settings.baseUrl, apiKey, sceneModelOf(settings),
+            listOf(
+                ChatTurn("system", systemPrompt),
+                ChatTurn("user", coursePrompt(topic, material, outline, steer)),
+            ),
             onDelta,
         )
         val parsed = CourseJson.decodeCourse(text)
@@ -97,7 +131,104 @@ object Generation {
             source = "模型生成",
             progressScene = 0,
             mastery = 0,
+            coverSeed = if (parsed.coverSeed != 0) parsed.coverSeed
+            else (topic.hashCode() and 0x7fffffff) % 100000,
         )
+    }
+
+    /**
+     * Rewrite one scene following [instruction]. Throws on model/parse
+     * failure; the ViewModel falls back to [LocalCourse.localRewrite].
+     */
+    suspend fun rewriteScene(
+        client: ChatClient,
+        settings: AppSettings,
+        apiKey: String,
+        courseTitle: String,
+        scene: Scene,
+        instruction: String,
+        onDelta: (String) -> Unit = {},
+    ): Scene {
+        val prompt = """
+            课程「$courseTitle」有一个 ${scene.type.name} 场景需要按指令改写。
+            原场景 JSON：
+            {"type":"${scene.type.name}","title":"${scene.title}","body":"${scene.body.take(1200)}",
+             "bullets":${scene.bullets.joinToString(",", "[", "]") { "\"$it\"" }},
+             "formula":"${scene.formula}","narration":"${scene.narration.take(600)}",
+             "actions":${scene.actions.joinToString(",", "[", "]") { "\"$it\"" }},
+             "gamePairs":${scene.gamePairs.joinToString(",", "[", "]") { "\"$it\"" }},
+             "pblStage":${scene.pblStage},"simKind":"${scene.simKind}",
+             "code":"${scene.code.take(800)}","codeLanguage":"${scene.codeLanguage}",
+             "mindNodes":${scene.mindNodes.joinToString(",", "[", "]") { "\"$it\"" }}}
+            改写指令：$instruction
+            只输出改写后的单个场景 JSON 对象，字段与上面一致（可补充 questions / milestones），
+            type 保持 ${scene.type.name} 不变；actions 每行一条：
+            speak:/board:/shape:circle|rect|arrow|line|triangle/chart:1,2,3/spotlight:序号/laser:0.5,0.4/pause:秒/ask:问题；
+            GAME 场景 gamePairs 每组「左=右」；全部简体中文。
+        """.trimIndent()
+        val text = client.stream(
+            settings.baseUrl, apiKey, sceneModelOf(settings),
+            listOf(ChatTurn("system", systemPrompt), ChatTurn("user", prompt)),
+            onDelta,
+        )
+        val parsed = CourseJson.decodeSceneJson(text)
+            ?: throw IllegalStateException("模型返回的改写场景无法解析")
+        // Keep identity/type; keep original structured parts the model omitted.
+        return parsed.copy(
+            id = scene.id,
+            type = scene.type,
+            questions = parsed.questions.ifEmpty { scene.questions },
+            milestones = parsed.milestones.ifEmpty { scene.milestones },
+            gamePairs = parsed.gamePairs.ifEmpty { scene.gamePairs },
+            actions = parsed.actions.ifEmpty { scene.actions },
+            mindNodes = parsed.mindNodes.ifEmpty { scene.mindNodes },
+            code = parsed.code.ifBlank { scene.code },
+            simKind = parsed.simKind.ifBlank { scene.simKind },
+        )
+    }
+
+    /**
+     * Workbench planning conversation: given the chat history and optional
+     * material, returns (assistant reply, planned outline or null).
+     */
+    suspend fun workbenchOutline(
+        client: ChatClient,
+        settings: AppSettings,
+        apiKey: String,
+        request: String,
+        material: String,
+        history: List<WorkbenchMessage> = emptyList(),
+        onDelta: (String) -> Unit = {},
+    ): Pair<String, CourseOutline?> {
+        val historyText = history.takeLast(10).joinToString("\n") { msg ->
+            (if (msg.role == "user") "用户：" else "助手：") + msg.content.take(400)
+        }
+        val prompt = """
+            你是 COGNARA 的课程规划助手，和用户对话规划一节互动课堂。
+            ${if (historyText.isNotBlank()) "对话历史：\n$historyText\n" else ""}
+            用户本轮需求：$request
+            ${if (material.isNotBlank()) "参考材料：\n${material.take(6000)}\n" else ""}
+            只输出 JSON：
+            {"reply":"给用户的一段回复：说明你的规划思路、场景安排理由，可追问一个关键问题",
+             "title":"课程标题","summary":"一句话简介",
+             "items":[{"type":"SLIDE","title":"场景标题","goal":"本场景教学目标"}]}
+            要求：8-10 个场景；类型只能是 SLIDE/QUIZ/SIM/PBL/MINDMAP/CODE/GAME；
+            包含至少一个 SIM、一个 QUIZ、一个 GAME、一个 PBL（goal 写清讨论→计划→动手→复盘）、一个 MINDMAP；
+            若用户只是闲聊或信息不足，items 可为空数组，reply 里引导补充主题与学段。
+        """.trimIndent()
+        val text = client.stream(
+            settings.baseUrl, apiKey, outlineModelOf(settings),
+            listOf(ChatTurn("system", systemPrompt), ChatTurn("user", prompt)),
+            onDelta,
+        )
+        val reply = CourseJson.extractJson(text)?.let { json ->
+            runCatching { org.json.JSONObject(json).optString("reply") }.getOrDefault("")
+        } ?: ""
+        val outline = CourseJson.decodeOutline(text, request.take(30))
+        return reply.ifBlank {
+            if (outline != null) "已按你的需求规划好大纲「${outline.title}」，共 ${outline.items.size} 个场景，可以编辑后再生成课堂。"
+            else "我还没有规划出大纲，补充一下主题和学段我再试试。"
+        } to outline
     }
 
     /** Raise-hand Q&A: teacher answers in character, streaming. */
@@ -118,7 +249,7 @@ object Generation {
             请用老师口吻简洁回答（150字以内），先肯定问题，再讲清关键，最后用一句话把课堂带回正题。
         """.trimIndent()
         return client.stream(
-            settings.baseUrl, apiKey, settings.model,
+            settings.baseUrl, apiKey, discussionModelOf(settings),
             listOf(ChatTurn("user", prompt)),
             onDelta,
         )
@@ -138,7 +269,7 @@ object Generation {
             每句不超过 40 字。
         """.trimIndent()
         val text = client.complete(
-            settings.baseUrl, apiKey, settings.model,
+            settings.baseUrl, apiKey, discussionModelOf(settings),
             listOf(ChatTurn("user", prompt)),
         )
         return parseDiscussion(text).ifEmpty { LocalCourse.localDiscussion(scene) }
