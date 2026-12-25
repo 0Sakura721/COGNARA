@@ -44,6 +44,8 @@ object Generation {
         要求：8-10 个场景；以 SLIDE 导入；包含至少一个 SIM、一个 QUIZ、一个 GAME（互动游戏）、
         一个 PBL、一个 MINDMAP；PBL 场景在 goal 里写清四阶段（讨论→计划→动手→复盘）；
         顺序符合教学逻辑：导入→概念→结构→仿真→游戏→测验→项目→总结。
+        涉及空间几何、分子结构或地形地貌时，SIM 场景在 goal 里注明用 3D 仿真
+        （cube3d 几何体 / molecule3d 分子 / terrain3d 地形，可拖动旋转）。
     """.trimIndent()
 
     fun coursePrompt(
@@ -63,10 +65,10 @@ object Generation {
               {"type":"SLIDE","title":"标题","body":"正文段落","bullets":["要点1","要点2"],
                "formula":"公式文本，可空","narration":"老师口头讲解稿，2-4句",
                "whiteboard":["text:板书文字","shape:circle","chart:1,3,5"],
-               "actions":["speak:老师开场白","board:板书文字","spotlight:0","laser:0.5,0.4","pause:2","ask:向学生提的问题"],
+               "actions":["speak:老师开场白","board:板书文字","highlight:0","underline:1","circle:0","arrow:0.1,0.3>0.5,0.5","table:项目|说明;要点|含义","spotlight:0","laser:0.5,0.4","pause:2","quiz_prompt:先想一想再作答","discussion_start:和同学讨论这个话题","summary_card:本页一句话总结","ask:向学生提的问题"],
                "gamePairs":["左=右","概念=定义"],
                "pblStage":0,
-               "simKind":"SIM场景填 function/projectile/probability/pendulum，其余空",
+               "simKind":"SIM场景填 function/projectile/probability/pendulum/wave/circuit/energy/cube3d/molecule3d/terrain3d，其余空",
                "code":"CODE场景的代码，其余空","codeLanguage":"kotlin",
                "mindNodes":["MINDMAP场景节点，第一个是中心"],
                "questions":[{"kind":"SINGLE","prompt":"题干","options":["A项","B项","C项","D项"],
@@ -77,9 +79,16 @@ object Generation {
             answer 是正确选项下标数组（FILL 题填 fillAnswer）；
             GAME 场景给 4-6 组 gamePairs（每组「左=右」，左右一一对应、不要重复）；
             PBL 场景给 4 个里程碑，依次对应讨论/计划/动手/复盘四阶段，pblStage 填当前阶段 0-3；
-            每个场景都要有 narration 讲解稿，并给 3-6 行 actions 动作编排：
-            speak: 开场、board: 板书、shape:circle|rect|arrow|line|triangle、
-            chart:1,2,3、spotlight:要点序号、laser:横坐标,纵坐标（0-1）、pause:秒数、ask:提问。
+            每个场景都要有 narration 讲解稿，并给 4-8 行 actions 动作编排（共 17 类可选）：
+            speak:开场、board:板书、shape:circle|rect|arrow|line|triangle、
+            chart:1,2,3、spotlight:要点序号、laser:横坐标,纵坐标（0-1）、pause:秒数、ask:提问、
+            highlight:要点序号（高亮）、underline:要点序号（下划线）、circle:要点序号（圈选）、
+            arrow:0.1,0.3>0.5,0.5（舞台箭头，坐标0-1）、table:表头|表头;单元格|单元格（表格卡）、
+            code_highlight:行号（CODE场景高亮代码行，从1数）、quiz_prompt:测验提示、
+            discussion_start:讨论话题、summary_card:一句话总结卡。
+            SIM 场景按主题选 simKind：函数 function、抛体 projectile、概率 probability、
+            单摆 pendulum、波形 wave、电路 circuit、能量 energy；空间几何/立体图形用 cube3d、
+            分子/原子/化学结构用 molecule3d、地形/地貌用 terrain3d（三者是可拖动旋转的 3D 仿真）。
         """.trimIndent()
     }
 
@@ -162,8 +171,12 @@ object Generation {
              "mindNodes":${scene.mindNodes.joinToString(",", "[", "]") { "\"$it\"" }}}
             改写指令：$instruction
             只输出改写后的单个场景 JSON 对象，字段与上面一致（可补充 questions / milestones），
-            type 保持 ${scene.type.name} 不变；actions 每行一条：
-            speak:/board:/shape:circle|rect|arrow|line|triangle/chart:1,2,3/spotlight:序号/laser:0.5,0.4/pause:秒/ask:问题；
+            type 保持 ${scene.type.name} 不变；SIM 场景 simKind 可选 function/projectile/probability/
+            pendulum/wave/circuit/energy/cube3d/molecule3d/terrain3d；actions 每行一条（17 类）：
+            speak:/board:/shape:circle|rect|arrow|line|triangle/chart:1,2,3/spotlight:序号/
+            laser:0.5,0.4/pause:秒/ask:问题/highlight:序号/underline:序号/circle:序号/
+            arrow:0.1,0.3>0.5,0.5/table:表头|表头;单元格|单元格/code_highlight:行号/
+            quiz_prompt:提示/discussion_start:话题/summary_card:总结；
             GAME 场景 gamePairs 每组「左=右」；全部简体中文。
         """.trimIndent()
         val text = client.stream(

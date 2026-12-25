@@ -210,17 +210,17 @@ object CourseJson {
             type = SceneType.fromName(obj.optString("type")),
             title = obj.optString("title").ifBlank { "未命名场景" },
             body = obj.optString("body"),
-            bullets = stringList(obj.optJSONArray("bullets")),
+            bullets = flexibleStringList(obj, "bullets"),
             formula = obj.optString("formula"),
             narration = obj.optString("narration"),
             questions = questions,
             milestones = milestones,
-            simKind = obj.optString("simKind"),
+            simKind = SimKinds.normalize(obj.optString("simKind")),
             code = obj.optString("code"),
             codeLanguage = obj.optString("codeLanguage").ifBlank { "kotlin" },
-            mindNodes = stringList(obj.optJSONArray("mindNodes")),
-            whiteboard = stringList(obj.optJSONArray("whiteboard")),
-            actions = stringList(obj.optJSONArray("actions")),
+            mindNodes = flexibleStringList(obj, "mindNodes"),
+            whiteboard = flexibleStringList(obj, "whiteboard"),
+            actions = decodeActions(obj),
             gamePairs = stringList(obj.optJSONArray("gamePairs")),
             pblStage = obj.optInt("pblStage", 0).coerceIn(0, 3),
         )
@@ -239,6 +239,58 @@ object CourseJson {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Tolerant action decoding for old/model data. Accepts the current
+     * string array, a single newline-joined string, or an array of objects
+     * like {"kind":"highlight","text":"0"} / {"type":"speak","value":"…"}.
+     * Unknown kinds are kept verbatim; ActionEngine skips what it cannot
+     * parse, so old courses with only the original 8 kinds still play.
+     */
+    fun decodeActions(obj: JSONObject): List<String> {
+        val raw = obj.opt("actions") ?: return emptyList()
+        return when (raw) {
+            is JSONArray -> {
+                val out = mutableListOf<String>()
+                for (i in 0 until raw.length()) {
+                    when (val item = raw.opt(i)) {
+                        is String -> item.lines().map { it.trim() }
+                            .filter { it.isNotEmpty() }.forEach { out.add(it) }
+                        is JSONObject -> {
+                            val kind = item.optString("kind")
+                                .ifBlank { item.optString("type") }
+                                .ifBlank { item.optString("action") }
+                                .trim().lowercase()
+                            val value = item.optString("text")
+                                .ifBlank { item.optString("value") }
+                                .ifBlank { item.optString("content") }
+                                .ifBlank {
+                                    val idx = item.optInt("index", -1)
+                                    if (idx >= 0) idx.toString() else ""
+                                }
+                                .trim()
+                            if (kind.isNotEmpty() && value.isNotEmpty()) {
+                                out.add("$kind:$value")
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                out
+            }
+            is String -> raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            else -> emptyList()
+        }
+    }
+
+    /** String array, or a single newline/；-joined string from old data. */
+    private fun flexibleStringList(obj: JSONObject, key: String): List<String> {
+        val arr = obj.optJSONArray(key)
+        if (arr != null) return stringList(arr)
+        val text = obj.optString(key)
+        if (text.isBlank()) return emptyList()
+        return text.split("\n", "；").map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     private fun stringList(arr: JSONArray?): List<String> {

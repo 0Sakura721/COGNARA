@@ -2,6 +2,8 @@ package com.cognara.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,9 +32,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,11 +51,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cognara.app.data.Scene
+import com.cognara.app.data.SimKinds
 import com.cognara.app.engine.CodeRunner
+import com.cognara.app.engine.Projection3D
+import com.cognara.app.engine.Vec3
 import com.cognara.app.engine.QuizGrader
 import kotlin.math.PI
 import kotlin.math.cos
@@ -86,20 +97,42 @@ fun SceneTypeTag(scene: Scene) {
 }
 
 @Composable
-fun SlideScene(scene: Scene, spotlightIndex: Int, spotlightEnabled: Boolean) {
+fun SlideScene(
+    scene: Scene,
+    spotlightIndex: Int,
+    spotlightEnabled: Boolean,
+    highlightIndices: Set<Int> = emptySet(),
+    underlineIndices: Set<Int> = emptySet(),
+    circleIndices: Set<Int> = emptySet(),
+) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (scene.body.isNotBlank()) {
             Text(scene.body, style = MaterialTheme.typography.bodyLarge)
         }
         scene.bullets.forEachIndexed { index, bullet ->
             val highlighted = spotlightEnabled && index == spotlightIndex
+            val marked = index in highlightIndices
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(
-                        if (highlighted) MaterialTheme.colorScheme.secondaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        when {
+                            marked -> MaterialTheme.colorScheme.tertiaryContainer
+                            highlighted -> MaterialTheme.colorScheme.secondaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                    )
+                    .then(
+                        if (index in circleIndices) {
+                            Modifier.border(
+                                2.5.dp,
+                                MaterialTheme.colorScheme.error,
+                                RoundedCornerShape(14.dp),
+                            )
+                        } else {
+                            Modifier
+                        },
                     )
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.Top,
@@ -112,7 +145,16 @@ fun SlideScene(scene: Scene, spotlightIndex: Int, spotlightEnabled: Boolean) {
                     Text("${index + 1}", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.bodySmall)
                 }
                 Spacer(Modifier.width(10.dp))
-                Text(bullet, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(bullet, style = MaterialTheme.typography.bodyLarge)
+                    if (index in underlineIndices) {
+                        Box(
+                            Modifier.fillMaxWidth(0.92f).height(3.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.error),
+                        )
+                    }
+                }
             }
         }
         if (scene.formula.isNotBlank()) {
@@ -240,7 +282,8 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
 fun SimScene(scene: Scene) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (scene.body.isNotBlank()) Text(scene.body, style = MaterialTheme.typography.bodyLarge)
-        when (scene.simKind) {
+        when (SimKinds.normalize(scene.simKind)) {
+            "cube3d", "molecule3d", "terrain3d" -> Scene3DSim(SimKinds.normalize(scene.simKind))
             "projectile" -> ProjectileSim()
             "probability" -> ProbabilitySim()
             "pendulum" -> PendulumSim()
@@ -483,7 +526,7 @@ fun MindmapScene(scene: Scene) {
 }
 
 @Composable
-fun CodeScene(scene: Scene) {
+fun CodeScene(scene: Scene, highlightLine: Int = -1) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (scene.body.isNotBlank()) Text(scene.body, style = MaterialTheme.typography.bodyLarge)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -493,12 +536,41 @@ fun CodeScene(scene: Scene) {
                     Spacer(Modifier.width(8.dp))
                     Text(scene.codeLanguage, style = MaterialTheme.typography.labelLarge)
                 }
-                Text(
-                    scene.code,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                )
+                Column(Modifier.horizontalScroll(rememberScrollState())) {
+                    scene.code.lines().forEachIndexed { lineIndex, line ->
+                        val active = lineIndex == highlightLine
+                        Row(
+                            Modifier.clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (active) {
+                                        MaterialTheme.colorScheme.tertiaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                "${lineIndex + 1}",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(28.dp),
+                            )
+                            Text(
+                                line.ifEmpty { " " },
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (active) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
             }
         }
         var output by remember(scene.id) { mutableStateOf<String?>(null) }
@@ -927,6 +999,205 @@ private fun GameCard(text: String, state: Int, onClick: () -> Unit) {
             } else if (state == 3) {
                 CognaraIcon("close", size = 18.dp, tint = MaterialTheme.colorScheme.error)
             }
+        }
+    }
+}
+
+/**
+ * Canvas software-3D simulation (cube3d / molecule3d / terrain3d):
+ * perspective projection + painter's-algorithm face sorting + lambert
+ * shading from [Projection3D]. Drag to orbit, pinch or slider to zoom,
+ * optional auto-rotate. Flat shaded faces, theme colours only.
+ */
+@Composable
+fun Scene3DSim(simKind: String) {
+    val kind = SimKinds.normalize(simKind).ifBlank { "cube3d" }
+    var yaw by remember(kind) { mutableFloatStateOf(0.65f) }
+    var pitch by remember(kind) { mutableFloatStateOf(0.42f) }
+    var zoom by remember(kind) { mutableFloatStateOf(1f) }
+    var autoRotate by remember(kind) { mutableStateOf(true) }
+    var solidIndex by remember(kind) { mutableStateOf(0) }
+
+    LaunchedEffect(autoRotate, kind) {
+        if (!autoRotate) return@LaunchedEffect
+        var last = withFrameMillis { it }
+        while (true) {
+            val now = withFrameMillis { it }
+            val dt = (now - last).coerceIn(0L, 64L)
+            last = now
+            yaw += dt * 0.00045f
+        }
+    }
+
+    val palette = listOf(
+        MaterialTheme.colorScheme.primary,
+        MaterialTheme.colorScheme.secondary,
+        MaterialTheme.colorScheme.tertiary,
+        MaterialTheme.colorScheme.primaryContainer,
+        MaterialTheme.colorScheme.secondaryContainer,
+        MaterialTheme.colorScheme.tertiaryContainer,
+    )
+    val edge = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+    val bond = MaterialTheme.colorScheme.outline
+    val labelColor = MaterialTheme.colorScheme.onSurface
+
+    val title = when (kind) {
+        "molecule3d" -> if (solidIndex == 0) "分子结构：甲烷球棍模型（中心碳 + 四个氢）" else "分子结构：水分子 H₂O（弯曲形）"
+        "terrain3d" -> "地形网格：高低起伏的山地表面"
+        else -> if (solidIndex == 0) "旋转立方体：六个面的朝向与明暗" else "正八面体：八个三角面"
+    }
+
+    SimCard {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(
+            "拖动旋转 · 双指捏合或滑杆缩放",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Canvas(
+            Modifier.fillMaxWidth().height(280.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                .pointerInput(kind) {
+                    detectTransformGestures { _, pan, gestureZoom, _ ->
+                        yaw += pan.x * 0.008f
+                        pitch = (pitch + pan.y * 0.008f).coerceIn(-1.35f, 1.35f)
+                        if (gestureZoom != 1f) {
+                            zoom = (zoom * gestureZoom).coerceIn(0.45f, 2.4f)
+                        }
+                    }
+                },
+        ) {
+            val centerX = size.width / 2f
+            val centerY = size.height / 2f
+            val scale = minOf(size.width, size.height) * 0.34f * zoom
+            when (kind) {
+                "molecule3d" -> {
+                    val atoms = if (solidIndex == 0) {
+                        Projection3D.moleculeAtoms()
+                    } else {
+                        Projection3D.waterAtoms()
+                    }
+                    val projected = atoms.map {
+                        Projection3D.project(it.center, yaw, pitch, centerX, centerY, scale)
+                    }
+                    // bonds first (centre atom to the rest), then atoms far→near
+                    for (i in 1 until atoms.size) {
+                        drawLine(
+                            bond,
+                            Offset(projected[0].x, projected[0].y),
+                            Offset(projected[i].x, projected[i].y),
+                            strokeWidth = 10f * projected[i].scaleFactor,
+                        )
+                    }
+                    atoms.indices
+                        .sortedBy { projected[it].depth }
+                        .forEach { i ->
+                            val atom = atoms[i]
+                            val point = projected[i]
+                            val radius = atom.radius * scale * point.scaleFactor
+                            val base = palette[atom.shadeSeed % palette.size]
+                            val shade = Projection3D.lighting(
+                                Projection3D.rotate(Vec3(0.3f, 0.5f, 1f), yaw * 0.2f, pitch * 0.2f),
+                            )
+                            drawCircle(
+                                lerp(MaterialTheme.colorScheme.surface, base, 0.35f + 0.65f * shade),
+                                radius,
+                                Offset(point.x, point.y),
+                            )
+                            drawCircle(edge, radius, Offset(point.x, point.y), style = Stroke(2f))
+                            // specular highlight for a sphere feel
+                            drawCircle(
+                                Color.White.copy(alpha = 0.45f),
+                                radius * 0.28f,
+                                Offset(point.x - radius * 0.32f, point.y - radius * 0.36f),
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(
+                                atom.element,
+                                point.x,
+                                point.y + radius * 0.34f,
+                                android.graphics.Paint().apply {
+                                    color = android.graphics.Color.rgb(
+                                        (labelColor.red * 255).toInt(),
+                                        (labelColor.green * 255).toInt(),
+                                        (labelColor.blue * 255).toInt(),
+                                    )
+                                    textSize = radius * 0.95f
+                                    textAlign = android.graphics.Paint.Align.CENTER
+                                    isFakeBoldText = true
+                                    isAntiAlias = true
+                                },
+                            )
+                        }
+                }
+                else -> {
+                    val (vertices, faces) = when {
+                        kind == "terrain3d" -> Projection3D.terrainMesh(12)
+                        solidIndex == 1 ->
+                            Projection3D.octahedronVertices() to Projection3D.octahedronFaces()
+                        else -> Projection3D.cubeVertices() to Projection3D.cubeFaces()
+                    }
+                    val projected = Projection3D.projectAll(
+                        vertices, yaw, pitch, centerX, centerY, scale,
+                    )
+                    Projection3D.sortFacesByDepth(vertices, faces, yaw, pitch)
+                        .forEach { face ->
+                            val normal = Projection3D.faceNormal(vertices, face, yaw, pitch)
+                            val shade = Projection3D.lighting(normal)
+                            val base = palette[face.shadeSeed % palette.size]
+                            val path = Path()
+                            face.indices.forEachIndexed { i, vertexIndex ->
+                                val point = projected[vertexIndex]
+                                if (i == 0) path.moveTo(point.x, point.y)
+                                else path.lineTo(point.x, point.y)
+                            }
+                            path.close()
+                            drawPath(
+                                path,
+                                lerp(
+                                    MaterialTheme.colorScheme.surface,
+                                    base,
+                                    0.30f + 0.70f * shade,
+                                ),
+                            )
+                            drawPath(path, edge, style = Stroke(width = 1.6f))
+                        }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("自动旋转", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Switch(checked = autoRotate, onCheckedChange = { autoRotate = it })
+        }
+        ParamSlider("缩放", zoom, 0.45f..2.4f, "%.2f") { zoom = it }
+        if (kind != "terrain3d") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val options = if (kind == "molecule3d") {
+                    listOf("甲烷 CH₄", "水 H₂O")
+                } else {
+                    listOf("立方体", "正八面体")
+                }
+                options.forEachIndexed { index, label ->
+                    FilterChip(
+                        selected = solidIndex == index,
+                        onClick = { solidIndex = index },
+                        label = { Text(label) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                yaw = 0.65f
+                pitch = 0.42f
+                zoom = 1f
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            CognaraIcon("refresh", size = 16.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("重置视角")
         }
     }
 }

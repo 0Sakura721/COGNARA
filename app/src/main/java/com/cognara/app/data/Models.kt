@@ -47,7 +47,10 @@ data class Scene(
     val narration: String = "",
     val questions: List<QuizQuestion> = emptyList(),
     val milestones: List<Milestone> = emptyList(),
-    /** function / projectile / probability / pendulum */
+    /**
+     * function / projectile / probability / pendulum / wave / circuit /
+     * energy / cube3d / molecule3d / terrain3d (Canvas software 3D).
+     */
     val simKind: String = "",
     val code: String = "",
     val codeLanguage: String = "kotlin",
@@ -55,9 +58,13 @@ data class Scene(
     /** Whiteboard action lines: text:… / shape:circle|rect|arrow / chart:1,2,3 */
     val whiteboard: List<String> = emptyList(),
     /**
-     * Staged classroom action lines, one per line:
+     * Staged classroom action lines, one per line (17 kinds):
      * speak:文本 / board:文本 / shape:circle|rect|arrow|line|triangle /
-     * chart:1,2,3 / spotlight:序号 / laser:0.5,0.4 / pause:秒 / ask:问题
+     * chart:1,2,3 / spotlight:序号 / laser:0.5,0.4 / pause:秒 / ask:问题 /
+     * highlight:序号 / underline:序号 / circle:序号 /
+     * arrow:0.2,0.3>0.8,0.6 / table:表头|表头;单元格|单元格 /
+     * code_highlight:行号 / quiz_prompt:文本 / discussion_start:话题 /
+     * summary_card:文本
      */
     val actions: List<String> = emptyList(),
     /** GAME scene matching pairs, each "左=右". */
@@ -65,6 +72,28 @@ data class Scene(
     /** PBL stage: 0 讨论 / 1 计划 / 2 动手 / 3 复盘. */
     val pblStage: Int = 0,
 )
+
+/** Simulation template ids the renderer understands (SIM scene simKind). */
+object SimKinds {
+    val all: List<String> = listOf(
+        "function", "projectile", "probability", "pendulum",
+        "wave", "circuit", "energy",
+        "cube3d", "molecule3d", "terrain3d",
+    )
+    val threeDimensional: List<String> = listOf("cube3d", "molecule3d", "terrain3d")
+
+    /** Normalize model/legacy spellings; unknown kinds fall back to function. */
+    fun normalize(raw: String): String = when (raw.trim().lowercase().replace("-", "").replace("_", "")) {
+        "cube", "cube3d", "geometry3d", "solid3d" -> "cube3d"
+        "molecule", "molecule3d", "chemistry3d" -> "molecule3d"
+        "terrain", "terrain3d", "landform3d" -> "terrain3d"
+        "gravity" -> "energy"
+        in all -> raw.trim().lowercase()
+        else -> if (raw.isBlank()) "" else "function"
+    }
+
+    fun is3D(raw: String): Boolean = normalize(raw) in threeDimensional
+}
 
 data class Course(
     val id: String = newId(),
