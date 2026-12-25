@@ -33,8 +33,13 @@ import com.cognara.app.data.SettingsStore
 import com.cognara.app.ui.CognaraTheme
 import com.cognara.app.ui.CognaraViewModel
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -57,6 +62,11 @@ import org.robolectric.Shadows
  *   （找不到只警告继续截图，不让整例失败）；
  * - 假偏好钉死：主题按用例、TTS 关、自动播放关；无 API Key
  *   （hasApiKey 走空串短路，不碰 Keystore、不发网络）；
+ * - VM 的 settings/courses/docs 等是 WhileSubscribed(5_000) 的
+ *   stateIn，只读 .value 没有收集者时上游永不启动、值永远停在
+ *   默认值（36 张截图全挂在 prepare 等偏好超时、capture 没被调用
+ *   就是这个坑）；prepare 构造 VM 后必须后台持续 collect 全部
+ *   WhileSubscribed 公开流激活上游，tearDown 取消；
  * - 每例先清库重播种，PNG 落 build/screenshots（相对 app 模块，
  *   即 workflow 上传的 app/build/screenshots），工作目录为仓库根
  *   时镜像 app/build/screenshots，文件名 页面_主题.png。
@@ -67,6 +77,9 @@ abstract class ScreenshotTestBase {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private var viewModel: CognaraViewModel? = null
+
+    /** 持续收集 VM 的 WhileSubscribed 流、激活其上游的后台作用域。 */
+    private var collectorScope: CoroutineScope? = null
 
     protected val app: Application
         get() = ApplicationProvider.getApplicationContext()
@@ -100,9 +113,39 @@ abstract class ScreenshotTestBase {
 
     @After
     fun tearDownViewModel() {
+        // 先停后台收集者，再取消 VM scope，防遗留流收集泄漏到下一例。
+        collectorScope?.cancel()
+        collectorScope = null
         // VM 未进 ViewModelStore，手动取消 scope 防遗留流收集泄漏。
         viewModel?.viewModelScope?.cancel()
         viewModel = null
+    }
+
+    /**
+     * 后台持续 collect VM 全部 WhileSubscribed(5_000) 公开流。
+     *
+     * 没有收集者时 stateIn 上游（DataStore/Room）永不启动，只读
+     * .value 永远是默认值——prepare 等偏好、以及 courses/docs/
+     * attempts 的 await 点全靠这里激活。派生流（courses 等 combine
+     * 私有 allCourses/settings）被收集时会连带订阅私有流，故只收
+     * 公开流即可。discussion 是 MutableStateFlow 不依赖收集，无需。
+     * 收集跑在主 Looper 上，awaitCondition 的 idleMain 泵送推进；
+     * DataStore/Room 的 IO 回流靠 awaitCondition 的 sleep 等待。
+     */
+    private fun startCollectors(vm: CognaraViewModel) {
+        collectorScope?.cancel()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        collectorScope = scope
+        vm.settings.onEach { }.launchIn(scope)
+        vm.courses.onEach { }.launchIn(scope)
+        vm.docs.onEach { }.launchIn(scope)
+        vm.attempts.onEach { }.launchIn(scope)
+        vm.profiles.onEach { }.launchIn(scope)
+        vm.activeProfile.onEach { }.launchIn(scope)
+        vm.profileCounts.onEach { }.launchIn(scope)
+        vm.usage.onEach { }.launchIn(scope)
+        vm.generating.onEach { }.launchIn(scope)
+        idleMain()
     }
 
     /**
@@ -148,6 +191,8 @@ abstract class ScreenshotTestBase {
         }
         val vm = CognaraViewModel(app)
         viewModel = vm
+        // 先启动收集者激活 WhileSubscribed 上游，否则 .value 永不更新。
+        startCollectors(vm)
         awaitCondition("假偏好到达 ViewModel", pumpCompose = false) {
             vm.settings.value.themeMode == settings.themeMode
         }
