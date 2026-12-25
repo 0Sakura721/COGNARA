@@ -21,10 +21,13 @@ import okhttp3.Request
  * Office / ebook formats (docx / pptx / xlsx / epub) are zip containers:
  * text is pulled from their XML parts with bounded reads (zip-bomb caps
  * below). Legacy binary doc/ppt/xls are NOT supported and yield "".
- * Images and audio/video are not text-extracted at all — the knowledge
- * base archives the file itself (see [mediaKind] / [mediaSource]) and the
- * user transcribes or notes by hand; there is no built-in OCR or speech
- * transcription, and the UI says so.
+ * Images and audio/video are archived as files by the knowledge base (see
+ * [mediaKind] / [mediaSource]); image text is then recognized on-device
+ * by ML Kit OCR (engine/OcrEngine, source labelled [OCR_SOURCE_LABEL])
+ * with manual transcription as the fallback, and live speech can be
+ * recorded into a doc via the transcription panel (source
+ * [TRANSCRIPT_SOURCE_LABEL]). Archived audio/video files themselves are
+ * still not transcribed.
  */
 object MaterialImport {
 
@@ -99,6 +102,32 @@ object MaterialImport {
      */
     fun mediaSource(kind: MediaKind, fileName: String, relativePath: String): String =
         "${kind.label} · $fileName · COGNARA_MEDIA:$relativePath"
+
+    /** Source label shown for image docs whose content came from OCR. */
+    const val OCR_SOURCE_LABEL = "图片 OCR"
+
+    /** Source label for docs created by live recording transcription. */
+    const val TRANSCRIPT_SOURCE_LABEL = "录音转写"
+
+    /**
+     * [mediaSource] variant marking that the doc content was recognized
+     * from the image by on-device OCR, e.g. "图片材料（图片 OCR）· a.jpg".
+     */
+    fun ocrMediaSource(fileName: String, relativePath: String): String =
+        "${MediaKind.IMAGE.label}（$OCR_SOURCE_LABEL）· $fileName · COGNARA_MEDIA:$relativePath"
+
+    /**
+     * Add the 图片 OCR label to an existing media source (re-OCR of an
+     * older doc) without disturbing the archived-file marker. Idempotent;
+     * non-media sources are returned unchanged.
+     */
+    fun withOcrLabel(source: String): String {
+        if (source.contains(OCR_SOURCE_LABEL)) return source
+        val marker = " · COGNARA_MEDIA:"
+        val index = source.indexOf(marker)
+        if (index < 0) return source
+        return source.substring(0, index) + "（$OCR_SOURCE_LABEL）" + source.substring(index)
+    }
 
     fun mediaPathFromSource(source: String): String? =
         source.substringAfter("COGNARA_MEDIA:", "")

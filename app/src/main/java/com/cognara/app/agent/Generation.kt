@@ -65,11 +65,11 @@ object Generation {
               {"type":"SLIDE","title":"标题","body":"正文段落","bullets":["要点1","要点2"],
                "formula":"公式文本，可空","narration":"老师口头讲解稿，2-4句",
                "whiteboard":["text:板书文字","shape:circle","chart:1,3,5"],
-               "actions":["speak:老师开场白","board:板书文字","highlight:0","underline:1","circle:0","arrow:0.1,0.3>0.5,0.5","table:项目|说明;要点|含义","spotlight:0","laser:0.5,0.4","pause:2","quiz_prompt:先想一想再作答","discussion_start:和同学讨论这个话题","summary_card:本页一句话总结","ask:向学生提的问题"],
+               "actions":["speak:老师开场白","board:板书文字","highlight:0","underline:1","circle:0","arrow:0.1,0.3>0.5,0.5","table:项目|说明;要点|含义","spotlight:0","laser:0.5,0.4","pause:2","zoom:0@1.8","annotate:0:注意这里","poll:你同意吗？|同意|不同意|再想想","timer:30:先独立思考","quiz_prompt:先想一想再作答","discussion_start:和同学讨论这个话题","summary_card:本页一句话总结","ask:向学生提的问题"],
                "gamePairs":["左=右","概念=定义"],
                "pblStage":0,
-               "simKind":"SIM场景填 function/projectile/probability/pendulum/wave/circuit/energy/cube3d/molecule3d/terrain3d，其余空",
-               "code":"CODE场景的代码，其余空","codeLanguage":"kotlin",
+               "simKind":"SIM场景填 function/projectile/probability/pendulum/wave/circuit/energy/cube3d/molecule3d/terrain3d/dsl，其余空",
+               "code":"CODE场景的Python代码（可在App内真运行），其余空","codeLanguage":"python",
                "mindNodes":["MINDMAP场景节点，第一个是中心"],
                "questions":[{"kind":"SINGLE","prompt":"题干","options":["A项","B项","C项","D项"],
                  "answer":[0],"fillAnswer":"","explanation":"解析"}],
@@ -79,16 +79,32 @@ object Generation {
             answer 是正确选项下标数组（FILL 题填 fillAnswer）；
             GAME 场景给 4-6 组 gamePairs（每组「左=右」，左右一一对应、不要重复）；
             PBL 场景给 4 个里程碑，依次对应讨论/计划/动手/复盘四阶段，pblStage 填当前阶段 0-3；
-            每个场景都要有 narration 讲解稿，并给 4-8 行 actions 动作编排（共 17 类可选）：
+            每个场景都要有 narration 讲解稿，并给 4-8 行 actions 动作编排（共 21 类可选）：
             speak:开场、board:板书、shape:circle|rect|arrow|line|triangle、
             chart:1,2,3、spotlight:要点序号、laser:横坐标,纵坐标（0-1）、pause:秒数、ask:提问、
             highlight:要点序号（高亮）、underline:要点序号（下划线）、circle:要点序号（圈选）、
             arrow:0.1,0.3>0.5,0.5（舞台箭头，坐标0-1）、table:表头|表头;单元格|单元格（表格卡）、
             code_highlight:行号（CODE场景高亮代码行，从1数）、quiz_prompt:测验提示、
-            discussion_start:讨论话题、summary_card:一句话总结卡。
+            discussion_start:讨论话题、summary_card:一句话总结卡、
+            zoom:要点序号@倍率（放大镜聚焦，如 zoom:0@1.8，也可 zoom:0.5,0.4@2）、
+            annotate:要点序号:批注文字（手写批注笔画，如 annotate:1:注意符号）、
+            poll:问题|选项A|选项B|选项C（即时投票卡）、timer:秒数:标签（思考倒计时，如 timer:30:先独立思考）。
             SIM 场景按主题选 simKind：函数 function、抛体 projectile、概率 probability、
             单摆 pendulum、波形 wave、电路 circuit、能量 energy；空间几何/立体图形用 cube3d、
             分子/原子/化学结构用 molecule3d、地形/地貌用 terrain3d（三者是可拖动旋转的 3D 仿真）。
+            当主题能用参数曲线/点集表达时，优先用自由仿真 DSL：simKind 填 dsl，并在 body 末尾
+            附一个 simdsl 代码块（body 前面仍写给学生看的说明文字），格式：
+            ```simdsl
+            {"title":"仿真标题","note":"先预测再拖动验证","xRange":[-5,5],"yRange":[-6,10],"vars":[{"name":"a","label":"系数 a","min":-3,"max":3,"value":1}],"curves":[{"label":"y = a·x²","expr":"a*x^2"}],"particles":{"count":80,"x":"-5+10*t","y":"sin(2*pi*t+a)"},"points":[{"label":"顶点","x":"0","y":"0"}]}
+            ```
+            DSL 规则：vars 是滑杆变量（1-4 个，name 用英文字母，不要用 x/i/n/t/pi/e）；
+            curves 是 y 关于 x 与变量的表达式（最多 4 条）；particles 是点集，表达式可用
+            i（序号）、n（总数）、t（0到1）；points 是标记点；表达式只用 + - * / ^ %、
+            sin/cos/tan/sqrt/abs/log/exp、pi/e 与括号；xRange/yRange 给坐标轴范围。
+            CODE 场景用 Python 子集写可真运行的代码（codeLanguage 填 python）：支持
+            if/elif/else、for range 与列表遍历、while、def 函数与 return/递归、列表/字典、
+            len/range/str/int/float/abs/min/max/sum、字符串方法、f-string、print 多参数；
+            代码要短（15 行内）并有 print 输出，不要 import。
         """.trimIndent()
     }
 
@@ -172,11 +188,15 @@ object Generation {
             改写指令：$instruction
             只输出改写后的单个场景 JSON 对象，字段与上面一致（可补充 questions / milestones），
             type 保持 ${scene.type.name} 不变；SIM 场景 simKind 可选 function/projectile/probability/
-            pendulum/wave/circuit/energy/cube3d/molecule3d/terrain3d；actions 每行一条（17 类）：
+            pendulum/wave/circuit/energy/cube3d/molecule3d/terrain3d/dsl；actions 每行一条（21 类）：
             speak:/board:/shape:circle|rect|arrow|line|triangle/chart:1,2,3/spotlight:序号/
             laser:0.5,0.4/pause:秒/ask:问题/highlight:序号/underline:序号/circle:序号/
             arrow:0.1,0.3>0.5,0.5/table:表头|表头;单元格|单元格/code_highlight:行号/
-            quiz_prompt:提示/discussion_start:话题/summary_card:总结；
+            quiz_prompt:提示/discussion_start:话题/summary_card:总结/
+            zoom:序号@倍率/annotate:序号:批注/poll:问题|选项A|选项B/timer:秒数:标签；
+            SIM 若用 dsl，body 末尾附 simdsl 代码块：vars 滑杆变量、curves 的 expr 是
+            y 关于 x 的表达式、particles 点集可用 i/n/t、xRange/yRange 坐标范围；
+            CODE 场景写可在 App 内真运行的 Python 子集（if/for/while/def/列表/字典/print）；
             GAME 场景 gamePairs 每组「左=右」；全部简体中文。
         """.trimIndent()
         val text = client.stream(

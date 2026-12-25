@@ -4,6 +4,78 @@ import java.util.UUID
 
 fun newId(): String = UUID.randomUUID().toString()
 
+/* ---------------- 本地多档案（无服务端同步） ---------------- */
+
+/** Legacy rows (pre-v3) and blank ids belong to this profile. */
+const val DEFAULT_PROFILE_ID: String = "default"
+const val DEFAULT_PROFILE_NAME: String = "默认档案"
+
+/**
+ * One local learner profile on this device. Courses, attempts and
+ * knowledge docs carry [LearnerProfile.id] and are filtered by it;
+ * profiles never leave the device except through an explicit
+ * backup / share-code export the user triggers.
+ */
+data class LearnerProfile(
+    val id: String = newId(),
+    val name: String = DEFAULT_PROFILE_NAME,
+    /** Deterministic seed for the avatar colour block. */
+    val colorSeed: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+/** Pure profile rules, unit-tested in CognaraV4ProfileTest. */
+object ProfileLogic {
+    /** Blank / legacy ids mean the default profile, never "no profile". */
+    fun normalizeId(raw: String?): String =
+        raw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_PROFILE_ID
+
+    fun belongsTo(itemProfileId: String?, activeProfileId: String?): Boolean =
+        normalizeId(itemProfileId) == normalizeId(activeProfileId)
+
+    fun <T> filterByProfile(
+        items: List<T>,
+        activeProfileId: String?,
+        profileIdOf: (T) -> String?,
+    ): List<T> = items.filter { belongsTo(profileIdOf(it), activeProfileId) }
+
+    /** Trim, collapse whitespace, cap length; blank stays blank (invalid). */
+    fun normalizeName(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), " ").take(16)
+
+    fun isNameTaken(profiles: List<LearnerProfile>, name: String, exceptId: String? = null): Boolean {
+        val target = normalizeName(name)
+        if (target.isEmpty()) return false
+        return profiles.any { it.id != exceptId && normalizeName(it.name).equals(target, ignoreCase = true) }
+    }
+
+    /** The last remaining profile can never be deleted. */
+    fun canDelete(profiles: List<LearnerProfile>, id: String): Boolean =
+        profiles.size > 1 && profiles.any { it.id == id }
+
+    /** Profile to activate after deleting [deletedId] (oldest survivor). */
+    fun fallbackAfterDelete(profiles: List<LearnerProfile>, deletedId: String): LearnerProfile? =
+        profiles.filter { it.id != deletedId }.minByOrNull { it.createdAt }
+
+    /** Stable avatar colour seed from the nickname. */
+    fun colorSeedFor(name: String): Int {
+        var hash = 0
+        for (c in normalizeName(name).ifBlank { DEFAULT_PROFILE_NAME }) {
+            hash = hash * 31 + c.code
+        }
+        return (hash and 0x7fffffff) % 100000
+    }
+}
+
+/** A whole-profile backup payload (see CourseJson profile backup codec). */
+data class ProfileBackup(
+    val profileName: String = DEFAULT_PROFILE_NAME,
+    val colorSeed: Int = 0,
+    val courses: List<Course> = emptyList(),
+    val attempts: List<AttemptRecord> = emptyList(),
+    val docs: List<KnowledgeDoc> = emptyList(),
+)
+
 enum class SceneType(val label: String) {
     SLIDE("幻灯片"),
     QUIZ("测验"),
@@ -77,7 +149,7 @@ data class Scene(
 object SimKinds {
     val all: List<String> = listOf(
         "function", "projectile", "probability", "pendulum",
-        "wave", "circuit", "energy",
+        "wave", "circuit", "energy", "dsl",
         "cube3d", "molecule3d", "terrain3d",
     )
     val threeDimensional: List<String> = listOf("cube3d", "molecule3d", "terrain3d")
@@ -112,6 +184,8 @@ data class Course(
     /** Accumulated study time in seconds. */
     val studySeconds: Long = 0,
     val completed: Boolean = false,
+    /** Owning local profile; legacy courses belong to [DEFAULT_PROFILE_ID]. */
+    val profileId: String = DEFAULT_PROFILE_ID,
 )
 
 data class OutlineItem(
@@ -135,6 +209,7 @@ data class AttemptRecord(
     val correct: Int = 0,
     val total: Int = 0,
     val at: Long = System.currentTimeMillis(),
+    val profileId: String = DEFAULT_PROFILE_ID,
 )
 
 data class ProviderPreset(
@@ -184,7 +259,34 @@ data class AppSettings(
     val playbackSpeed: Float = 1f,
     val ttsPitch: Float = 1f,
     val immersive: Boolean = false,
+    /** Currently active local profile (see [LearnerProfile]). */
+    val activeProfileId: String = DEFAULT_PROFILE_ID,
+    /** TTS voice preset id (see [TtsVoicePresets]); CUSTOM = manual sliders. */
+    val ttsVoicePreset: String = TtsVoicePresets.CUSTOM_ID,
 )
+
+/** One TTS voice preset: a pitch/rate combination applied via settings. */
+data class TtsVoicePreset(
+    val id: String,
+    val label: String,
+    val rate: Float,
+    val pitch: Float,
+    val description: String,
+)
+
+object TtsVoicePresets {
+    const val CUSTOM_ID: String = "CUSTOM"
+
+    val all: List<TtsVoicePreset> = listOf(
+        TtsVoicePreset("TEACHER_CALM", "老师沉稳", 0.95f, 0.88f, "语速稍慢、音高偏低，适合正式讲解"),
+        TtsVoicePreset("TEACHER_CLEAR", "老师清亮", 1.0f, 1.12f, "音高明亮，适合低年级与重点强调"),
+        TtsVoicePreset("CLASSMATE_LIVELY", "同学活泼", 1.08f, 1.28f, "语速轻快、音高活泼，像同桌在讨论"),
+        TtsVoicePreset("STORYTELLER", "温和讲述", 0.9f, 0.96f, "放慢讲述，适合故事与材料精读"),
+    )
+
+    /** Null for CUSTOM / unknown ids: manual rate+pitch sliders apply. */
+    fun byId(id: String?): TtsVoicePreset? = all.firstOrNull { it.id == id }
+}
 
 /** A document in the knowledge base (imported material / notes). */
 data class KnowledgeDoc(
@@ -196,6 +298,7 @@ data class KnowledgeDoc(
     val source: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    val profileId: String = DEFAULT_PROFILE_ID,
 )
 
 /** One message in the course-planning workbench conversation. role: user / assistant */
@@ -214,3 +317,163 @@ data class WrongItem(
     val total: Int = 0,
     val at: Long = 0L,
 )
+
+/* ---------------- Agent 工作台：上下文估算 / 压缩 / @引用 ---------------- */
+
+/**
+ * Pure helpers for the workbench conversation context. Token counts are
+ * rough estimates (CJK ~1 token/char, other text ~4 chars/token), only
+ * used to warn before the prompt gets unwieldy.
+ */
+object WorkbenchContext {
+    /** Estimated-token threshold above which compression is suggested. */
+    const val COMPRESSION_THRESHOLD_TOKENS: Int = 6000
+
+    /** Messages kept verbatim at the tail when compressing. */
+    const val KEEP_RECENT_MESSAGES: Int = 4
+
+    fun estimateTokens(text: String): Int {
+        if (text.isEmpty()) return 0
+        var cjk = 0
+        var other = 0
+        for (c in text) {
+            if (c.code in 0x4E00..0x9FFF || c.code in 0x3400..0x4DBF ||
+                c.code in 0x3040..0x30FF || c.code in 0xAC00..0xD7AF
+            ) {
+                cjk++
+            } else if (!c.isWhitespace()) {
+                other++
+            }
+        }
+        return cjk + (other + 3) / 4
+    }
+
+    fun estimateTokens(messages: List<WorkbenchMessage>, material: String = ""): Int =
+        messages.sumOf { estimateTokens(it.content) } + estimateTokens(material)
+
+    fun needsCompression(estimatedTokens: Int): Boolean =
+        estimatedTokens > COMPRESSION_THRESHOLD_TOKENS
+
+    /**
+     * Local extractive compression (honestly not a model summary): older
+     * turns collapse into one summary message, the most recent
+     * [KEEP_RECENT_MESSAGES] stay verbatim. No-op when already short.
+     */
+    fun compress(messages: List<WorkbenchMessage>): List<WorkbenchMessage> {
+        if (messages.size <= KEEP_RECENT_MESSAGES + 1) return messages
+        val older = messages.dropLast(KEEP_RECENT_MESSAGES)
+        val recent = messages.takeLast(KEEP_RECENT_MESSAGES)
+        val lines = older.map { msg ->
+            val who = if (msg.role.equals("user", ignoreCase = true)) "我" else "规划智能体"
+            val firstLine = msg.content.lineSequence().firstOrNull { it.isNotBlank() }
+                ?.trim().orEmpty()
+            "$who：${firstLine.take(60)}"
+        }
+        var summary = "【本地摘要压缩，未使用模型】此前 ${older.size} 条对话要点：\n" +
+            lines.joinToString("\n")
+        if (summary.length > 900) summary = summary.take(900) + "…"
+        return listOf(
+            WorkbenchMessage(role = "assistant", content = summary, at = older.last().at),
+        ) + recent
+    }
+
+    /**
+     * The in-progress @mention query at the end of [input] ("" right after
+     * typing @), or null when the input does not end with a mention.
+     * A mention ends at whitespace or the closing 》 of an inserted one.
+     */
+    fun mentionQuery(input: String): String? {
+        val at = input.lastIndexOf('@')
+        if (at < 0) return null
+        val tail = input.substring(at + 1)
+        if (tail.any { it.isWhitespace() || it == '》' }) return null
+        if (tail.length > 24) return null
+        return tail.removePrefix("《")
+    }
+
+    /** Replace the trailing @query with a finished @《标题》 mention. */
+    fun insertMention(input: String, title: String): String {
+        val at = input.lastIndexOf('@')
+        val head = if (at >= 0) input.substring(0, at) else input
+        val separator = if (head.isEmpty() || head.endsWith(" ") || head.endsWith("\n")) "" else " "
+        return head + separator + "@《" + title.trim() + "》 "
+    }
+
+    /** Docs referenced by @《标题》 in [input] plus explicitly picked ids. */
+    fun referencedDocs(
+        input: String,
+        docs: List<KnowledgeDoc>,
+        pickedIds: Set<String> = emptySet(),
+    ): List<KnowledgeDoc> {
+        val mentionedTitles = Regex("@《([^》]+)》").findAll(input)
+            .map { it.groupValues[1].trim() }.toSet()
+        return docs.filter { it.id in pickedIds || it.title.trim() in mentionedTitles }
+    }
+
+    /** Material block for referenced docs, capped so prompts stay bounded. */
+    fun referencedMaterial(docs: List<KnowledgeDoc>, maxChars: Int = 6000): String {
+        if (docs.isEmpty()) return ""
+        val builder = StringBuilder()
+        for (doc in docs) {
+            val block = "【引用资料：${doc.title}】\n" + doc.content.take(3000)
+            if (builder.length + block.length > maxChars && builder.isNotEmpty()) break
+            if (builder.isNotEmpty()) builder.append("\n\n")
+            builder.append(block.take(maxChars - builder.length))
+        }
+        return builder.toString()
+    }
+}
+
+/* ---------------- 生成步骤 checklist（纯状态机） ---------------- */
+
+enum class GenStepState { PENDING, ACTIVE, DONE, FAILED }
+
+data class GenerationStep(
+    val label: String,
+    val state: GenStepState = GenStepState.PENDING,
+)
+
+/** 规划 → 大纲 → 逐场景生成 → 完成，driven by the ViewModel. */
+object GenerationChecklist {
+    const val STEP_PLAN: Int = 0
+    const val STEP_OUTLINE: Int = 1
+    const val STEP_SCENES: Int = 2
+    const val STEP_DONE: Int = 3
+
+    fun initial(): List<GenerationStep> = listOf(
+        GenerationStep("规划"),
+        GenerationStep("大纲"),
+        GenerationStep("逐场景生成"),
+        GenerationStep("完成（校验并保存）"),
+    )
+
+    /** Steps before [index] done, [index] active, the rest pending. */
+    fun activate(index: Int): List<GenerationStep> = initial().mapIndexed { i, step ->
+        step.copy(
+            state = when {
+                i < index -> GenStepState.DONE
+                i == index -> GenStepState.ACTIVE
+                else -> GenStepState.PENDING
+            },
+        )
+    }
+
+    /** Outline ready; scene generation has not started yet. */
+    fun outlineDone(): List<GenerationStep> = initial().mapIndexed { i, step ->
+        step.copy(
+            state = if (i <= STEP_OUTLINE) GenStepState.DONE else GenStepState.PENDING,
+        )
+    }
+
+    fun complete(): List<GenerationStep> =
+        initial().map { it.copy(state = GenStepState.DONE) }
+
+    /** The currently active step (or [index]) failed; earlier stay done. */
+    fun fail(steps: List<GenerationStep>, index: Int? = null): List<GenerationStep> {
+        val target = index ?: steps.indexOfFirst { it.state == GenStepState.ACTIVE }
+        if (target < 0) return steps
+        return steps.mapIndexed { i, step ->
+            if (i == target) step.copy(state = GenStepState.FAILED) else step
+        }
+    }
+}

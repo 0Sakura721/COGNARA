@@ -3,6 +3,7 @@ package com.cognara.app.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,16 +22,26 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.cognara.app.data.Course
 import java.io.File
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -147,21 +158,127 @@ fun EmptyHint(icon: String, title: String, body: String) {
     }
 }
 
-/** Gradient course cover: seed palette + big scene-type glyph + title initial. */
+/**
+ * Procedural course cover: seed palette gradient + a deterministic
+ * geometric pattern (one of four families by seed) drawn on Canvas —
+ * concentric arcs, dot field, diagonal weave, or orbiting nodes — so
+ * every course gets distinct art with no image assets. Pattern points
+ * are remembered per seed; drawing itself is a handful of primitives.
+ * Decorative: cleared from semantics (the card describes the course).
+ */
 @Composable
 fun CourseCover(course: Course, height: Dp = 92.dp) {
+    val seed = course.coverSeed
+    // Deterministic pseudo-random layout per seed (stable across recompositions).
+    val pattern = remember(seed) {
+        val random = Random(seed.toLong() * 2654435761L)
+        CoverPattern(
+            family = (seed and 0x7fffffff) % 4,
+            dots = List(26) { random.nextFloat() to random.nextFloat() },
+            phase = random.nextFloat() * (PI.toFloat() * 2f),
+            ringCount = 3 + random.nextInt(3),
+        )
+    }
     Box(
-        Modifier.fillMaxWidth().height(height).background(coverBrush(course.coverSeed)),
+        Modifier.fillMaxWidth().height(height)
+            .background(coverBrush(seed))
+            .clearAndSetSemantics { },
     ) {
-        // Decorative flat circles, bottom-right.
-        Box(
-            Modifier.align(Alignment.BottomEnd).size(height * 1.15f)
-                .clip(CircleShape).background(Color.White.copy(alpha = 0.14f)),
-        )
-        Box(
-            Modifier.align(Alignment.TopEnd).size(height * 0.55f)
-                .clip(CircleShape).background(Color.White.copy(alpha = 0.12f)),
-        )
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            val white = Color.White
+            when (pattern.family) {
+                0 -> {
+                    // Concentric arcs from the bottom-right corner.
+                    val center = Offset(w * 0.92f, h * 1.05f)
+                    for (i in 0 until pattern.ringCount) {
+                        val radius = h * (0.45f + i * 0.34f)
+                        drawCircle(
+                            color = white.copy(alpha = 0.16f - i * 0.025f),
+                            radius = radius,
+                            center = center,
+                            style = Stroke(width = h * 0.045f),
+                        )
+                    }
+                    drawCircle(white.copy(alpha = 0.20f), h * 0.16f, center)
+                }
+                1 -> {
+                    // Dot field, denser/brighter toward the top-right.
+                    pattern.dots.forEachIndexed { index, (fx, fy) ->
+                        val radius = h * (0.018f + (index % 4) * 0.008f)
+                        drawCircle(
+                            color = white.copy(alpha = 0.10f + fx * 0.22f),
+                            radius = radius,
+                            center = Offset(w * fx, h * fy),
+                        )
+                    }
+                    drawCircle(
+                        white.copy(alpha = 0.14f), h * 0.52f,
+                        Offset(w * 1.02f, h * -0.08f),
+                    )
+                }
+                2 -> {
+                    // Diagonal weave lines.
+                    val spacing = h * 0.30f
+                    var x = -h
+                    var i = 0
+                    while (x < w + h) {
+                        drawLine(
+                            color = white.copy(alpha = if (i % 2 == 0) 0.15f else 0.07f),
+                            start = Offset(x, h),
+                            end = Offset(x + h * 0.85f, 0f),
+                            strokeWidth = h * 0.05f,
+                        )
+                        x += spacing
+                        i++
+                    }
+                    drawCircle(
+                        white.copy(alpha = 0.18f), h * 0.30f,
+                        Offset(w * 0.86f, h * 0.30f),
+                    )
+                }
+                else -> {
+                    // Orbiting nodes around a hub (mind-map feel).
+                    val hub = Offset(w * 0.80f, h * 0.46f)
+                    val orbit = h * 0.62f
+                    drawCircle(
+                        white.copy(alpha = 0.18f), orbit, hub,
+                        style = Stroke(width = h * 0.03f),
+                    )
+                    for (i in 0 until 6) {
+                        val angle = pattern.phase + i * (PI.toFloat() * 2f / 6f)
+                        val node = Offset(
+                            hub.x + cos(angle) * orbit,
+                            hub.y + sin(angle) * orbit * 0.72f,
+                        )
+                        drawLine(
+                            white.copy(alpha = 0.22f), hub, node,
+                            strokeWidth = h * 0.025f,
+                        )
+                        drawCircle(
+                            white.copy(alpha = 0.30f),
+                            h * (0.045f + (i % 3) * 0.02f), node,
+                        )
+                    }
+                    drawCircle(white.copy(alpha = 0.34f), h * 0.10f, hub)
+                }
+            }
+            // Soft highlight sweep, top-left.
+            val sweep = Path().apply {
+                moveTo(0f, 0f)
+                lineTo(w * 0.55f, 0f)
+                lineTo(w * 0.30f, h)
+                lineTo(0f, h)
+                close()
+            }
+            drawPath(sweep, white.copy(alpha = 0.06f))
+            drawRect(
+                white.copy(alpha = 0.10f),
+                topLeft = Offset(0f, h - h * 0.035f),
+                size = Size(w, h * 0.035f),
+            )
+        }
         Column(
             Modifier.align(Alignment.BottomStart).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -194,16 +311,39 @@ fun CourseCover(course: Course, height: Dp = 92.dp) {
                     .padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CognaraIcon("check", size = 13.dp, tint = coverAccent(course.coverSeed))
+                CognaraIcon("check", size = 13.dp, tint = coverAccent(seed))
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "已完成",
                     style = MaterialTheme.typography.bodySmall,
-                    color = coverAccent(course.coverSeed),
+                    color = coverAccent(seed),
                     fontWeight = FontWeight.Bold,
                 )
             }
         }
+    }
+}
+
+private data class CoverPattern(
+    val family: Int,
+    val dots: List<Pair<Float, Float>>,
+    val phase: Float,
+    val ringCount: Int,
+)
+
+/** Avatar colour block for a local profile (initial + seed gradient). */
+@Composable
+fun ProfileAvatar(name: String, colorSeed: Int, size: Dp = 44.dp) {
+    Box(
+        Modifier.size(size).clip(CircleShape).background(coverBrush(colorSeed)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            name.trim().take(1).ifBlank { "档" },
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium,
+        )
     }
 }
 

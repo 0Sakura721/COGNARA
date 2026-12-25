@@ -64,6 +64,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import com.cognara.app.agent.MaterialImport
 import com.cognara.app.data.KnowledgeDoc
+import com.cognara.app.engine.OcrEngine
 import com.cognara.app.data.newId
 import java.io.File
 import java.text.SimpleDateFormat
@@ -80,9 +81,13 @@ import kotlinx.coroutines.withContext
  *
  * Images and audio/video are archived as files under filesDir/materials
  * (path rides in the doc source, see [MaterialImport.mediaSource]) with
- * preview / playback in [MediaDocDialog]. There is deliberately no OCR
- * and no speech transcription: the user transcribes image text and adds
- * timestamped notes by hand, and the copy says so.
+ * preview / playback in [MediaDocDialog]. Imported or photographed
+ * images are OCR'd on-device (ML Kit bundled Chinese model) and the
+ * recognized text lands in the doc content labelled 图片 OCR; failure
+ * or an empty result falls back to manual transcription, and the copy
+ * says so. Live speech can be recorded into a doc from the 录音转写
+ * panel; archived audio/video files themselves are not transcribed
+ * (timestamped notes instead).
  */
 @Composable
 fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
@@ -97,10 +102,55 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
     var deleteTarget by remember { mutableStateOf<KnowledgeDoc?>(null) }
     var linkUrl by remember { mutableStateOf("") }
     var importFolder by remember { mutableStateOf("默认文件夹") }
+    var showTranscription by remember { mutableStateOf(false) }
+    // Camera capture target (doc id to relative path), set before launch.
+    var pendingCamera by remember { mutableStateOf<Pair<String, String>?>(null) }
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
-    // Archive an image/audio/video file itself (streamed copy, size-capped);
-    // its doc content starts empty and holds the manual transcription/notes.
+    /**
+     * Save an archived image doc, then OCR it in the background: recognized
+     * text fills the doc content and the source gains the 图片 OCR label.
+     * Empty/failed OCR leaves the doc as-is for manual transcription.
+     */
+    fun saveImageDocWithOcr(
+        doc: KnowledgeDoc,
+        file: File,
+        fileName: String,
+        relativePath: String,
+    ) {
+        viewModel.saveDoc(doc)
+        viewModel.showMessage("图片已存入知识库，正在离线识别图中文字（OCR）…")
+        scope.launch {
+            val outcome = OcrEngine.recognizeFile(context, file)
+            if (outcome.succeeded) {
+                val current = viewModel.docs.value.firstOrNull { it.id == doc.id }
+                if (current != null && current.content.isNotBlank()) {
+                    // The user already typed a transcription meanwhile;
+                    // never overwrite their words with OCR output.
+                    viewModel.showMessage("图片 OCR 已完成，但资料里已有手动转录，未覆盖")
+                } else {
+                    viewModel.saveDoc(
+                        doc.copy(
+                            content = outcome.text,
+                            source = MaterialImport.ocrMediaSource(fileName, relativePath),
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    viewModel.showMessage(
+                        "图片 OCR 完成：识别到 ${outcome.text.length} 字，已存入资料内容，" +
+                            "@引用时会进入生成材料",
+                    )
+                }
+            } else {
+                viewModel.showMessage(
+                    "图片已存入。${outcome.error ?: "OCR 没识别到文字"}；点开图片可手动转录",
+                )
+            }
+        }
+    }
+
+    // Archive an image/audio/video file itself (streamed copy, size-capped).
+    // Images then go through OCR; audio/video docs hold timestamped notes.
     fun archiveMedia(uri: Uri, fallback: MaterialImport.MediaKind) {
         scope.launch {
             val name = readUriName(context, uri)
@@ -122,23 +172,22 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                 viewModel.showMessage("导入失败：读不到文件，或文件超过 256MB 上限")
                 return@launch
             }
-            viewModel.saveDoc(
-                KnowledgeDoc(
-                    id = id,
-                    title = name.substringBeforeLast('.').ifBlank { name },
-                    folder = importFolder.trim().ifBlank { "默认文件夹" },
-                    content = "",
-                    source = MaterialImport.mediaSource(kind, name, relativePath),
-                ),
+            val doc = KnowledgeDoc(
+                id = id,
+                title = name.substringBeforeLast('.').ifBlank { name },
+                folder = importFolder.trim().ifBlank { "默认文件夹" },
+                content = "",
+                source = MaterialImport.mediaSource(kind, name, relativePath),
             )
-            viewModel.showMessage(
-                when (kind) {
-                    MaterialImport.MediaKind.IMAGE ->
-                        "图片已存入知识库。未内置 OCR：点开图片可手动转录图中文字，转录会随 @引用进入生成材料"
-                    else ->
-                        "${kind.label}已存入知识库。未做语音转写：点开可播放并添加带时间戳的笔记"
-                },
-            )
+            if (kind == MaterialImport.MediaKind.IMAGE) {
+                saveImageDocWithOcr(doc, target, name, relativePath)
+            } else {
+                viewModel.saveDoc(doc)
+                viewModel.showMessage(
+                    "${kind.label}已存入知识库。文件本身不做语音转写：" +
+                        "点开可播放并添加带时间戳的笔记；口述内容可用「录音转写」",
+                )
+            }
         }
     }
 
@@ -184,6 +233,56 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) archiveMedia(uri, MaterialImport.MediaKind.AUDIO)
+    }
+    // Full-resolution capture straight into materials/ via FileProvider
+    // (files-path covers it); no CAMERA permission needed for the intent.
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val pending = pendingCamera
+        pendingCamera = null
+        if (pending != null) {
+            val (id, relativePath) = pending
+            val file = File(context.filesDir, relativePath)
+            if (success && file.exists() && file.length() > 0) {
+                val name = "拍照-${dateFormat.format(Date())}.jpg"
+                saveImageDocWithOcr(
+                    KnowledgeDoc(
+                        id = id,
+                        title = name.substringBeforeLast('.'),
+                        folder = importFolder.trim().ifBlank { "默认文件夹" },
+                        content = "",
+                        source = MaterialImport.mediaSource(
+                            MaterialImport.MediaKind.IMAGE, name, relativePath,
+                        ),
+                    ),
+                    file, name, relativePath,
+                )
+            } else {
+                // Cancelled or the camera wrote nothing: clean up quietly.
+                scope.launch(Dispatchers.IO) { runCatching { file.delete() } }
+                if (success) viewModel.showMessage("拍照失败：没有拿到照片，可以导入图片识别")
+            }
+        }
+    }
+
+    fun launchCamera() {
+        val id = newId()
+        val relativePath = "materials/$id.jpg"
+        val file = File(context.filesDir, relativePath)
+        runCatching { file.parentFile?.mkdirs() }
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+        }.getOrNull()
+        if (uri == null) {
+            viewModel.showMessage("无法启动相机，可以导入图片识别")
+            return
+        }
+        pendingCamera = id to relativePath
+        runCatching { cameraLauncher.launch(uri) }.onFailure {
+            pendingCamera = null
+            viewModel.showMessage("这台设备没有可用的相机应用，可以导入图片识别")
+        }
     }
 
     val folders = docs.map { it.folder.ifBlank { "默认文件夹" } }.distinct().sorted()
@@ -253,9 +352,46 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                             Text("音视频", maxLines = 1)
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { launchCamera() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            CognaraIcon("image", size = 17.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("拍照识别", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { showTranscription = !showTranscription },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            CognaraIcon("mic", size = 17.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (showTranscription) "收起转写" else "录音转写", maxLines = 1)
+                        }
+                    }
+                    if (showTranscription) {
+                        TranscriptionPanel(
+                            onSave = { text ->
+                                viewModel.saveDoc(
+                                    KnowledgeDoc(
+                                        title = "录音转写 ${dateFormat.format(Date())}",
+                                        folder = importFolder.trim().ifBlank { "默认文件夹" },
+                                        content = text,
+                                        source = MaterialImport.TRANSCRIPT_SOURCE_LABEL,
+                                    ),
+                                )
+                                viewModel.showMessage(
+                                    "录音转写已存入知识库（${text.length} 字），@引用时会进入生成材料",
+                                )
+                            },
+                            onError = { viewModel.showMessage(it) },
+                        )
+                    }
                     Text(
                         "支持文本 / Markdown / PDF / Word(docx) / PPT(pptx) / Excel(xlsx) / EPUB。" +
-                            "图片与音视频存档预览：未内置 OCR 与语音转写，可手动转录、记时间戳笔记。",
+                            "图片导入或拍照后自动离线 OCR 识别图中文字（识别不到可手动转录）；" +
+                            "音视频存档播放，文件本身不转写，可记时间戳笔记。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -366,8 +502,8 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                         Text(
                             when (mediaKind) {
                                 MaterialImport.MediaKind.IMAGE ->
-                                    "未内置 OCR，点开图片手动转录图中文字"
-                                else -> "未做语音转写，点开播放并记时间戳笔记"
+                                    "还没有识别文本，点开图片可重新 OCR 或手动转录"
+                                else -> "文件本身不转写，点开播放并记时间戳笔记"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -476,7 +612,7 @@ private fun DocEditorDialog(
                     label = {
                         Text(
                             when (mediaKind) {
-                                MaterialImport.MediaKind.IMAGE -> "手动转录（图中文字）"
+                                MaterialImport.MediaKind.IMAGE -> "图中文字（OCR 或手动转录）"
                                 MaterialImport.MediaKind.AUDIO,
                                 MaterialImport.MediaKind.VIDEO -> "笔记（可带时间戳）"
                                 null -> "内容"
@@ -489,7 +625,7 @@ private fun DocEditorDialog(
                 )
                 if (mediaKind == MaterialImport.MediaKind.IMAGE) {
                     Text(
-                        "未内置 OCR：请把图中文字手动转录到上方，@引用时转录文本会进入生成材料。",
+                        "上方是 OCR 识别或手动转录的图中文字，可直接修正；@引用时这段文本会进入生成材料。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -719,10 +855,11 @@ private fun formatTimestamp(ms: Int): String {
 }
 
 /**
- * Archived media viewer: image preview + manual transcription (no OCR),
- * audio/video playback + timestamped notes (no transcription). The
- * transcription/notes live in the doc content, so @-referencing the doc
- * folds them into generation material like any other note.
+ * Archived media viewer: image preview + OCR text (re-runnable here,
+ * editable by hand), audio/video playback + timestamped notes (the
+ * file itself is not transcribed). The text/notes live in the doc
+ * content, so @-referencing the doc folds them into generation
+ * material like any other note.
  */
 @Composable
 private fun MediaDocDialog(
@@ -741,6 +878,10 @@ private fun MediaDocDialog(
     var positionMs by remember(doc.id) { mutableIntStateOf(0) }
     var durationMs by remember(doc.id) { mutableIntStateOf(0) }
     var videoView by remember(doc.id) { mutableStateOf<VideoView?>(null) }
+    var ocrBusy by remember(doc.id) { mutableStateOf(false) }
+    var ocrNote by remember(doc.id) { mutableStateOf<String?>(null) }
+    var ocrApplied by remember(doc.id) { mutableStateOf(false) }
+    val dialogScope = rememberCoroutineScope()
 
     val audioPlayer = remember(doc.id) {
         if (kind == MaterialImport.MediaKind.AUDIO && file?.exists() == true) {
@@ -851,15 +992,51 @@ private fun MediaDocDialog(
                     MaterialImport.MediaKind.IMAGE -> {
                         MediaThumbnail(doc, height = 280, fit = true)
                         Text(
-                            "未内置 OCR，图片里的文字不会被自动识别。请手动转录到下方，" +
-                                "@引用这份资料时转录文本会进入生成材料。",
+                            "下方是 OCR 识别或手动转录的图中文字，可直接修正；" +
+                                "@引用这份资料时这段文本会进入生成材料。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        OutlinedButton(
+                            onClick = {
+                                val target = file
+                                if (target != null && target.exists()) {
+                                    ocrBusy = true
+                                    ocrNote = null
+                                    dialogScope.launch {
+                                        val outcome =
+                                            OcrEngine.recognizeFile(context, target)
+                                        ocrBusy = false
+                                        if (outcome.succeeded) {
+                                            content = outcome.text
+                                            ocrApplied = true
+                                            ocrNote = "OCR 完成：识别到 ${outcome.text.length} 字，" +
+                                                "检查无误后点「保存转录」"
+                                        } else {
+                                            ocrNote = outcome.error ?: "OCR 没识别到文字"
+                                        }
+                                    }
+                                } else {
+                                    ocrNote = "存档图片已丢失，无法 OCR"
+                                }
+                            },
+                            enabled = !ocrBusy,
+                        ) {
+                            CognaraIcon("refresh", size = 16.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (ocrBusy) "正在识别…" else "重新 OCR 识别")
+                        }
+                        ocrNote?.let { noteText ->
+                            Text(
+                                noteText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         OutlinedTextField(
                             value = content,
                             onValueChange = { content = it },
-                            label = { Text("手动转录（图中文字）") },
+                            label = { Text("图中文字（OCR 或手动转录）") },
                             minLines = 4,
                             maxLines = 10,
                             modifier = Modifier.fillMaxWidth(),
@@ -934,7 +1111,7 @@ private fun MediaDocDialog(
                             enabled = durationMs > 0,
                         )
                         Text(
-                            "未做语音转写：边听边把要点记成带时间戳的笔记，" +
+                            "音频/视频文件本身不做语音转写：边听边把要点记成带时间戳的笔记，" +
                                 "@引用这份资料时笔记会进入生成材料。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -968,6 +1145,11 @@ private fun MediaDocDialog(
                         onSave(
                             doc.copy(
                                 content = content,
+                                source = if (ocrApplied) {
+                                    MaterialImport.withOcrLabel(doc.source)
+                                } else {
+                                    doc.source
+                                },
                                 updatedAt = System.currentTimeMillis(),
                             ),
                         )

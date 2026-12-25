@@ -66,7 +66,7 @@ class NewActionsTest {
             ClassroomAction.SummaryCard("抓住顶点"),
             ActionEngine.parseAction("summary_card:抓住顶点"),
         )
-        assertEquals(17, ActionEngine.kinds.size)
+        assertEquals(21, ActionEngine.kinds.size)
     }
 
     @Test
@@ -323,7 +323,7 @@ class WorkbenchCommandsTest {
     }
 
     @Test
-    fun generationPromptOffers17ActionsAnd3DSims() {
+    fun generationPromptOffers21ActionsAnd3DSims() {
         val outline = LocalCourse.outline("立体几何", "")
         val prompt = Generation.coursePrompt("立体几何", "", outline)
         assertTrue(prompt.contains("cube3d"))
@@ -331,6 +331,6 @@ class WorkbenchCommandsTest {
         assertTrue(prompt.contains("terrain3d"))
         assertTrue(prompt.contains("summary_card"))
         assertTrue(prompt.contains("code_highlight"))
-        assertTrue(prompt.contains("17 类"))
+        assertTrue(prompt.contains("21 类"))
     }
 }

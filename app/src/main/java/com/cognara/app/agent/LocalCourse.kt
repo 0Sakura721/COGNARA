@@ -7,6 +7,7 @@ import com.cognara.app.data.OutlineItem
 import com.cognara.app.data.QuizQuestion
 import com.cognara.app.data.Scene
 import com.cognara.app.data.SceneType
+import com.cognara.app.engine.SimDsl
 
 data class Classmate(val name: String, val persona: String, val initial: String)
 
@@ -63,6 +64,8 @@ object LocalCourse {
                     narration = "来做个小测验，看看刚才的概念有没有真正理解。",
                     actions = listOf(
                         "speak:来做个小测验，看看刚才的概念有没有真正理解。",
+                        "poll:先表决一下：你觉得自己掌握了吗？|掌握了|有点模糊|还没懂",
+                        "timer:30:先独立思考，再作答",
                         "quiz_prompt:先独立作答，提交后再看解析",
                         "pause:2",
                         "ask:先独立想一想，你的答案是什么？",
@@ -93,9 +96,18 @@ object LocalCourse {
                 SceneType.SIM -> Scene(
                     type = item.type,
                     title = item.title,
-                    body = "拖动滑杆改变参数，观察曲线如何变化，并试着先预测再验证。",
+                    // Generic topics get the free-form DSL sim (quadratic
+                    // sliders); specialised topics keep their template.
+                    body = if (localSimKind(t) == "function") {
+                        SimDsl.embed(
+                            "拖动滑杆改变参数，观察曲线如何变化，并试着先预测再验证。",
+                            SimDsl.quadraticJson(),
+                        )
+                    } else {
+                        "拖动滑杆改变参数，观察曲线如何变化，并试着先预测再验证。"
+                    },
                     narration = "我们来动手试一试。先猜一猜参数变大时会发生什么，再拖动验证。",
-                    simKind = localSimKind(t),
+                    simKind = if (localSimKind(t) == "function") SimDsl.KIND else localSimKind(t),
                     whiteboard = listOf("text:先预测，再验证", "shape:arrow"),
                     actions = listOf(
                         "speak:我们来动手试一试。先猜一猜，再拖动验证。",
@@ -103,6 +115,7 @@ object LocalCourse {
                         "shape:arrow",
                         "arrow:0.12,0.35>0.55,0.55",
                         "laser:0.5,0.45",
+                        "timer:20:先预测，再拖动滑杆验证",
                         "ask:参数变大时，你预测会发生什么？",
                     ),
                 )
@@ -162,8 +175,8 @@ object LocalCourse {
                     title = item.title,
                     body = "阅读代码时先看输入输出，再看中间步骤。",
                     narration = "我们逐行看这段代码，注意每一步在解决什么问题。",
-                    code = "val topic = \"$t\"\nprint(\"开始学习：\" + topic)",
-                    codeLanguage = "kotlin",
+                    code = "topic = \"$t\"\nfor i in range(1, 4):\n    print(f\"第{i}步：学习{topic}\")",
+                    codeLanguage = "python",
                     actions = listOf(
                         "speak:我们逐行看这段代码。",
                         "board:先看输入输出，再看中间步骤",
@@ -189,6 +202,8 @@ object LocalCourse {
                         "board:${item.title}",
                         "highlight:0",
                         "underline:1",
+                        "zoom:0@1.8",
+                        "annotate:1:带着问题看",
                         "spotlight:0",
                         "spotlight:1",
                     ) + (if (item.title.contains("总结")) {
@@ -317,6 +332,9 @@ object SampleCourse {
                     "arrow:0.12,0.32>0.52,0.52",
                     "spotlight:0",
                     "laser:0.5,0.35",
+                    "zoom:1@1.8",
+                    "annotate:1:最高点就是最大值",
+                    "poll:先表决：a 变大时抛物线变宽还是变窄？|变宽|变窄|不变",
                     "ask:最高点出现在哪里？先猜一猜。",
                 ),
             ),
@@ -339,9 +357,17 @@ object SampleCourse {
             Scene(
                 type = SceneType.SIM,
                 title = "仿真：调一调 a、b、c",
-                body = "拖动滑杆改变系数，观察抛物线开口、位置如何变化。先预测，再验证。",
+                body = SimDsl.embed(
+                    "拖动滑杆改变系数，观察抛物线开口、位置如何变化。先预测，再验证。",
+                    SimDsl.quadraticJson(),
+                ),
                 narration = "现在动手。先猜：a 变大，抛物线会变宽还是变窄？猜完再拖动滑杆验证。",
-                simKind = "function",
+                simKind = SimDsl.KIND,
+                actions = listOf(
+                    "speak:现在动手，先猜再验证。",
+                    "timer:20:先预测 a 变大时开口如何变",
+                    "ask:你预测对了吗？",
+                ),
                 whiteboard = listOf("text:先预测，再验证"),
             ),
             Scene(
@@ -428,8 +454,8 @@ object SampleCourse {
                 title = "代码：求顶点",
                 body = "把公式写成函数，输入系数输出顶点坐标。",
                 narration = "把数学公式翻译成代码，注意 a 不能为零这个前提。",
-                code = "fun vertex(a: Double, b: Double, c: Double): Pair<Double, Double> {\n    require(a != 0.0) { \"a 不能为 0\" }\n    val h = -b / (2 * a)\n    val k = a * h * h + b * h + c\n    return h to k\n}\n\nfun main() {\n    println(vertex(1.0, -4.0, 3.0)) // (2.0, -1.0)\n}",
-                codeLanguage = "kotlin",
+                code = "def vertex(a, b, c):\n    h = -b / (2 * a)\n    k = a * h * h + b * h + c\n    return [h, k]\n\nprint(vertex(1, -4, 3))\nfor a in [1, 2, -1]:\n    print(a, vertex(a, -4, 3))",
+                codeLanguage = "python",
                 actions = listOf(
                     "speak:我们逐行看这段代码，注意 a 不能为零。",
                     "code_highlight:2",

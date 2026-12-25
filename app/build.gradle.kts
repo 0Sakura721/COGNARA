@@ -13,8 +13,8 @@ android {
         applicationId = "com.cognara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
 
     // Fixed signing (v0.13.1): credentials come from the environment only
@@ -98,6 +98,7 @@ android {
             // Robolectric needs merged resources/manifest on the unit-test
             // classpath (also enables Compose screenshot tests).
             isIncludeAndroidResources = true
+            all { testLogging { showStandardStreams = true } }
         }
     }
     packaging {
@@ -123,6 +124,8 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
+    // Bundled-model Chinese OCR (offline); model ships in the APK.
+    implementation(libs.mlkit.text.recognition.chinese)
     testImplementation("junit:junit:4.13.2")
     // Robolectric 4.14.1: compatible with AGP 8.7 / Kotlin 2.0 / SDK 35.
     // Runs Android-framework code (incl. real org.json) on the JVM.

@@ -36,6 +36,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -83,6 +88,18 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
     // If the open course disappears (deleted), release the id so the bottom
     // bar comes back. The grace delay covers a just-generated course whose
     // id is set before the courses flow emits it.
+    // Switching profiles closes any open course: it belongs to the old
+    // profile and must not stay on screen under the new one. The previous
+    // id is saveable so rotation/process restore does not close it.
+    var previousProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(settings.activeProfileId) {
+        val previous = previousProfileId
+        if (previous != null && previous != settings.activeProfileId) {
+            openCourseId = null
+        }
+        previousProfileId = settings.activeProfileId
+    }
+
     LaunchedEffect(openCourseId, courses) {
         val id = openCourseId
         if (id != null && courses.none { it.id == id }) {
@@ -120,6 +137,7 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                             }
                             tab == Tab.HOME -> CoursesScreen(
                                 viewModel = viewModel,
+                                onOpenProfiles = { tab = Tab.ME },
                                 onOpenCourse = { openCourseId = it.id },
                                 onCreate = { goCreate("", "") },
                                 onCreateWithTopic = { topic -> goCreate(topic, "") },
@@ -233,7 +251,13 @@ private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
             if (item == Tab.CREATE) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f).clickable { onSelect(item) },
+                    modifier = Modifier.weight(1f)
+                        .semantics {
+                            contentDescription = item.label
+                            role = Role.Tab
+                            selected = selected
+                        }
+                        .clickable { onSelect(item) },
                 ) {
                     Box(
                         Modifier.size(52.dp).clip(CircleShape)
@@ -261,6 +285,11 @@ private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
                                 Color.Transparent
                             },
                         )
+                        .semantics {
+                            contentDescription = item.label
+                            role = Role.Tab
+                            selected = selected
+                        }
                         .clickable { onSelect(item) }
                         .padding(vertical = 8.dp),
                 ) {

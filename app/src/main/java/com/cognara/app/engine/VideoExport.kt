@@ -18,7 +18,9 @@ import android.text.TextUtils
 import com.cognara.app.data.Course
 import com.cognara.app.data.Scene
 import com.cognara.app.data.SceneType
+import com.cognara.app.ui.TeacherTts
 import java.io.File
+import java.nio.ByteBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -28,21 +30,45 @@ import kotlinx.coroutines.withContext
 /** Planar YUV 4:2:0 frame (BT.601 limited range), chroma at half resolution. */
 internal class YuvPlanes(val y: ByteArray, val u: ByteArray, val v: ByteArray)
 
+/** Parsed WAV payload: raw interleaved PCM plus its format. */
+internal class WavPcm(
+    val sampleRate: Int,
+    val channels: Int,
+    val bitsPerSample: Int,
+    val pcm: ByteArray,
+) {
+    val durationMs: Long
+        get() = VideoExport.pcmDurationMs(pcm.size, sampleRate, channels, bitsPerSample)
+}
+
 /**
  * MP4 export: 1280×720, 15 fps, about 4 seconds per scene (cover included),
- * simple cross-fade between scenes, **no audio track** — the narration is
- * burned in as a subtitle bar instead. The UI copy must say so honestly.
+ * simple cross-fade between scenes, narration burned in as a subtitle bar
+ * **and** spoken on an AAC audio track synthesized scene by scene with the
+ * system TTS engine. Each scene lasts max(4 s, narration + tail) so audio
+ * and picture stay aligned.
  *
- * Implementation: each scene is rendered once to a [Bitmap] with Canvas,
- * converted once to planar YUV, and fed to an AVC [MediaCodec] encoder in
- * byte-buffer mode (`COLOR_FormatYUV420Flexible`, filled through
- * [MediaCodec.getInputImage] so plane strides are honoured), then muxed
- * with [MediaMuxer]. Presentation timestamps come from the frame index, so
- * export runs as fast as the encoder allows instead of in real time.
+ * Honest degradation: if TTS is unavailable / has no Chinese voice, a WAV
+ * cannot be parsed, or AAC encoding / muxing with audio fails, the export
+ * falls back to the silent video and [ExportResult.audioNote] says why.
+ * Individual scenes whose synthesis fails stay silent within an otherwise
+ * voiced video, also noted. The UI copy must surface [ExportResult]
+ * instead of promising audio unconditionally.
  *
- * Any encoder/muxer failure returns null (partial file deleted) instead of
- * crashing; coroutine cancellation is rethrown after cleanup. [onProgress]
- * is invoked on a background thread with values in 0f..1f.
+ * Implementation: narration WAVs are parsed to PCM, normalized to mono
+ * 24 kHz, laid onto one silent-padded timeline, AAC-encoded up front into
+ * memory, then interleaved with the AVC video samples by presentation
+ * timestamp into [MediaMuxer]. Video frames are rendered once per scene
+ * to a [Bitmap], converted once to planar YUV, and fed to an AVC
+ * [MediaCodec] encoder in byte-buffer mode (`COLOR_FormatYUV420Flexible`,
+ * filled through [MediaCodec.getInputImage] so plane strides are
+ * honoured). Timestamps come from the frame/sample index, so export runs
+ * as fast as the encoders allow instead of in real time.
+ *
+ * Any encoder/muxer failure returns a null file (partial file deleted)
+ * instead of crashing; coroutine cancellation is rethrown after cleanup.
+ * [onProgress] is invoked off the main thread (except possibly during
+ * TTS synthesis) with values in 0f..1f.
  */
 object VideoExport {
 
@@ -55,15 +81,33 @@ object VideoExport {
     private const val BIT_RATE = 2_500_000
     private const val TIMEOUT_US = 10_000L
 
+    /** Narration timeline format: mono 16-bit PCM at this rate, AAC-LC. */
+    internal const val AUDIO_SAMPLE_RATE = 24_000
+    private const val AUDIO_BIT_RATE = 64_000
+
+    /** Quiet tail after each scene's narration before the next scene. */
+    internal const val AUDIO_TAIL_MS = 300L
+
+    /** Per-scene narration cap so one huge scene cannot stall the export. */
+    internal const val MAX_NARRATION_CHARS = 800
+
+    /** Export outcome: [file] null on failure; audio honesty in the rest. */
+    data class ExportResult(
+        val file: File?,
+        val audioIncluded: Boolean,
+        val audioNote: String,
+    )
+
     /**
-     * Export [course] to an MP4 in the app Downloads folder (also published
-     * to the system Downloads collection on Android 10+). Null on failure.
+     * Export [course] to an MP4 in the app Downloads folder (also
+     * published to the system Downloads collection on Android 10+),
+     * with TTS narration audio when synthesis works. See [ExportResult].
      */
-    suspend fun export(
+    suspend fun exportWithAudio(
         context: Context,
         course: Course,
         onProgress: (Float) -> Unit,
-    ): File? {
+    ): ExportResult {
         val appContext = context.applicationContext
         val file = withContext(Dispatchers.IO) {
             runCatching {
@@ -72,41 +116,485 @@ object VideoExport {
                     ExportFiles.safeName(course.title) + ".mp4",
                 )
             }.getOrNull()
-        } ?: return null
+        } ?: return ExportResult(null, false, "无法创建导出文件")
+        val scenes = course.scenes.ifEmpty {
+            listOf(Scene(title = course.title.ifBlank { "COGNARA 课堂" }, body = course.summary))
+        }
+        val slotCount = scenes.size + 1 // cover + scenes
+
+        // 1) Synthesize narration and lay out the audio timeline. Any
+        //    failure here degrades to silent video with an honest note.
+        var audioNote = ""
+        var plan: AudioPlan? = null
+        try {
+            val (built, note) = buildAudioPlan(appContext, course, scenes) { fraction ->
+                onProgress(fraction * 0.25f)
+            }
+            plan = built
+            audioNote = note
+        } catch (e: CancellationException) {
+            runCatching { file.delete() }
+            throw e
+        } catch (e: Exception) {
+            audioNote = "语音合成失败（${e.message ?: "未知错误"}），已降级为无声视频，讲解以字幕呈现"
+        }
+
+        // 2) AAC-encode the timeline up front; failure also degrades.
+        var encodedAudio: EncodedAudio? = null
+        if (plan != null) {
+            encodedAudio = try {
+                withContext(Dispatchers.Default) { encodeAac(plan.pcm) }
+            } catch (e: CancellationException) {
+                runCatching { file.delete() }
+                throw e
+            } catch (e: Exception) {
+                audioNote = "音频编码失败（${e.message ?: "未知错误"}），已降级为无声视频，讲解以字幕呈现"
+                null
+            }
+        }
+        var audioIncluded = encodedAudio != null
+        val slotFrames = if (audioIncluded && plan != null) {
+            plan.slotFrames
+        } else {
+            List(slotCount) { FRAMES_PER_SCENE }
+        }
+
+        // 3) Encode video (+ interleaved audio). If the muxed export
+        //    fails while audio was included, retry once silent.
         val ok = try {
-            withContext(Dispatchers.Default) { encode(course, file, onProgress) }
+            withContext(Dispatchers.Default) {
+                encode(course, scenes, file, slotFrames, encodedAudio) { fraction ->
+                    onProgress(0.25f + fraction * 0.75f)
+                }
+            }
             file.exists() && file.length() > 0
         } catch (e: CancellationException) {
             runCatching { file.delete() }
             throw e
         } catch (e: Exception) {
-            false
+            if (!audioIncluded) {
+                false
+            } else {
+                audioIncluded = false
+                audioNote = "带音频导出失败（${e.message ?: "未知错误"}），已降级为无声视频，讲解以字幕呈现"
+                runCatching { file.delete() }
+                try {
+                    withContext(Dispatchers.Default) {
+                        encode(
+                            course, scenes, file,
+                            List(slotCount) { FRAMES_PER_SCENE }, null,
+                        ) { fraction -> onProgress(0.25f + fraction * 0.75f) }
+                    }
+                    file.exists() && file.length() > 0
+                } catch (retry: CancellationException) {
+                    runCatching { file.delete() }
+                    throw retry
+                } catch (retry: Exception) {
+                    false
+                }
+            }
         }
         if (!ok) {
             runCatching { file.delete() }
-            return null
+            return ExportResult(null, false, audioNote)
         }
         ExportFiles.publishToDownloads(appContext, file, "video/mp4")
         runCatching { onProgress(1f) }
-        return file
+        return ExportResult(file, audioIncluded, audioNote)
     }
 
-    private suspend fun encode(course: Course, file: File, onProgress: (Float) -> Unit) {
-        val scenes = course.scenes.ifEmpty {
-            listOf(Scene(title = course.title.ifBlank { "COGNARA 课堂" }, body = course.summary))
+    /** Compatibility wrapper for callers that only need the file. */
+    suspend fun export(
+        context: Context,
+        course: Course,
+        onProgress: (Float) -> Unit,
+    ): File? = exportWithAudio(context, course, onProgress).file
+
+    /* ---------------- narration plan (TTS -> PCM timeline) ---------------- */
+
+    private class AudioPlan(
+        /** Mono 16-bit PCM at [AUDIO_SAMPLE_RATE], silence-padded. */
+        val pcm: ByteArray,
+        /** Video frames per slot (cover first), aligned to [pcm]. */
+        val slotFrames: List<Int>,
+    )
+
+    /** Text spoken for the cover slot. Pure; unit-tested. */
+    internal fun coverNarration(course: Course): String {
+        val title = course.title.ifBlank { "COGNARA 课堂" }
+        val summary = course.summary.trim()
+        return if (summary.isBlank()) title else "$title。$summary"
+    }
+
+    /** Text spoken for one scene: narration, falling back to body. Pure. */
+    internal fun sceneNarration(scene: Scene): String =
+        scene.narration.ifBlank { SimDsl.stripFromBody(scene.body) }.trim()
+
+    /** Frames a slot needs so its narration fits (min 4 s). Pure. */
+    internal fun slotFramesForAudio(audioMs: Long): Int {
+        val neededMs = maxOf(SECONDS_PER_SCENE * 1000L, audioMs + AUDIO_TAIL_MS)
+        val frames = (neededMs * FPS + 999) / 1000
+        return frames.toInt().coerceAtLeast(FRAMES_PER_SCENE)
+    }
+
+    /**
+     * Synthesize every slot's narration and build the PCM timeline.
+     * Returns (plan, note); plan is null when no slot produced audio.
+     */
+    private suspend fun buildAudioPlan(
+        context: Context,
+        course: Course,
+        scenes: List<Scene>,
+        onProgress: (Float) -> Unit,
+    ): Pair<AudioPlan?, String> {
+        val texts = listOf(coverNarration(course)) + scenes.map { sceneNarration(it) }
+        if (texts.all { it.isBlank() }) {
+            return null to "课程没有旁白文本，导出为无声视频，讲解以字幕呈现"
         }
-        // Frame 0 is the cover; then one frame block per scene.
+        val tempDir = File(context.cacheDir, "cognara-export-tts")
+        val slotPcm = arrayOfNulls<ByteArray>(texts.size)
+        var failedSlots = 0
+        var truncatedSlots = 0
+        try {
+            // TextToSpeech wants a Looper thread; synthesis itself suspends.
+            withContext(Dispatchers.Main) {
+                val tts = TeacherTts(context)
+                try {
+                    texts.forEachIndexed { index, rawText ->
+                        currentCoroutineContext().ensureActive()
+                        val text = rawText.trim()
+                        if (text.isNotBlank()) {
+                            if (text.length > MAX_NARRATION_CHARS) truncatedSlots++
+                            val wavFile = File(tempDir, "slot-$index.wav")
+                            val synthesized = tts.synthesizeToFile(
+                                text.take(MAX_NARRATION_CHARS), wavFile,
+                            )
+                            val pcm = if (synthesized) {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { wavFile.readBytes() }.getOrNull()
+                                }?.let { bytes -> parseWav(bytes) }
+                                    ?.let { wav -> normalizeNarrationPcm(wav) }
+                                    ?.takeIf { it.isNotEmpty() }
+                            } else {
+                                null
+                            }
+                            if (pcm != null) slotPcm[index] = pcm else failedSlots++
+                        }
+                        runCatching { onProgress((index + 1).toFloat() / texts.size) }
+                    }
+                } finally {
+                    tts.shutdown()
+                }
+            }
+        } finally {
+            runCatching { tempDir.deleteRecursively() }
+        }
+        val voicedSlots = slotPcm.count { it != null }
+        if (voicedSlots == 0) {
+            return null to "语音合成不可用（设备没有可用的中文语音引擎，或合成失败），" +
+                "已降级为无声视频，讲解以字幕呈现"
+        }
+        val slotFrames = slotPcm.map { pcm ->
+            slotFramesForAudio(
+                if (pcm == null) {
+                    0
+                } else {
+                    pcmDurationMs(pcm.size, AUDIO_SAMPLE_RATE, 1, 16)
+                },
+            )
+        }
+        val samplesPerFrame = AUDIO_SAMPLE_RATE / FPS // 1600, exact
+        val totalSamples = slotFrames.sum() * samplesPerFrame
+        val timeline = ByteArray(totalSamples * 2)
+        var slotStartSample = 0
+        slotPcm.forEachIndexed { index, pcm ->
+            val slotSamples = slotFrames[index] * samplesPerFrame
+            if (pcm != null) {
+                val copyBytes = minOf(pcm.size, slotSamples * 2)
+                pcm.copyInto(timeline, slotStartSample * 2, 0, copyBytes)
+            }
+            slotStartSample += slotSamples
+        }
+        val note = buildString {
+            append("已包含语音讲解（$voicedSlots/${texts.size} 段合成成功）")
+            if (failedSlots > 0) append("，$failedSlots 段合成失败、该段静音")
+            if (truncatedSlots > 0) {
+                append("，$truncatedSlots 段旁白超过 $MAX_NARRATION_CHARS 字、只朗读前段")
+            }
+        }
+        return AudioPlan(timeline, slotFrames) to note
+    }
+
+    /* ---------------- WAV / PCM pure helpers (unit-tested) ---------------- */
+
+    /** Duration of raw PCM in milliseconds. Pure. */
+    internal fun pcmDurationMs(
+        pcmBytes: Int,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int,
+    ): Long {
+        val bytesPerSecond = sampleRate.toLong() * channels * (bitsPerSample / 8)
+        if (bytesPerSecond <= 0) return 0
+        return pcmBytes.toLong() * 1000 / bytesPerSecond
+    }
+
+    /**
+     * Parse a RIFF/WAVE file into its PCM payload. Only uncompressed PCM
+     * (format 1, or extensible wrapping PCM) is accepted; anything else —
+     * truncated, compressed, missing chunks — returns null so the caller
+     * degrades instead of muxing garbage. Pure.
+     */
+    internal fun parseWav(bytes: ByteArray): WavPcm? {
+        if (bytes.size < 44) return null
+        if (!bytes.asciiAt(0, "RIFF") || !bytes.asciiAt(8, "WAVE")) return null
+        var audioFormat = -1
+        var channels = 0
+        var sampleRate = 0
+        var bitsPerSample = 0
+        var dataStart = -1
+        var dataSize = 0
+        var offset = 12
+        while (offset + 8 <= bytes.size) {
+            val chunkId = bytes.ascii(offset, 4)
+            val chunkSize = bytes.u32le(offset + 4)
+            val chunkStart = offset + 8
+            if (chunkSize < 0 || chunkStart > bytes.size) return null
+            val available = minOf(chunkSize.toLong(), (bytes.size - chunkStart).toLong())
+            when (chunkId) {
+                "fmt " -> {
+                    if (available < 16) return null
+                    audioFormat = bytes.u16le(chunkStart)
+                    channels = bytes.u16le(chunkStart + 2)
+                    sampleRate = bytes.u32le(chunkStart + 4).toInt()
+                    bitsPerSample = bytes.u16le(chunkStart + 14)
+                }
+                "data" -> {
+                    dataStart = chunkStart
+                    dataSize = available.toInt()
+                }
+            }
+            // Chunks are word-aligned: odd sizes carry one pad byte.
+            val advance = chunkStart + chunkSize + (chunkSize and 1)
+            if (advance <= offset || advance > Int.MAX_VALUE) break
+            offset = advance.toInt()
+            if (dataStart >= 0 && audioFormat >= 0) break
+        }
+        // 0xFFFE = WAVE_FORMAT_EXTENSIBLE; TTS engines emit plain PCM (1),
+        // extensible files from them still carry PCM samples.
+        if (audioFormat != 1 && audioFormat != 0xFFFE) return null
+        if (channels <= 0 || sampleRate <= 0 || bitsPerSample <= 0) return null
+        if (dataStart < 0 || dataSize <= 0) return null
+        val frameBytes = channels * (bitsPerSample / 8)
+        if (frameBytes <= 0) return null
+        val usable = dataSize - (dataSize % frameBytes)
+        if (usable <= 0) return null
+        return WavPcm(
+            sampleRate = sampleRate,
+            channels = channels,
+            bitsPerSample = bitsPerSample,
+            pcm = bytes.copyOfRange(dataStart, dataStart + usable),
+        )
+    }
+
+    private fun ByteArray.ascii(offset: Int, length: Int): String =
+        String(this, offset, length, Charsets.US_ASCII)
+
+    private fun ByteArray.asciiAt(offset: Int, expected: String): Boolean =
+        size >= offset + expected.length && ascii(offset, expected.length) == expected
+
+    private fun ByteArray.u16le(offset: Int): Int =
+        (this[offset].toInt() and 0xFF) or ((this[offset + 1].toInt() and 0xFF) shl 8)
+
+    private fun ByteArray.u32le(offset: Int): Long =
+        (this[offset].toLong() and 0xFF) or
+            ((this[offset + 1].toLong() and 0xFF) shl 8) or
+            ((this[offset + 2].toLong() and 0xFF) shl 16) or
+            ((this[offset + 3].toLong() and 0xFF) shl 24)
+
+    /** Interleaved 16-bit PCM -> mono by channel averaging. Pure. */
+    internal fun downmixToMono16(pcm: ByteArray, channels: Int): ByteArray {
+        if (channels <= 1) return pcm.copyOf(pcm.size - (pcm.size % 2))
+        val frameBytes = channels * 2
+        val frames = pcm.size / frameBytes
+        val out = ByteArray(frames * 2)
+        for (frame in 0 until frames) {
+            var sum = 0
+            for (channel in 0 until channels) {
+                sum += readSample16(pcm, frame * frameBytes + channel * 2)
+            }
+            writeSample16(out, frame * 2, sum / channels)
+        }
+        return out
+    }
+
+    /** Mono 16-bit PCM sample-rate conversion, linear interpolation. Pure. */
+    internal fun resampleMono16(pcm: ByteArray, fromRate: Int, toRate: Int): ByteArray {
+        if (fromRate <= 0 || toRate <= 0 || pcm.size < 2) return ByteArray(0)
+        if (fromRate == toRate) return pcm.copyOf(pcm.size - (pcm.size % 2))
+        val inSamples = pcm.size / 2
+        val outSamples = (inSamples.toLong() * toRate / fromRate).toInt()
+        if (outSamples <= 0) return ByteArray(0)
+        val out = ByteArray(outSamples * 2)
+        for (i in 0 until outSamples) {
+            val sourcePos = i.toLong() * fromRate / toRate
+            val index = sourcePos.toInt().coerceAtMost(inSamples - 1)
+            val next = minOf(index + 1, inSamples - 1)
+            val fraction = (i.toLong() * fromRate % toRate).toFloat() / toRate
+            val a = readSample16(pcm, index * 2)
+            val b = readSample16(pcm, next * 2)
+            writeSample16(out, i * 2, (a + (b - a) * fraction).toInt())
+        }
+        return out
+    }
+
+    /**
+     * WAV -> mono 16-bit PCM at [AUDIO_SAMPLE_RATE], or null when the WAV
+     * is not 16-bit PCM (the only shape Android TTS writes). Pure.
+     */
+    internal fun normalizeNarrationPcm(wav: WavPcm): ByteArray? {
+        if (wav.bitsPerSample != 16) return null
+        val mono = downmixToMono16(wav.pcm, wav.channels)
+        if (mono.isEmpty()) return null
+        return resampleMono16(mono, wav.sampleRate, AUDIO_SAMPLE_RATE)
+            .takeIf { it.isNotEmpty() }
+    }
+
+    private fun readSample16(pcm: ByteArray, byteOffset: Int): Int {
+        val value = (pcm[byteOffset].toInt() and 0xFF) or
+            ((pcm[byteOffset + 1].toInt() and 0xFF) shl 8)
+        return if (value >= 0x8000) value - 0x10000 else value
+    }
+
+    private fun writeSample16(pcm: ByteArray, byteOffset: Int, sample: Int) {
+        val clamped = sample.coerceIn(-32768, 32767)
+        pcm[byteOffset] = (clamped and 0xFF).toByte()
+        pcm[byteOffset + 1] = ((clamped shr 8) and 0xFF).toByte()
+    }
+
+    /* ---------------- AAC encoding (timeline -> samples) ---------------- */
+
+    private class AacSample(val ptsUs: Long, val data: ByteArray, val flags: Int)
+
+    private class EncodedAudio(val format: MediaFormat, val samples: List<AacSample>)
+
+    /** Encode the whole PCM timeline to AAC samples in memory. Throws on failure. */
+    private fun encodeAac(pcm: ByteArray): EncodedAudio {
+        val format = MediaFormat.createAudioFormat(
+            MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_SAMPLE_RATE, 1,
+        ).apply {
+            setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BIT_RATE)
+            setInteger(
+                MediaFormat.KEY_AAC_PROFILE,
+                MediaCodecInfo.CodecProfileLevel.AACObjectLC,
+            )
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+        }
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        try {
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            val samples = mutableListOf<AacSample>()
+            var outputFormat: MediaFormat? = null
+            val info = MediaCodec.BufferInfo()
+            var fedBytes = 0
+            var inputDone = false
+            var outputDone = false
+            var stallRounds = 0
+            while (!outputDone) {
+                var progressed = false
+                if (!inputDone) {
+                    val inputIndex = encoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inputIndex >= 0) {
+                        progressed = true
+                        val buffer = encoder.getInputBuffer(inputIndex)
+                            ?: error("no audio input buffer")
+                        if (fedBytes < pcm.size) {
+                            val chunk = minOf(buffer.capacity(), pcm.size - fedBytes, 8192)
+                            buffer.clear()
+                            buffer.put(pcm, fedBytes, chunk)
+                            val ptsUs = (fedBytes / 2).toLong() * 1_000_000L / AUDIO_SAMPLE_RATE
+                            encoder.queueInputBuffer(inputIndex, 0, chunk, ptsUs, 0)
+                            fedBytes += chunk
+                        } else {
+                            val ptsUs = (pcm.size / 2).toLong() * 1_000_000L / AUDIO_SAMPLE_RATE
+                            encoder.queueInputBuffer(
+                                inputIndex, 0, 0, ptsUs,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                            )
+                            inputDone = true
+                        }
+                    }
+                }
+                while (true) {
+                    val outputIndex = encoder.dequeueOutputBuffer(
+                        info, if (inputDone) TIMEOUT_US else 0L,
+                    )
+                    when {
+                        outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            progressed = true
+                            outputFormat = encoder.outputFormat
+                        }
+                        outputIndex >= 0 -> {
+                            progressed = true
+                            val buffer = encoder.getOutputBuffer(outputIndex)
+                            val isConfig =
+                                info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                            if (!isConfig && info.size > 0 && buffer != null) {
+                                buffer.position(info.offset)
+                                buffer.limit(info.offset + info.size)
+                                val data = ByteArray(info.size)
+                                buffer.get(data)
+                                samples += AacSample(
+                                    info.presentationTimeUs, data, info.flags,
+                                )
+                            }
+                            encoder.releaseOutputBuffer(outputIndex, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                outputDone = true
+                            }
+                        }
+                        else -> break
+                    }
+                    if (outputDone) break
+                }
+                if (progressed) {
+                    stallRounds = 0
+                } else if (++stallRounds > 600) {
+                    error("audio encoder stalled")
+                }
+            }
+            val finalFormat = outputFormat ?: encoder.outputFormat
+            check(samples.isNotEmpty()) { "audio encoder produced no samples" }
+            return EncodedAudio(finalFormat, samples)
+        } finally {
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+        }
+    }
+
+    /* ---------------- video (+ audio) muxing ---------------- */
+
+    private suspend fun encode(
+        course: Course,
+        scenes: List<Scene>,
+        file: File,
+        slotFrames: List<Int>,
+        audio: EncodedAudio?,
+        onProgress: (Float) -> Unit,
+    ) {
+        // Frame 0 block is the cover; then one frame block per scene.
         val bitmaps = mutableListOf<Bitmap>()
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         try {
-            bitmaps += renderCover(course, scenes.size)
+            bitmaps += renderCover(course, scenes.size, audio != null)
             scenes.forEachIndexed { index, scene ->
                 bitmaps += renderScene(course, scene, index, scenes.size)
             }
             val planes = bitmaps.map { bitmapToYuv(it) }
-            val totalFrames = planes.size * FRAMES_PER_SCENE
+            val totalFrames = slotFrames.sum()
 
             val format = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT,
@@ -127,7 +615,28 @@ object VideoExport {
             muxer = muxerObj
 
             val info = MediaCodec.BufferInfo()
-            var trackIndex = -1
+            var videoTrackIndex = -1
+            var audioTrackIndex = -1
+            var audioSampleIndex = 0
+
+            // Write every audio sample due by [upToPtsUs] so the two
+            // tracks interleave in presentation order.
+            fun flushAudio(upToPtsUs: Long) {
+                if (audio == null || audioTrackIndex < 0) return
+                while (audioSampleIndex < audio.samples.size &&
+                    audio.samples[audioSampleIndex].ptsUs <= upToPtsUs
+                ) {
+                    val sample = audio.samples[audioSampleIndex]
+                    val bufferInfo = MediaCodec.BufferInfo().apply {
+                        set(0, sample.data.size, sample.ptsUs, sample.flags)
+                    }
+                    muxerObj.writeSampleData(
+                        audioTrackIndex, ByteBuffer.wrap(sample.data), bufferInfo,
+                    )
+                    audioSampleIndex++
+                }
+            }
+
             var frameIndex = 0
             var inputDone = false
             var outputDone = false
@@ -141,7 +650,8 @@ object VideoExport {
                         progressed = true
                         if (frameIndex < totalFrames) {
                             val size = fillInputBuffer(
-                                encoder, inputIndex, framePlanes(planes, frameIndex),
+                                encoder, inputIndex,
+                                framePlanes(planes, slotFrames, frameIndex),
                             )
                             val ptsUs = frameIndex * 1_000_000L / FPS
                             encoder.queueInputBuffer(inputIndex, 0, size, ptsUs, 0)
@@ -165,8 +675,11 @@ object VideoExport {
                     when {
                         outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             progressed = true
-                            if (trackIndex < 0) {
-                                trackIndex = muxerObj.addTrack(encoder.outputFormat)
+                            if (videoTrackIndex < 0) {
+                                videoTrackIndex = muxerObj.addTrack(encoder.outputFormat)
+                                if (audio != null) {
+                                    audioTrackIndex = muxerObj.addTrack(audio.format)
+                                }
                                 muxerObj.start()
                                 muxerStarted = true
                             }
@@ -181,7 +694,8 @@ object VideoExport {
                                 check(muxerStarted) { "encoder output before format change" }
                                 buffer.position(info.offset)
                                 buffer.limit(info.offset + info.size)
-                                muxerObj.writeSampleData(trackIndex, buffer, info)
+                                muxerObj.writeSampleData(videoTrackIndex, buffer, info)
+                                flushAudio(info.presentationTimeUs)
                             }
                             encoder.releaseOutputBuffer(outputIndex, false)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
@@ -198,6 +712,8 @@ object VideoExport {
                     error("encoder stalled")
                 }
             }
+            // Any audio past the last video timestamp still belongs in.
+            flushAudio(Long.MAX_VALUE)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -207,16 +723,25 @@ object VideoExport {
         }
     }
 
-    /** Planes for [frameIndex], cross-fading into the next scene at the tail. */
-    private fun framePlanes(planes: List<YuvPlanes>, frameIndex: Int): YuvPlanes {
-        val sceneIndex = (frameIndex / FRAMES_PER_SCENE).coerceAtMost(planes.lastIndex)
-        val within = frameIndex % FRAMES_PER_SCENE
-        val fadeStart = FRAMES_PER_SCENE - TRANSITION_FRAMES
-        return if (within >= fadeStart && sceneIndex < planes.lastIndex) {
+    /** Planes for [frameIndex], cross-fading into the next slot at the tail. */
+    private fun framePlanes(
+        planes: List<YuvPlanes>,
+        slotFrames: List<Int>,
+        frameIndex: Int,
+    ): YuvPlanes {
+        var slotIndex = 0
+        var within = frameIndex
+        while (slotIndex < slotFrames.lastIndex && within >= slotFrames[slotIndex]) {
+            within -= slotFrames[slotIndex]
+            slotIndex++
+        }
+        val slotLength = slotFrames[slotIndex]
+        val fadeStart = slotLength - TRANSITION_FRAMES
+        return if (within >= fadeStart && slotIndex < planes.lastIndex) {
             val alpha = (within - fadeStart + 1).toFloat() / (TRANSITION_FRAMES + 1)
-            blendPlanes(planes[sceneIndex], planes[sceneIndex + 1], alpha)
+            blendPlanes(planes[slotIndex], planes[slotIndex + 1], alpha)
         } else {
-            planes[sceneIndex]
+            planes[slotIndex]
         }
     }
 
@@ -230,7 +755,7 @@ object VideoExport {
         }
         // Fallback for encoders without an input Image: assume NV12 layout
         // (Y plane followed by interleaved UV). Rare; failure still returns
-        // null from export() instead of crashing.
+        // a null file from export instead of crashing.
         val buffer = codec.getInputBuffer(index) ?: error("no input buffer")
         buffer.clear()
         buffer.put(planes.y)
@@ -325,7 +850,7 @@ object VideoExport {
         Palette(Color.rgb(20, 36, 54), Color.rgb(92, 200, 235)),
     )
 
-    private fun renderCover(course: Course, sceneCount: Int): Bitmap {
+    private fun renderCover(course: Course, sceneCount: Int, audioIncluded: Boolean): Bitmap {
         val palette = palettes[0]
         val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -346,7 +871,11 @@ object VideoExport {
             )
         }
         drawText(
-            canvas, "共 $sceneCount 个场景 · 无声视频，讲解以字幕呈现",
+            canvas, if (audioIncluded) {
+                "共 $sceneCount 个场景 · 含语音讲解，字幕同步呈现"
+            } else {
+                "共 $sceneCount 个场景 · 无声视频，讲解以字幕呈现"
+            },
             80f, HEIGHT - 120f, 28f, Color.rgb(160, 176, 200),
         )
         return bitmap
@@ -376,7 +905,7 @@ object VideoExport {
         y += 14f
         if (scene.body.isNotBlank()) {
             y += drawText(
-                canvas, scene.body, 80f, y, 31f,
+                canvas, SimDsl.stripFromBody(scene.body), 80f, y, 31f,
                 Color.rgb(205, 216, 235), maxLines = 3,
             )
             y += 10f
@@ -392,7 +921,7 @@ object VideoExport {
         }
 
         // Subtitle bar: narration, falling back to the scene body.
-        val subtitle = scene.narration.ifBlank { scene.body }.trim()
+        val subtitle = scene.narration.ifBlank { SimDsl.stripFromBody(scene.body) }.trim()
         if (subtitle.isNotBlank()) {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(205, 0, 0, 0)

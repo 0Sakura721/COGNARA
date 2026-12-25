@@ -1,6 +1,7 @@
 package com.cognara.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,9 +39,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.cognara.app.agent.WorkbenchCommands
+import com.cognara.app.data.GenStepState
+import com.cognara.app.data.GenerationStep
+import com.cognara.app.data.WorkbenchContext
 import com.cognara.app.agent.WorkbenchEditCommand
 import com.cognara.app.agent.WorkbenchEditKind
 import java.text.SimpleDateFormat
@@ -74,10 +83,14 @@ fun WorkbenchPanel(
     val busyText by viewModel.busy.collectAsState()
     val streamPreview by viewModel.streamPreview.collectAsState()
     val hasKey by viewModel.hasKey.collectAsState()
+    val docs by viewModel.docs.collectAsState()
+    val vmSteps by viewModel.generationSteps.collectAsState()
     var input by rememberSaveable { mutableStateOf("") }
+    // Knowledge docs picked via @mention for the next message.
+    var referencedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scrollState = rememberScrollState()
 
-    var selectedCourseId by remember { mutableStateOf<String?>(null) }
+    var selectedCourseId by rememberSaveable { mutableStateOf<String?>(null) }
     val editCourse = courses.firstOrNull { it.id == selectedCourseId }
         ?: courses.maxByOrNull { it.updatedAt }
     var editSteps by remember { mutableStateOf<List<PlanStep>>(emptyList()) }
@@ -212,8 +225,17 @@ fun WorkbenchPanel(
         if (command != null) {
             executeEdit(command)
         } else {
+            val referenced = WorkbenchContext.referencedDocs(clean, docs, referencedDocIds)
+            val baseMaterial = materialProvider()
+            val referencedBlock = WorkbenchContext.referencedMaterial(referenced)
+            val material = listOf(baseMaterial, referencedBlock)
+                .filter { it.isNotBlank() }.joinToString("\n\n")
+            if (referenced.isNotEmpty()) {
+                log("引用", "@引用 ${referenced.size} 份知识库资料拼入上下文")
+            }
             log("规划", "发送规划需求：${clean.take(40)}")
-            viewModel.sendWorkbench(clean, materialProvider())
+            viewModel.sendWorkbench(clean, material)
+            referencedDocIds = emptySet()
         }
     }
 
@@ -280,13 +302,15 @@ fun WorkbenchPanel(
                     )
                 }
                 messages.forEach { message ->
-                    val mine = message.role.equals("user", ignoreCase = true)
-                    ChatBubble(
-                        name = if (mine) "我" else "规划智能体",
-                        text = message.content,
-                        mine = mine,
-                        icon = if (mine) "me" else "spark",
-                    )
+                    key(message.id) {
+                        val mine = message.role.equals("user", ignoreCase = true)
+                        ChatBubble(
+                            name = if (mine) "我" else "规划智能体",
+                            text = message.content,
+                            mine = mine,
+                            icon = if (mine) "me" else "spark",
+                        )
+                    }
                 }
                 if (busy) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -297,6 +321,157 @@ fun WorkbenchPanel(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+
+            // Context size estimate + one-click local compression.
+            val referencedDocs = remember(input, docs, referencedDocIds) {
+                WorkbenchContext.referencedDocs(input, docs, referencedDocIds)
+            }
+            val contextTokens = remember(messages, input, referencedDocs) {
+                WorkbenchContext.estimateTokens(messages) +
+                    WorkbenchContext.estimateTokens(input) +
+                    referencedDocs.sumOf {
+                        WorkbenchContext.estimateTokens(it.content.take(3000))
+                    }
+            }
+            val contextTooLong = WorkbenchContext.needsCompression(contextTokens)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CognaraIcon(
+                    if (contextTooLong) "clock" else "list",
+                    size = 16.dp,
+                    tint = if (contextTooLong) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Text(
+                    "对话上下文约 $contextTokens token（估算）" +
+                        if (contextTooLong) {
+                            "，已超过 ${WorkbenchContext.COMPRESSION_THRESHOLD_TOKENS}，建议压缩"
+                        } else {
+                            ""
+                        },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (contextTooLong) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                if (contextTooLong ||
+                    messages.size > WorkbenchContext.KEEP_RECENT_MESSAGES + 1
+                ) {
+                    TextButton(
+                        onClick = { viewModel.compressWorkbenchContext() },
+                        enabled = !busy,
+                    ) { Text("一键摘要压缩") }
+                }
+            }
+            if (referencedDocs.isNotEmpty()) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "已引用：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    referencedDocs.forEach { doc ->
+                        FilterChip(
+                            selected = true,
+                            onClick = {
+                                referencedDocIds = referencedDocIds - doc.id
+                                // Also drop the @《标题》 mention, or the
+                                // title match would re-reference the doc.
+                                input = input.replace("@《${doc.title}》", "")
+                                    .replace(Regex(" {2,}"), " ")
+                            },
+                            label = { Text("@${doc.title} ✕", maxLines = 1) },
+                        )
+                    }
+                }
+            }
+            val mentionQuery = WorkbenchContext.mentionQuery(input)
+            if (mentionQuery != null) {
+                val candidates = docs.filter { doc ->
+                    mentionQuery.isBlank() ||
+                        doc.title.contains(mentionQuery, ignoreCase = true) ||
+                        doc.folder.contains(mentionQuery, ignoreCase = true)
+                }.take(6)
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "引用知识库资料（当前档案）",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (candidates.isEmpty()) {
+                        Text(
+                            if (docs.isEmpty()) {
+                                "当前档案的知识库还没有资料，先到「复习 → 知识库」导入"
+                            } else {
+                                "没有匹配「$mentionQuery」的资料"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    candidates.forEach { doc ->
+                        key(doc.id) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .semantics {
+                                        contentDescription = "引用资料 ${doc.title}"
+                                        role = Role.Button
+                                    }
+                                    .clickable {
+                                        input = WorkbenchContext.insertMention(input, doc.title)
+                                        referencedDocIds = referencedDocIds + doc.id
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CognaraIcon(
+                                    "file", size = 18.dp,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        doc.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        listOf(doc.folder, doc.source)
+                                            .filter { it.isNotBlank() }.joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                CognaraIcon(
+                                    "at", size = 16.dp,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -312,7 +487,7 @@ fun WorkbenchPanel(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text("描述课堂，或说「把第 3 页改简单点」…") },
+                    placeholder = { Text("描述课堂；输入 @ 引用知识库资料…") },
                     minLines = 1,
                     maxLines = 4,
                     modifier = Modifier.weight(1f),
@@ -371,6 +546,35 @@ fun WorkbenchPanel(
             val savedCourse = outline?.let { current ->
                 courses.firstOrNull { it.title == current.title }
             }
+            if (editSteps.isEmpty() && vmSteps.isNotEmpty()) {
+                GenerationChecklistCard(vmSteps)
+                if (toolLog.isNotEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "工具日志",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        toolLog.forEach { line ->
+                            key(line) {
+                                Text(
+                                    line,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            GenerationFailureCard(viewModel)
             val generationSteps = listOf(
                 PlanStep(
                     "规划大纲" + (outline?.let { "「${it.title}」${it.items.size} 个场景" } ?: ""),
@@ -388,7 +592,9 @@ fun WorkbenchPanel(
                 ),
             )
             val planSteps = editSteps.ifEmpty { generationSteps }
-            if (editSteps.isNotEmpty() || outline != null || generating || busy) {
+            if (editSteps.isNotEmpty() ||
+                (vmSteps.isEmpty() && (outline != null || generating || busy))
+            ) {
                 Column(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
@@ -513,6 +719,151 @@ fun GenerationControls(viewModel: CognaraViewModel) {
             CognaraIcon("stop", size = 16.dp, tint = MaterialTheme.colorScheme.error)
             Spacer(Modifier.width(8.dp))
             Text("取消生成", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+/**
+ * 规划 → 大纲 → 逐场景生成 → 完成 checklist with live step states.
+ * Shared by the workbench and the classic create flow.
+ */
+@Composable
+fun GenerationChecklistCard(
+    steps: List<GenerationStep>,
+    title: String = "生成进度",
+) {
+    if (steps.isEmpty()) return
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CognaraIcon("list", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${steps.count { it.state == GenStepState.DONE }} / ${steps.size}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        steps.forEach { step ->
+            key(step.label) {
+                val stateLabel = when (step.state) {
+                    GenStepState.DONE -> "已完成"
+                    GenStepState.ACTIVE -> "进行中"
+                    GenStepState.FAILED -> "失败"
+                    GenStepState.PENDING -> "等待中"
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = "步骤 ${step.label}：$stateLabel"
+                    },
+                ) {
+                    when (step.state) {
+                        GenStepState.ACTIVE -> CircularProgressIndicator(Modifier.size(16.dp))
+                        GenStepState.DONE -> CognaraIcon(
+                            "check", size = 16.dp, tint = MaterialTheme.colorScheme.primary,
+                        )
+                        GenStepState.FAILED -> CognaraIcon(
+                            "close", size = 16.dp, tint = MaterialTheme.colorScheme.error,
+                        )
+                        GenStepState.PENDING -> CognaraIcon(
+                            "clock", size = 16.dp,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        step.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = when (step.state) {
+                            GenStepState.FAILED -> MaterialTheme.colorScheme.error
+                            GenStepState.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        stateLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Shown after a model generation failed twice (initial + automatic
+ * retry) and fell back locally: retry as-is, or with a different model
+ * for that one attempt (saved settings stay untouched).
+ */
+@Composable
+fun GenerationFailureCard(viewModel: CognaraViewModel) {
+    val failure by viewModel.generationFailure.collectAsState()
+    val generating by viewModel.generating.collectAsState()
+    val workbenchBusy by viewModel.workbenchBusy.collectAsState()
+    var alternateModel by remember(failure) { mutableStateOf("") }
+    val current = failure ?: return
+    val busyNow = generating || workbenchBusy
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CognaraIcon("close", size = 18.dp, tint = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "${current.label}失败（已自动重试一次）",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { viewModel.dismissGenerationFailure() }) {
+                Text("忽略")
+            }
+        }
+        Text(
+            "模型「${current.modelUsed}」返回：${current.message}。当前结果是本地模板兜底，未冒充模型生成。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+        )
+        OutlinedTextField(
+            value = alternateModel,
+            onValueChange = { alternateModel = it },
+            label = { Text("换个模型重试（仅本次，不改设置）") },
+            placeholder = { Text("填模型名，如 deepseek-chat") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = { viewModel.retryGeneration(null) },
+                enabled = !busyNow,
+                modifier = Modifier.weight(1f),
+            ) {
+                CognaraIcon("refresh", size = 16.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("用原模型重试")
+            }
+            Button(
+                onClick = { viewModel.retryGeneration(alternateModel.trim()) },
+                enabled = !busyNow && alternateModel.isNotBlank(),
+                modifier = Modifier.weight(1f),
+            ) { Text("换模型重试") }
         }
     }
 }
