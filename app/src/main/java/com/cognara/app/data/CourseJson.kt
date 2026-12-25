@@ -352,7 +352,7 @@ object CourseShareCode {
             appendLine("COGNARA 课堂分享码 v1")
             appendLine("标题：${course.title}（${course.scenes.size} 个场景）")
             appendLine("在 COGNARA「我的 → 本地档案 → 导入分享码 / 备份」粘贴即可导入到当前档案。")
-            appendLine("这是离线分享码，没有服务端同步；导入后是独立副本，互不影响。")
+            appendLine("这是离线分享码，无服务端同步；导入后是独立副本，互不影响。")
             append(PREFIX).append(payload).append('.')
             append(crc.toString(16).padStart(8, '0'))
         }
