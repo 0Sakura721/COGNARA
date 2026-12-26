@@ -14,7 +14,7 @@ COGNARA 是清华大学 THU-MAIC 团队开源项目 [OpenMAIC](https://github.co
 交互仿真用 Compose Canvas 实现，代码与依赖中不存在任何网页视图组件
 （`scripts/quality-check.sh` 在 CI 中强制检查）。
 
-当前版本 **v0.4.0「全部上」**：界面形态向 OpenMAIC 靠拢约 70%（首页工作台、创建双模式、
+当前版本 **v0.5.0「固定签名 + 瘦身 + 打磨」**：界面形态向 OpenMAIC 靠拢约 70%（首页工作台、创建双模式、
 课堂舞台 + 讨论 + 底部控制的布局与信息层级），功能覆盖的诚实对照见
 [PLAN.md](PLAN.md)（32 项中完全已实现 30 项、部分实现 2 项、未做 0 项；
 部分项为音视频文件自动转写与服务端同步的本地替代，界面明说）。
@@ -26,9 +26,14 @@ COGNARA 是清华大学 THU-MAIC 团队开源项目 [OpenMAIC](https://github.co
 **https://github.com/0Sakura721/COGNARA/releases/download/latest/COGNARA.apk**
 
 每次推送到 `main`，GitHub Actions 会构建并更新 rolling `latest` Release。
-当前为 debug 签名包（固定签名逻辑已预留，配置 `COGNARA_*` Secrets 后自动启用）。
+v0.5.0 起接入固定签名（密钥存私有 sign-key 库，经 `COGNARA_*` Secrets 注入 CI；
+无 Secret 时回退 debug 签名不失败）。**首次从旧 debug 签名版升级需先在应用内
+导出备份、卸载旧版、安装新版、再导入备份**，之后即可覆盖升级。
+瘦身：只打包 arm64-v8a + armeabi-v7a（不再支持 x86/x86_64 模拟器）、R8 压缩 +
+资源收缩、语言资源只留中英；ML Kit 中文 OCR 仍为 bundled 离线模型（国内无
+GMS 设备也能用），不换 Play 服务下载版。
 
-## 功能（v0.4.0）
+## 功能（v0.5.0，功能同 v0.4.0 并打磨）
 
 - **首页工作台**：渐变大输入框一句话生成课堂；粘贴材料 / 导入文件 / 导入链接 /
   引用知识库 / Agent 工作台五个入口；课程搜索、断点续播卡、课程网格

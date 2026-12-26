@@ -4,7 +4,7 @@ COGNARA = Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent
 目标：把清华 OpenMAIC（Next.js + LangGraph 的多智能体互动课堂）移植为
 Kotlin + Jetpack Compose 全原生 Android，绝不使用网页视图容器。
 
-## 覆盖率（v0.4.0，诚实标注）
+## 覆盖率（v0.5.0，诚实标注）
 
 - **界面形态约 70% 相似**：首页工作台（大输入 + 入口 + 课程网格）、创建双模式
   （经典一键 / Agent 工作台）、课堂（舞台 + 老师卡 + 讨论 + 字幕条 + 底部控制 +
