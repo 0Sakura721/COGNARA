@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -92,6 +93,7 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
+    val t = cognaraTokens()
     val docs by viewModel.docs.collectAsState()
     val transcribeProgress by viewModel.transcribeProgress.collectAsState()
     val transcribeOutcome by viewModel.transcribeOutcome.collectAsState()
@@ -105,31 +107,20 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
     var deleteTarget by remember { mutableStateOf<KnowledgeDoc?>(null) }
     var linkUrl by remember { mutableStateOf("") }
     var importFolder by remember { mutableStateOf("默认文件夹") }
+    var showImportPanel by remember { mutableStateOf(false) }
     var showTranscription by remember { mutableStateOf(false) }
-    // Camera capture target (doc id to relative path), set before launch.
+    var query by remember { mutableStateOf("") }
     var pendingCamera by remember { mutableStateOf<Pair<String, String>?>(null) }
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
-    /**
-     * Save an archived image doc, then OCR it in the background: recognized
-     * text fills the doc content and the source gains the 图片 OCR label.
-     * Empty/failed OCR leaves the doc as-is for manual transcription.
-     */
-    fun saveImageDocWithOcr(
-        doc: KnowledgeDoc,
-        file: File,
-        fileName: String,
-        relativePath: String,
-    ) {
+    fun saveImageDocWithOcr(doc: KnowledgeDoc, file: File, fileName: String, relativePath: String) {
         viewModel.saveDoc(doc)
-        viewModel.showMessage("图片已存入知识库，正在离线识别图中文字（OCR）…")
+        viewModel.showMessage("图片已存入资料室，正在离线 OCR 识别…")
         scope.launch {
             val outcome = OcrEngine.recognizeFile(context, file)
             if (outcome.succeeded) {
                 val current = viewModel.docs.value.firstOrNull { it.id == doc.id }
                 if (current != null && current.content.isNotBlank()) {
-                    // The user already typed a transcription meanwhile;
-                    // never overwrite their words with OCR output.
                     viewModel.showMessage("图片 OCR 已完成，但资料里已有手动转录，未覆盖")
                 } else {
                     viewModel.saveDoc(
@@ -139,21 +130,14 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                             updatedAt = System.currentTimeMillis(),
                         ),
                     )
-                    viewModel.showMessage(
-                        "图片 OCR 完成：识别到 ${outcome.text.length} 字，已存入资料内容，" +
-                            "@引用时会进入生成材料",
-                    )
+                    viewModel.showMessage("图片 OCR 完成：识别到 ${outcome.text.length} 字")
                 }
             } else {
-                viewModel.showMessage(
-                    "图片已存入。${outcome.error ?: "OCR 没识别到文字"}；点开图片可手动转录",
-                )
+                viewModel.showMessage("图片已存入。${outcome.error ?: "OCR 没识别到文字"}；点开可手动转录")
             }
         }
     }
 
-    // Archive an image/audio/video file itself (streamed copy, size-capped).
-    // Images then go through OCR; audio/video docs hold timestamped notes.
     fun archiveMedia(uri: Uri, fallback: MaterialImport.MediaKind) {
         scope.launch {
             val name = readUriName(context, uri)
@@ -186,17 +170,12 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                 saveImageDocWithOcr(doc, target, name, relativePath)
             } else {
                 viewModel.saveDoc(doc)
-                viewModel.showMessage(
-                    "${kind.label}已存入知识库。点开可播放并添加带时间戳的笔记；" +
-                        "想转成文字用「音视频转写」重新选这个文件",
-                )
+                viewModel.showMessage("${kind.label}已存入知识库，点开可播放记笔记")
             }
         }
     }
 
-    val fileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
                 val name = readUriName(context, uri)
@@ -207,52 +186,33 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                 }
                 val ext = name.substringAfterLast('.', "").lowercase()
                 if (ext in setOf("doc", "ppt", "xls")) {
-                    viewModel.showMessage("旧版 .doc/.ppt/.xls 暂不支持，请另存为 docx/pptx/xlsx 后再导入")
+                    viewModel.showMessage("旧版 .doc/.ppt/.xls 请另存为 docx/pptx/xlsx 后再导入")
                     return@launch
                 }
                 val size = readUriSize(context, uri)
                 if (size != null && size > MaterialImport.MAX_FILE_BYTES) {
-                    viewModel.showMessage("文件超过 64MB 上限，暂不能导入")
+                    viewModel.showMessage("文件超过 64MB 上限")
                     return@launch
                 }
                 val bytes = readUriBytes(context, uri)
                 when {
                     bytes == null -> viewModel.showMessage("导入失败：读不到文件内容")
-                    bytes.size > MaterialImport.MAX_FILE_BYTES ->
-                        viewModel.showMessage("文件超过 64MB 上限，暂不能导入")
-                    else -> viewModel.importMaterial(
-                        name, bytes, importFolder.trim().ifBlank { "默认文件夹" },
-                    )
+                    bytes.size > MaterialImport.MAX_FILE_BYTES -> viewModel.showMessage("文件超过 64MB 上限")
+                    else -> viewModel.importMaterial(name, bytes, importFolder.trim().ifBlank { "默认文件夹" })
                 }
             }
         }
     }
-    val imageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri ->
+    val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) archiveMedia(uri, MaterialImport.MediaKind.IMAGE)
     }
-    val mediaLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
+    val mediaLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) archiveMedia(uri, MaterialImport.MediaKind.AUDIO)
     }
-    // 音视频文件转写：BYOK Whisper 兼容接口，或诚实降级笔记骨架。
-    val transcribeLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            viewModel.transcribeMediaFile(
-                uri,
-                importFolder.trim().ifBlank { "默认文件夹" },
-            )
-        }
+    val transcribeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.transcribeMediaFile(uri, importFolder.trim().ifBlank { "默认文件夹" })
     }
-    // Full-resolution capture straight into materials/ via FileProvider
-    // (files-path covers it); no CAMERA permission needed for the intent.
-    val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicture(),
-    ) { success ->
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val pending = pendingCamera
         pendingCamera = null
         if (pending != null) {
@@ -266,16 +226,13 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                         title = name.substringBeforeLast('.'),
                         folder = importFolder.trim().ifBlank { "默认文件夹" },
                         content = "",
-                        source = MaterialImport.mediaSource(
-                            MaterialImport.MediaKind.IMAGE, name, relativePath,
-                        ),
+                        source = MaterialImport.mediaSource(MaterialImport.MediaKind.IMAGE, name, relativePath),
                     ),
                     file, name, relativePath,
                 )
             } else {
-                // Cancelled or the camera wrote nothing: clean up quietly.
                 scope.launch(Dispatchers.IO) { runCatching { file.delete() } }
-                if (success) viewModel.showMessage("拍照失败：没有拿到照片，可以导入图片识别")
+                if (success) viewModel.showMessage("拍照失败：没有拿到照片")
             }
         }
     }
@@ -289,278 +246,245 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
             FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
         }.getOrNull()
         if (uri == null) {
-            viewModel.showMessage("无法启动相机，可以导入图片识别")
+            viewModel.showMessage("无法启动相机")
             return
         }
         pendingCamera = id to relativePath
         runCatching { cameraLauncher.launch(uri) }.onFailure {
             pendingCamera = null
-            viewModel.showMessage("这台设备没有可用的相机应用，可以导入图片识别")
+            viewModel.showMessage("这台设备没有可用的相机应用")
         }
     }
 
     val folders = docs.map { it.folder.ifBlank { "默认文件夹" } }.distinct().sorted()
     val visible = docs.filter {
-        folderFilter == null || it.folder.ifBlank { "默认文件夹" } == folderFilter
+        (folderFilter == null || it.folder.ifBlank { "默认文件夹" } == folderFilter) &&
+            (query.isBlank() || it.title.contains(query, ignoreCase = true) || it.content.contains(query, ignoreCase = true))
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
             Row(
-                Modifier.padding(top = 10.dp),
+                modifier = Modifier.padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconAction("back", "返回") { onBack() }
-                Column(Modifier.weight(1f)) {
-                    Text("知识库", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        "资料按文件夹整理，创建课堂时可 @引用",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Box(Modifier.weight(1f)) {
+                    AtelierHeader(
+                        eyebrow = "LIBRARY · 资料室",
+                        title = "知识库",
+                        subtitle = "${docs.size} 份素材，生成课堂时 @引用。",
                     )
                 }
-                Button(onClick = { creating = true }) {
-                    CognaraIcon("create", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
-                    Spacer(Modifier.width(6.dp))
-                    Text("新建笔记")
-                }
+                AtelierIconButton("create", "新建笔记", { creating = true }, active = true)
             }
         }
+
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SectionHeader("导入资料", "upload")
-                    OutlinedTextField(
-                        value = importFolder,
-                        onValueChange = { importFolder = it },
-                        label = { Text("存入文件夹") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+            Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AtelierTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "搜索资料标题或正文…",
+                    leadingIcon = "search",
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AtelierPrimaryButton(
+                        text = "导入素材",
+                        icon = "upload",
+                        onClick = { showImportPanel = !showImportPanel },
+                        modifier = Modifier.weight(1f),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { fileLauncher.launch(materialMimeTypes) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            CognaraIcon("file", size = 17.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("导入文件", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { imageLauncher.launch("image/*") },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            CognaraIcon("image", size = 17.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("导入图片", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { mediaLauncher.launch(arrayOf("audio/*", "video/*")) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            CognaraIcon("play", size = 17.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("音视频", maxLines = 1)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { launchCamera() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            CognaraIcon("image", size = 17.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("拍照识别", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { showTranscription = !showTranscription },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            CognaraIcon("mic", size = 17.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (showTranscription) "收起转写" else "录音转写", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                transcribeLauncher.launch(arrayOf("audio/*", "video/*"))
-                            },
-                            enabled = transcribeProgress == null,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            CognaraIcon("wave", size = 17.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("音视频转写", maxLines = 1)
-                        }
-                    }
-                    transcribeProgress?.let { progress ->
-                        TranscribeProgressCard(
-                            progress = progress,
-                            onCancel = { viewModel.cancelTranscribe() },
-                        )
-                    }
-                    if (transcribeProgress == null) {
-                        transcribeOutcome?.let { outcome ->
-                            TranscribeOutcomeCard(
-                                outcome = outcome,
-                                onDismiss = { viewModel.dismissTranscribeOutcome() },
+                    AtelierSecondaryButton(
+                        text = "拍照 OCR",
+                        icon = "image",
+                        onClick = { launchCamera() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (showImportPanel) {
+                    PaperCard {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SectionHeader("收纳新素材", "upload")
+                            AtelierTextField(
+                                value = importFolder,
+                                onValueChange = { importFolder = it },
+                                label = "存入文件夹",
+                                placeholder = "默认文件夹",
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AtelierSecondaryButton("文件", "file", { fileLauncher.launch(materialMimeTypes) }, Modifier.weight(1f), compact = true)
+                                AtelierSecondaryButton("图片", "image", { imageLauncher.launch("image/*") }, Modifier.weight(1f), compact = true)
+                                AtelierSecondaryButton("音视频", "play", { mediaLauncher.launch(arrayOf("audio/*", "video/*")) }, Modifier.weight(1f), compact = true)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AtelierSecondaryButton(
+                                    if (showTranscription) "收起转写" else "录音转写",
+                                    "mic",
+                                    { showTranscription = !showTranscription },
+                                    Modifier.weight(1f),
+                                    active = showTranscription,
+                                )
+                                AtelierSecondaryButton(
+                                    "音视频转写",
+                                    "wave",
+                                    { transcribeLauncher.launch(arrayOf("audio/*", "video/*")) },
+                                    Modifier.weight(1f),
+                                    enabled = transcribeProgress == null,
+                                )
+                            }
+                            transcribeProgress?.let { progress ->
+                                TranscribeProgressCard(progress = progress, onCancel = { viewModel.cancelTranscribe() })
+                            }
+                            if (transcribeProgress == null) {
+                                transcribeOutcome?.let { outcome ->
+                                    TranscribeOutcomeCard(outcome = outcome, onDismiss = { viewModel.dismissTranscribeOutcome() })
+                                }
+                            }
+                            if (showTranscription) {
+                                TranscriptionPanel(
+                                    onSave = { text ->
+                                        viewModel.saveDoc(
+                                            KnowledgeDoc(
+                                                title = "录音转写 ${dateFormat.format(Date())}",
+                                                folder = importFolder.trim().ifBlank { "默认文件夹" },
+                                                content = text,
+                                                source = MaterialImport.TRANSCRIPT_SOURCE_LABEL,
+                                            ),
+                                        )
+                                        viewModel.showMessage("录音转写已存入知识库（${text.length} 字）")
+                                    },
+                                    onError = { viewModel.showMessage(it) },
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AtelierTextField(
+                                    value = linkUrl,
+                                    onValueChange = { linkUrl = it },
+                                    placeholder = "网页链接 https://…",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                AtelierSecondaryButton(
+                                    "抓取",
+                                    "link",
+                                    onClick = {
+                                        viewModel.importUrl(linkUrl.trim(), importFolder.trim().ifBlank { "默认文件夹" })
+                                        linkUrl = ""
+                                    },
+                                    enabled = linkUrl.isNotBlank(),
+                                )
+                            }
+                            Text(
+                                "支持 PDF / Word / PPT / Excel / EPUB / 文本；图片自动离线 OCR；音视频可用 Whisper 接口转写。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.softInk,
                             )
                         }
                     }
-                    if (showTranscription) {
-                        TranscriptionPanel(
-                            onSave = { text ->
-                                viewModel.saveDoc(
-                                    KnowledgeDoc(
-                                        title = "录音转写 ${dateFormat.format(Date())}",
-                                        folder = importFolder.trim().ifBlank { "默认文件夹" },
-                                        content = text,
-                                        source = MaterialImport.TRANSCRIPT_SOURCE_LABEL,
-                                    ),
-                                )
-                                viewModel.showMessage(
-                                    "录音转写已存入知识库（${text.length} 字），@引用时会进入生成材料",
-                                )
-                            },
-                            onError = { viewModel.showMessage(it) },
-                        )
-                    }
-                    Text(
-                        "支持文本 / Markdown / PDF / Word(docx) / PPT(pptx) / Excel(xlsx) / EPUB。" +
-                            "图片导入或拍照后自动离线 OCR 识别图中文字（识别不到可手动转录）；" +
-                            "音视频可存档播放记时间戳笔记，也可用「音视频转写」" +
-                            "经 Whisper 兼容接口转成带时间戳的文字稿（需配 API Key）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = linkUrl,
-                            onValueChange = { linkUrl = it },
-                            label = { Text("网页链接 https://…") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = {
-                                viewModel.importUrl(
-                                    linkUrl.trim(),
-                                    importFolder.trim().ifBlank { "默认文件夹" },
-                                )
-                                linkUrl = ""
-                            },
-                            enabled = linkUrl.isNotBlank(),
+                }
+            }
+        }
+
+        if (folders.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf<Pair<String?, String>>(null to "全部 ${docs.size}") + folders.map {
+                        it to "$it ${docs.count { d -> d.folder.ifBlank { "默认文件夹" } == it }}"
+                    }.forEach { (key, label) ->
+                        val active = folderFilter == key
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) t.accent else t.card)
+                                .clickable { folderFilter = key }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
-                            CognaraIcon("link", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
-                            Spacer(Modifier.width(6.dp))
-                            Text("导入")
+                            Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) t.onAccent else t.ink)
                         }
                     }
                 }
             }
         }
-        if (folders.isNotEmpty()) {
-            item {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = folderFilter == null,
-                        onClick = { folderFilter = null },
-                        label = { Text("全部 ${docs.size}") },
-                    )
-                    folders.forEach { folder ->
-                        FilterChip(
-                            selected = folderFilter == folder,
-                            onClick = { folderFilter = folder },
-                            label = {
-                                Text("$folder ${docs.count { it.folder.ifBlank { "默认文件夹" } == folder }}")
-                            },
-                        )
-                    }
-                }
-            }
-        }
+
         if (visible.isEmpty()) {
             item {
-                EmptyHint(
-                    "library",
-                    if (docs.isEmpty()) "知识库还是空的" else "这个文件夹里没有资料",
-                    "导入课文、笔记或网页链接，创建课堂时 @引用它们，生成会围绕你的资料展开。",
-                )
+                Box(Modifier.padding(horizontal = 20.dp)) {
+                    EmptyHint(
+                        "library",
+                        if (docs.isEmpty()) "资料室还是空的" else "没有匹配的资料",
+                        "导入课文、笔记或网页链接，创建课堂时 @引用它们。",
+                    )
+                }
             }
         }
+
         items(visible, key = { it.id }) { doc ->
             val mediaKind = MaterialImport.mediaKindFromSource(doc.source)
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth().clickable {
-                    if (mediaKind != null) mediaDoc = doc else editing = doc
-                },
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (mediaKind == MaterialImport.MediaKind.IMAGE) {
-                        MediaThumbnail(doc, height = 140)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon(
-                            when (mediaKind) {
-                                MaterialImport.MediaKind.IMAGE -> "image"
-                                MaterialImport.MediaKind.AUDIO -> "voice"
-                                MaterialImport.MediaKind.VIDEO -> "play"
-                                null -> if (
-                                    doc.source.contains("链接") || doc.source.contains("http")
-                                ) "link" else "file"
-                            },
-                            size = 20.dp,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            doc.title.ifBlank { "未命名资料" },
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                        )
-                        IconAction("edit", "编辑") { editing = doc }
-                        IconAction("trash", "删除") { deleteTarget = doc }
-                    }
-                    if (doc.content.isNotBlank()) {
-                        Text(
-                            doc.content,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 3,
-                        )
-                    } else if (mediaKind != null) {
-                        Text(
-                            when (mediaKind) {
-                                MaterialImport.MediaKind.IMAGE ->
-                                    "还没有识别文本，点开图片可重新 OCR 或手动转录"
-                                else -> "文件本身不转写，点开播放并记时间戳笔记"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.padding(horizontal = 20.dp)) {
+                PaperCard(
+                    onClick = { if (mediaKind != null) mediaDoc = doc else editing = doc },
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (mediaKind == MaterialImport.MediaKind.IMAGE) {
+                            MediaThumbnail(doc, height = 140)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(t.accentSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CognaraIcon(
+                                    when (mediaKind) {
+                                        MaterialImport.MediaKind.IMAGE -> "image"
+                                        MaterialImport.MediaKind.AUDIO -> "voice"
+                                        MaterialImport.MediaKind.VIDEO -> "play"
+                                        null -> if (doc.source.contains("链接") || doc.source.contains("http")) "link" else "file"
+                                    },
+                                    size = 18.dp,
+                                    tint = t.accent,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    doc.title.ifBlank { "未命名资料" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = t.ink,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    "${MaterialImport.displaySource(doc.source)} · ${dateFormat.format(Date(doc.updatedAt))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.softInk,
+                                    maxLines = 1,
+                                )
+                            }
+                            IconAction("edit", "编辑") { editing = doc }
+                            IconAction("trash", "删除") { deleteTarget = doc }
+                        }
+                        if (doc.content.isNotBlank()) {
+                            Text(
+                                doc.content,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = t.softInk,
+                                maxLines = 2,
+                            )
+                        }
                         SourceTag(doc.folder.ifBlank { "默认文件夹" })
-                        Text(
-                            "${MaterialImport.displaySource(doc.source)} · 更新于 ${dateFormat.format(Date(doc.updatedAt))}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        item { Spacer(Modifier.height(24.dp)) }
     }
 
     if (creating) {
@@ -713,72 +637,36 @@ fun KnowledgePicker(
     onToggle: (String) -> Unit,
     onOpenKnowledge: () -> Unit,
 ) {
+    val t = cognaraTokens()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CognaraIcon("at", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(8.dp))
             Text(
-                "引用知识库资料（已选 ${selectedIds.size}）",
-                style = MaterialTheme.typography.titleMedium,
+                "引用资料（已选 ${selectedIds.size}）",
+                style = MaterialTheme.typography.titleSmall,
+                color = t.ink,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onOpenKnowledge) { Text("管理知识库") }
+            TextButton(onClick = onOpenKnowledge) { Text("管理资料室") }
         }
         if (docs.isEmpty()) {
-            Text(
-                "知识库还没有资料。先去导入课文/笔记/链接，生成时就能 @引用。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("资料室还没有资料，先去导入课文或笔记。", style = MaterialTheme.typography.bodySmall, color = t.softInk)
         } else {
             docs.take(30).forEach { doc ->
                 val selected = doc.id in selectedIds
                 Row(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        )
+                        .background(if (selected) t.accentSoft else t.card)
                         .clickable { onToggle(doc.id) }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Checkbox(checked = selected, onCheckedChange = { onToggle(doc.id) })
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            doc.title.ifBlank { "未命名资料" },
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            maxLines = 1,
-                        )
-                        Text(
-                            "${doc.folder.ifBlank { "默认文件夹" }} · ${doc.content.length} 字",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (selected) {
-                        Box(
-                            Modifier.clip(RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                "@引用中",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        }
+                        Text(doc.title.ifBlank { "未命名资料" }, style = MaterialTheme.typography.bodyMedium, color = t.ink, maxLines = 1)
+                        Text("${doc.folder.ifBlank { "默认文件夹" }} · ${doc.content.length} 字", style = MaterialTheme.typography.bodySmall, color = t.softInk)
                     }
                 }
-            }
-            if (docs.size > 30) {
-                Text(
-                    "仅显示前 30 份资料，其余在知识库里管理。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
