@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -180,7 +181,7 @@ fun SlideScene(
 fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
     val selected = remember(scene.id) { mutableStateMapOf<String, Set<Int>>() }
     val fills = remember(scene.id) { mutableStateMapOf<String, String>() }
-    var submitted by remember(scene.id) { mutableStateOf(false) }
+    var submitted by rememberSaveable(scene.id) { mutableStateOf(false) }
     var score by remember(scene.id) { mutableStateOf(0 to 0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -882,7 +883,7 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
     var matched by remember(scene.id) { mutableStateOf<Set<Int>>(emptySet()) }
     var mistakes by remember(scene.id) { mutableStateOf(0) }
     var wrongRight by remember(scene.id) { mutableStateOf<Int?>(null) }
-    var reported by remember(scene.id) { mutableStateOf(false) }
+    var reported by rememberSaveable(scene.id) { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (scene.body.isNotBlank()) Text(scene.body, style = MaterialTheme.typography.bodyLarge)

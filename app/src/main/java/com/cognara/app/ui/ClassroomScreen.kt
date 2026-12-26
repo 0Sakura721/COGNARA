@@ -52,6 +52,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -116,13 +118,15 @@ fun ClassroomScreen(
 
     var currentCourse by remember(course.id) { mutableStateOf(course) }
     LaunchedEffect(course) { currentCourse = course }
-    var playback by remember(course.id) {
-        mutableStateOf(
-            PlaybackState(
-                sceneIndex = course.progressScene.coerceIn(0, maxOf(course.scenes.size - 1, 0)),
-            ),
-        )
+    // Scene index survives rotation via saveable mirror; playback itself
+    // is a plain data class (not saveable without a custom saver).
+    var savedSceneIndex by rememberSaveable(course.id) {
+        mutableIntStateOf(course.progressScene.coerceIn(0, maxOf(course.scenes.size - 1, 0)))
     }
+    var playback by remember(course.id) {
+        mutableStateOf(PlaybackState(sceneIndex = savedSceneIndex))
+    }
+    LaunchedEffect(playback.sceneIndex) { savedSceneIndex = playback.sceneIndex }
     var showBoard by remember(course.id) { mutableStateOf(false) }
     var showAsk by rememberSaveable { mutableStateOf(false) }
     var askText by rememberSaveable { mutableStateOf("") }
@@ -148,7 +152,7 @@ fun ClassroomScreen(
     val actions = remember(scene?.id, scene?.actions, scene?.narration, scene?.whiteboard, scene?.bullets) {
         scene?.let { ActionEngine.actionsFor(it) } ?: emptyList()
     }
-    var actionIndex by remember(scene?.id) { mutableStateOf(0) }
+    var actionIndex by rememberSaveable(scene?.id) { mutableIntStateOf(0) }
     var subtitleText by remember(scene?.id) { mutableStateOf(scene?.narration ?: "") }
     var laserPos by remember(scene?.id) { mutableStateOf<Pair<Float, Float>?>(null) }
     val boardActionCount = actions.count { ActionEngine.isBoardAction(it) }
@@ -213,16 +217,18 @@ fun ClassroomScreen(
     fun flushStudy(completed: Boolean) {
         val seconds = (System.currentTimeMillis() - sceneEnteredAt) / 1000
         sceneEnteredAt = System.currentTimeMillis()
-        if (seconds >= 2 || completed) {
-            viewModel.recordStudy(latestCourse, seconds, latestIndex, completed)
-        }
+        // Always persist the resume point, even on a fast page flip;
+        // study seconds still batch (recordStudy adds them as given).
+        viewModel.recordStudy(latestCourse, seconds, latestIndex, completed)
     }
     DisposableEffect(course.id) {
         onDispose {
             val seconds = (System.currentTimeMillis() - sceneEnteredAt) / 1000
-            if (seconds >= 2) {
-                viewModel.recordStudy(latestCourse, seconds, latestIndex, latestFinished)
-            }
+            viewModel.recordStudy(latestCourse, seconds, latestIndex, latestFinished)
+            // Discussion/ask state is VM-global; do not leak it into the
+            // next course's classroom.
+            viewModel.clearDiscussion()
+            viewModel.clearAsk()
         }
     }
 
@@ -1370,7 +1376,7 @@ fun IconAction(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(44.dp).clip(CircleShape)
+        Modifier.size(44.dp).minimumInteractiveComponentSize().clip(CircleShape)
             .background(
                 if (active) {
                     MaterialTheme.colorScheme.primaryContainer

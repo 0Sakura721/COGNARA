@@ -23,6 +23,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,11 +43,11 @@ fun SceneEditorDialog(
     onDismiss: () -> Unit,
 ) {
     val busy by viewModel.busy.collectAsState()
-    var title by remember(scene.id) { mutableStateOf(scene.title) }
-    var body by remember(scene.id) { mutableStateOf(scene.body) }
-    var bulletsText by remember(scene.id) { mutableStateOf(scene.bullets.joinToString("\n")) }
-    var narration by remember(scene.id) { mutableStateOf(scene.narration) }
-    var rewriteInstruction by remember(scene.id) { mutableStateOf("") }
+    var title by rememberSaveable(scene.id) { mutableStateOf(scene.title) }
+    var body by rememberSaveable(scene.id) { mutableStateOf(scene.body) }
+    var bulletsText by rememberSaveable(scene.id) { mutableStateOf(scene.bullets.joinToString("\n")) }
+    var narration by rememberSaveable(scene.id) { mutableStateOf(scene.narration) }
+    var rewriteInstruction by rememberSaveable(scene.id) { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,

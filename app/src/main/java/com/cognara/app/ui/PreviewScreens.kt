@@ -253,6 +253,9 @@ private fun CoursesPreviewContent() {
                         unfocusedTextColor = Color(0xFF1D2422),
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
+                        focusedPlaceholderColor = Color(0xFF4C554F),
+                        unfocusedPlaceholderColor = Color(0xFF4C554F),
+                        cursorColor = Color(0xFF0E6B5C),
                     ),
                     modifier = Modifier.weight(1f),
                 )

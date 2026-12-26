@@ -236,6 +236,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     private var askJob: Job? = null
     private var discussionJob: Job? = null
     private var exportJob: Job? = null
+    private var exportToken = 0
     private var connectionJob: Job? = null
 
     // Monotonic tokens: a cancelled job unwinding late must not clear the
@@ -377,7 +378,10 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     fun switchProfile(id: String) {
         val profile = profiles.value.firstOrNull { it.id == id } ?: return
         if (id == activeProfileId()) return
-        viewModelScope.launch {
+        // Serialized with create/delete (launchSave): a bare launch could
+        // land after a delete of the same profile and leave
+        // activeProfileId pointing at a deleted profile.
+        launchSave {
             settingsStore.update { it.copy(activeProfileId = id) }
             clearProfileScopedState()
             _message.value = "已切换到档案「${profile.name}」"
@@ -408,6 +412,18 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Conversation/outline state must not leak across profiles. */
     private fun clearProfileScopedState() {
+        // Cancel in-flight generation as well: otherwise the old profile's
+        // outline/course completion leaks into the new profile (token bump
+        // makes late callbacks no-ops).
+        generationToken++
+        client.cancelCurrent()
+        generationJob?.cancel()
+        _busy.value = null
+        _streamPreview.value = ""
+        _generationFailure.value = null
+        _generationSteps.value = emptyList()
+        pendingRetry = null
+        _steerInstruction.value = ""
         workbenchToken++
         workbenchClient.cancelCurrent()
         workbenchJob?.cancel()
@@ -750,9 +766,12 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelExport() {
+        // Do not clear progress here: blocking encode/write segments take
+        // a moment to observe cancellation, and clearing early would let
+        // a second export race the first on the same output paths. The
+        // job's finally clears progress when it truly ends.
         exportJob?.cancel()
-        _exportProgress.value = null
-        _message.value = "已取消导出"
+        _message.value = "正在取消导出…"
     }
 
     /**
@@ -772,13 +791,16 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val appContext = context.applicationContext
+        val token = ++exportToken
         _exportProgress.value = "正在导出$label：${course.title}…"
         exportJob = viewModelScope.launch {
             try {
                 val (file, note) = withContext(Dispatchers.Default) {
                     produce(appContext) { fraction ->
-                        val percent = (fraction.coerceIn(0f, 1f) * 100).toInt()
-                        _exportProgress.value = "正在导出$label：${course.title}（$percent%）"
+                        if (token == exportToken) {
+                            val percent = (fraction.coerceIn(0f, 1f) * 100).toInt()
+                            _exportProgress.value = "正在导出$label：${course.title}（$percent%）"
+                        }
                     }
                 }
                 when {
@@ -796,7 +818,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 if (!isActive) throw CancellationException()
                 _message.value = "导出$label 失败：${e.message ?: "未知错误"}"
             } finally {
-                _exportProgress.value = null
+                if (token == exportToken) _exportProgress.value = null
             }
         }
     }
@@ -929,7 +951,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun rewriteScene(course: Course, scene: Scene, instruction: String) {
-        if (_busy.value != null) return
+        if (_busy.value != null || _workbenchBusy.value) return
         if (instruction.isBlank()) {
             _message.value = "先写一句改写指令，比如「多举个生活例子」"
             return
@@ -1111,7 +1133,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         useResearch: Boolean = false,
         modelOverride: String? = null,
     ) {
-        if (_busy.value != null) return
+        if (_busy.value != null || _workbenchBusy.value) return
         val cleanTopic = topic.trim()
         if (cleanTopic.isEmpty() && material.isBlank()) {
             _message.value = "先输入一个主题，或粘贴学习材料"
@@ -1192,7 +1214,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         onDone: (Course) -> Unit,
         modelOverride: String? = null,
     ) {
-        if (_busy.value != null) return
+        if (_busy.value != null || _workbenchBusy.value) return
         val effectiveTopic = topic.trim().ifBlank { outline.title }
         val steer = _steerInstruction.value
         // The course belongs to the profile that started the generation,
@@ -1291,7 +1313,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         retryHistory: List<WorkbenchMessage>? = null,
     ) {
         val clean = text.trim()
-        if (clean.isEmpty() || _workbenchBusy.value) return
+        if (clean.isEmpty() || _workbenchBusy.value || _busy.value != null) return
         // On manual retry the user message is already in the conversation;
         // appending it again would duplicate the request.
         val history = retryHistory ?: _workbench.value
