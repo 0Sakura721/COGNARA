@@ -241,6 +241,8 @@ object Providers {
 
 data class AppSettings(
     val themeMode: String = "SYSTEM", // SYSTEM / LIGHT / DARK
+    /** Theme preset id (see ThemePresets in ui/Theme.kt); unknown ids fall back to COGNARA. */
+    val themePresetId: String = "COGNARA",
     val providerId: String = "deepseek",
     val baseUrl: String = "https://api.deepseek.com",
     val model: String = "deepseek-chat",
