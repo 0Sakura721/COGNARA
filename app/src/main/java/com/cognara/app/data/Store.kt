@@ -25,6 +25,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.cognara.app.sync.SyncConfig
+import com.cognara.app.sync.SyncStatus
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -141,6 +143,20 @@ class SettingsStore(private val context: Context) {
         val usageInputTokens = longPreferencesKey("usage_input_tokens")
         val usageOutputTokens = longPreferencesKey("usage_output_tokens")
         val sampleSeeded = booleanPreferencesKey("sample_seeded")
+        val transcribeModel = stringPreferencesKey("transcribe_model")
+        // WebDAV sync (v0.7.0): config + encrypted password + status/log.
+        // The password and the API key never enter the synced payload.
+        val settingsUpdatedAt = longPreferencesKey("settings_updated_at")
+        val syncServerUrl = stringPreferencesKey("sync_server_url")
+        val syncUsername = stringPreferencesKey("sync_username")
+        val syncRemoteDir = stringPreferencesKey("sync_remote_dir")
+        val syncAutoSync = booleanPreferencesKey("sync_auto_sync")
+        val syncPasswordEncrypted = stringPreferencesKey("sync_password_encrypted")
+        val syncLastManifest = stringPreferencesKey("sync_last_manifest")
+        val syncLastAt = longPreferencesKey("sync_last_at")
+        val syncLastResult = stringPreferencesKey("sync_last_result")
+        val syncLastSuccess = booleanPreferencesKey("sync_last_success")
+        val syncLog = stringPreferencesKey("sync_log")
     }
 
     private fun prefsToSettings(prefs: Preferences): AppSettings {
@@ -167,6 +183,8 @@ class SettingsStore(private val context: Context) {
             immersive = prefs[Keys.immersive] ?: defaults.immersive,
             activeProfileId = ProfileLogic.normalizeId(prefs[Keys.activeProfileId]),
             ttsVoicePreset = prefs[Keys.ttsVoicePreset] ?: defaults.ttsVoicePreset,
+            transcribeModel = prefs[Keys.transcribeModel]?.takeIf { it.isNotBlank() }
+                ?: defaults.transcribeModel,
         )
     }
 
@@ -181,28 +199,64 @@ class SettingsStore(private val context: Context) {
      */
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         context.dataStore.edit { prefs ->
-            val next = transform(prefsToSettings(prefs))
-            prefs[Keys.themeMode] = next.themeMode
-            prefs[Keys.themePreset] = next.themePresetId
-            prefs[Keys.providerId] = next.providerId
-            prefs[Keys.baseUrl] = next.baseUrl
-            prefs[Keys.model] = next.model
-            prefs[Keys.ttsEnabled] = next.ttsEnabled
-            prefs[Keys.ttsRate] = next.ttsRate
-            prefs[Keys.classmatesEnabled] = next.classmatesEnabled
-            prefs[Keys.autoPlay] = next.autoPlay
-            prefs[Keys.spotlightEnabled] = next.spotlightEnabled
-            prefs[Keys.laserEnabled] = next.laserEnabled
-            prefs[Keys.teacherName] = next.teacherName
-            prefs[Keys.outlineModel] = next.outlineModel
-            prefs[Keys.sceneModel] = next.sceneModel
-            prefs[Keys.discussionModel] = next.discussionModel
-            prefs[Keys.subtitleEnabled] = next.subtitleEnabled
-            prefs[Keys.playbackSpeed] = next.playbackSpeed
-            prefs[Keys.ttsPitch] = next.ttsPitch
-            prefs[Keys.immersive] = next.immersive
-            prefs[Keys.activeProfileId] = ProfileLogic.normalizeId(next.activeProfileId)
-            prefs[Keys.ttsVoicePreset] = next.ttsVoicePreset
+            val current = prefsToSettings(prefs)
+            val next = transform(current)
+            writeSettings(prefs, next)
+            // WebDAV sync timestamps the settings entity. Switching the
+            // active profile is device-local and must not look like a
+            // settings edit to other devices.
+            if (next.copy(activeProfileId = current.activeProfileId) != current) {
+                prefs[Keys.settingsUpdatedAt] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    private fun writeSettings(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        next: AppSettings,
+    ) {
+        prefs[Keys.themeMode] = next.themeMode
+        prefs[Keys.themePreset] = next.themePresetId
+        prefs[Keys.providerId] = next.providerId
+        prefs[Keys.baseUrl] = next.baseUrl
+        prefs[Keys.model] = next.model
+        prefs[Keys.ttsEnabled] = next.ttsEnabled
+        prefs[Keys.ttsRate] = next.ttsRate
+        prefs[Keys.classmatesEnabled] = next.classmatesEnabled
+        prefs[Keys.autoPlay] = next.autoPlay
+        prefs[Keys.spotlightEnabled] = next.spotlightEnabled
+        prefs[Keys.laserEnabled] = next.laserEnabled
+        prefs[Keys.teacherName] = next.teacherName
+        prefs[Keys.outlineModel] = next.outlineModel
+        prefs[Keys.sceneModel] = next.sceneModel
+        prefs[Keys.discussionModel] = next.discussionModel
+        prefs[Keys.subtitleEnabled] = next.subtitleEnabled
+        prefs[Keys.playbackSpeed] = next.playbackSpeed
+        prefs[Keys.ttsPitch] = next.ttsPitch
+        prefs[Keys.immersive] = next.immersive
+        prefs[Keys.activeProfileId] = ProfileLogic.normalizeId(next.activeProfileId)
+        prefs[Keys.ttsVoicePreset] = next.ttsVoicePreset
+        prefs[Keys.transcribeModel] = next.transcribeModel
+    }
+
+    /** Settings entity timestamp for WebDAV sync (0 = never edited). */
+    suspend fun settingsUpdatedAt(): Long =
+        context.dataStore.data.catch { emit(emptyPreferences()) }
+            .first()[Keys.settingsUpdatedAt] ?: 0L
+
+    /**
+     * Apply settings downloaded by WebDAV sync, keeping the remote
+     * timestamp (stamping "now" would make this device win every
+     * future conflict) and the device-local active profile.
+     */
+    suspend fun applySyncedSettings(remote: AppSettings, remoteUpdatedAt: Long) {
+        context.dataStore.edit { prefs ->
+            val current = prefsToSettings(prefs)
+            writeSettings(
+                prefs,
+                remote.copy(activeProfileId = current.activeProfileId),
+            )
+            prefs[Keys.settingsUpdatedAt] = remoteUpdatedAt
         }
     }
 
@@ -262,6 +316,103 @@ class SettingsStore(private val context: Context) {
             else prefs[Keys.apiKeyEncrypted] = KeystoreCrypto.encrypt(plain.trim())
         }
     }
+
+    /* ---------------- WebDAV sync config / status / log ---------------- */
+
+    private fun prefsToSyncConfig(prefs: Preferences): SyncConfig = SyncConfig(
+        serverUrl = prefs[Keys.syncServerUrl].orEmpty(),
+        username = prefs[Keys.syncUsername].orEmpty(),
+        remoteDir = prefs[Keys.syncRemoteDir]?.takeIf { it.isNotBlank() }
+            ?: SyncConfig.DEFAULT_REMOTE_DIR,
+        autoSync = prefs[Keys.syncAutoSync] ?: true,
+    )
+
+    val syncConfig: Flow<SyncConfig> = context.dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefsToSyncConfig(it) }
+
+    suspend fun syncConfigOnce(): SyncConfig =
+        prefsToSyncConfig(
+            context.dataStore.data.catch { emit(emptyPreferences()) }.first(),
+        )
+
+    /**
+     * Save sync config. [password] null keeps the stored password
+     * (the settings UI never prefills it); blank clears it. The
+     * password is Keystore AES-GCM encrypted like the API key and
+     * never enters the synced payload.
+     */
+    suspend fun setSyncConfig(config: SyncConfig, password: String?) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.syncServerUrl] = config.serverUrl.trim()
+            prefs[Keys.syncUsername] = config.username.trim()
+            prefs[Keys.syncRemoteDir] = config.remoteDir.trim()
+                .ifBlank { SyncConfig.DEFAULT_REMOTE_DIR }
+            prefs[Keys.syncAutoSync] = config.autoSync
+            when {
+                password == null -> Unit
+                password.isBlank() -> prefs.remove(Keys.syncPasswordEncrypted)
+                else -> prefs[Keys.syncPasswordEncrypted] =
+                    KeystoreCrypto.encrypt(password)
+            }
+        }
+    }
+
+    /** Forget the sync account entirely (back to local-only mode). */
+    suspend fun clearSyncConfig() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.syncServerUrl)
+            prefs.remove(Keys.syncUsername)
+            prefs.remove(Keys.syncRemoteDir)
+            prefs.remove(Keys.syncPasswordEncrypted)
+            prefs.remove(Keys.syncLastManifest)
+        }
+    }
+
+    suspend fun syncPassword(): String {
+        val stored = context.dataStore.data.catch { emit(emptyPreferences()) }
+            .first()[Keys.syncPasswordEncrypted] ?: return ""
+        if (stored.isBlank()) return ""
+        return KeystoreCrypto.decrypt(stored) ?: ""
+    }
+
+    suspend fun hasSyncPassword(): Boolean = syncPassword().isNotBlank()
+
+    val syncStatus: Flow<SyncStatus> = context.dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
+            SyncStatus(
+                lastSyncAt = prefs[Keys.syncLastAt] ?: 0L,
+                lastResult = prefs[Keys.syncLastResult].orEmpty(),
+                lastSuccess = prefs[Keys.syncLastSuccess] ?: false,
+            )
+        }
+
+    suspend fun recordSyncStatus(status: SyncStatus) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.syncLastAt] = status.lastSyncAt
+            prefs[Keys.syncLastResult] = status.lastResult
+            prefs[Keys.syncLastSuccess] = status.lastSuccess
+        }
+    }
+
+    /** Last successfully synced manifest JSON (the three-way merge base). */
+    suspend fun lastSyncManifestJson(): String =
+        context.dataStore.data.catch { emit(emptyPreferences()) }
+            .first()[Keys.syncLastManifest].orEmpty()
+
+    suspend fun setLastSyncManifestJson(json: String) {
+        context.dataStore.edit { prefs -> prefs[Keys.syncLastManifest] = json }
+    }
+
+    /** Sync log JSON (encoded by sync/SyncCodec, capped there). */
+    val syncLogJson: Flow<String> = context.dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { it[Keys.syncLog].orEmpty() }
+
+    suspend fun setSyncLogJson(json: String) {
+        context.dataStore.edit { prefs -> prefs[Keys.syncLog] = json }
+    }
 }
 
 /* ---------------- Room: courses + attempts ---------------- */
@@ -282,6 +433,8 @@ data class ProfileEntity(
     val name: String,
     val colorSeed: Int,
     val createdAt: Long,
+    @ColumnInfo(defaultValue = "0")
+    val updatedAt: Long = 0L,
 )
 
 @Entity(tableName = "attempts")
@@ -321,8 +474,19 @@ interface CognaraDao {
     @Query("DELETE FROM courses WHERE id = :id")
     suspend fun deleteCourse(id: String)
 
-    @Query("SELECT * FROM attempts ORDER BY at DESC LIMIT 200")
+    // No global cap: stats/wrong-book need every record. The review list
+    // paginates in the UI; attemptsPage is for bounded consumers.
+    @Query("SELECT * FROM attempts ORDER BY at DESC")
     fun observeAttempts(): Flow<List<AttemptEntity>>
+
+    @Query(
+        "SELECT * FROM attempts WHERE profileId = :profileId " +
+            "ORDER BY at DESC LIMIT :limit OFFSET :offset",
+    )
+    suspend fun attemptsPage(profileId: String, limit: Int, offset: Int): List<AttemptEntity>
+
+    @Query("SELECT COUNT(*) FROM attempts WHERE profileId = :profileId")
+    suspend fun attemptsCount(profileId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAttempt(entity: AttemptEntity)
@@ -366,7 +530,7 @@ interface CognaraDao {
         CourseEntity::class, AttemptEntity::class, KnowledgeDocEntity::class,
         ProfileEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class CognaraDatabase : RoomDatabase() {
@@ -423,6 +587,21 @@ abstract class CognaraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v3 -> v4: profile updatedAt for WebDAV sync conflict
+         * resolution. Existing profiles backfill updatedAt = createdAt.
+         * The SQL default must match @ColumnInfo(defaultValue = "0").
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `profiles` ADD COLUMN `updatedAt` INTEGER NOT NULL " +
+                        "DEFAULT 0",
+                )
+                db.execSQL("UPDATE `profiles` SET `updatedAt` = `createdAt`")
+            }
+        }
+
         @Volatile
         private var instance: CognaraDatabase? = null
 
@@ -433,7 +612,7 @@ abstract class CognaraDatabase : RoomDatabase() {
                     CognaraDatabase::class.java,
                     "cognara.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     // Safety net only for unknown future version gaps.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
@@ -465,25 +644,35 @@ class CourseRepository(context: Context) {
     }
 
     val profiles: Flow<List<LearnerProfile>> = dao.observeProfiles().map { entities ->
-        entities.map { LearnerProfile(it.id, it.name, it.colorSeed, it.createdAt) }
+        entities.map {
+            LearnerProfile(
+                it.id, it.name, it.colorSeed, it.createdAt,
+                updatedAt = if (it.updatedAt > 0) it.updatedAt else it.createdAt,
+            )
+        }
     }
 
     /** Fresh installs have no profiles row yet; migrated ones already do. */
     suspend fun ensureDefaultProfile() {
         if (dao.observeProfiles().first().isEmpty()) {
+            val now = System.currentTimeMillis()
             dao.upsertProfile(
                 ProfileEntity(
                     DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME,
                     ProfileLogic.colorSeedFor(DEFAULT_PROFILE_NAME),
-                    System.currentTimeMillis(),
+                    now, updatedAt = now,
                 ),
             )
         }
     }
 
+    /** Local create/rename: stamps updatedAt for WebDAV sync. */
     suspend fun saveProfile(profile: LearnerProfile) {
         dao.upsertProfile(
-            ProfileEntity(profile.id, profile.name, profile.colorSeed, profile.createdAt),
+            ProfileEntity(
+                profile.id, profile.name, profile.colorSeed, profile.createdAt,
+                updatedAt = System.currentTimeMillis(),
+            ),
         )
     }
 
@@ -550,4 +739,56 @@ class CourseRepository(context: Context) {
     }
 
     suspend fun deleteDoc(id: String) = dao.deleteDoc(id)
+
+    /* ---------------- WebDAV sync: timestamp-preserving writes ----------------
+     * Sync applies downloaded / conflict-copy entities with their original
+     * updatedAt. The stamping save() above would make this device look
+     * like the newest editor and win every later conflict. */
+
+    suspend fun saveCoursePreserving(course: Course) {
+        val normalized = course.copy(
+            profileId = ProfileLogic.normalizeId(course.profileId),
+        )
+        dao.upsertCourse(
+            CourseEntity(
+                normalized.id, normalized.title, CourseJson.encodeCourse(normalized),
+                normalized.updatedAt, normalized.profileId,
+            ),
+        )
+    }
+
+    suspend fun saveDocPreserving(doc: KnowledgeDoc) {
+        val normalized = doc.copy(
+            profileId = ProfileLogic.normalizeId(doc.profileId),
+        )
+        dao.upsertDoc(
+            KnowledgeDocEntity(
+                normalized.id, normalized.title, normalized.folder, normalized.content,
+                normalized.source, normalized.createdAt, normalized.updatedAt,
+                normalized.profileId,
+            ),
+        )
+    }
+
+    suspend fun saveProfilePreserving(profile: LearnerProfile) {
+        dao.upsertProfile(
+            ProfileEntity(
+                profile.id, profile.name, profile.colorSeed, profile.createdAt,
+                updatedAt = if (profile.updatedAt > 0) {
+                    profile.updatedAt
+                } else {
+                    profile.createdAt
+                },
+            ),
+        )
+    }
+
+    /**
+     * Delete only the profile row (sync deletion propagation: its
+     * courses/docs are separate sync entities with their own tombstones,
+     * so cascading here could delete rows another device just edited).
+     */
+    suspend fun deleteProfileRowOnly(profileId: String) {
+        dao.deleteProfile(ProfileLogic.normalizeId(profileId))
+    }
 }

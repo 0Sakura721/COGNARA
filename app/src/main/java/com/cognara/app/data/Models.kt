@@ -4,7 +4,7 @@ import java.util.UUID
 
 fun newId(): String = UUID.randomUUID().toString()
 
-/* ---------------- 本地多档案（无服务端同步） ---------------- */
+/* ---------------- 本地多档案（可 WebDAV 同步） ---------------- */
 
 /** Legacy rows (pre-v3) and blank ids belong to this profile. */
 const val DEFAULT_PROFILE_ID: String = "default"
@@ -22,6 +22,8 @@ data class LearnerProfile(
     /** Deterministic seed for the avatar colour block. */
     val colorSeed: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Last rename/edit time; WebDAV sync conflict resolution uses it. */
+    val updatedAt: Long = createdAt,
 )
 
 /** Pure profile rules, unit-tested in CognaraV4ProfileTest. */
@@ -186,6 +188,8 @@ data class Course(
     val completed: Boolean = false,
     /** Owning local profile; legacy courses belong to [DEFAULT_PROFILE_ID]. */
     val profileId: String = DEFAULT_PROFILE_ID,
+    /** Knowledge docs this course was built from (classroom ZIP scope). */
+    val materialDocIds: List<String> = emptyList(),
 )
 
 data class OutlineItem(
@@ -265,6 +269,8 @@ data class AppSettings(
     val activeProfileId: String = DEFAULT_PROFILE_ID,
     /** TTS voice preset id (see [TtsVoicePresets]); CUSTOM = manual sliders. */
     val ttsVoicePreset: String = TtsVoicePresets.CUSTOM_ID,
+    /** Whisper-compatible transcription model name (audio file transcription). */
+    val transcribeModel: String = "whisper-1",
 )
 
 /** One TTS voice preset: a pitch/rate combination applied via settings. */

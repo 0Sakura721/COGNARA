@@ -31,6 +31,7 @@ object CourseJson {
         root.put("studySeconds", course.studySeconds)
         root.put("completed", course.completed)
         root.put("profileId", ProfileLogic.normalizeId(course.profileId))
+        root.put("materialDocIds", JSONArray(course.materialDocIds))
         val scenes = JSONArray()
         course.scenes.forEach { scenes.put(encodeScene(it)) }
         root.put("scenes", scenes)
@@ -78,6 +79,9 @@ object CourseJson {
                 // Old exports have no profileId: they belong to the
                 // default profile until the importer re-stamps them.
                 profileId = ProfileLogic.normalizeId(root.optString("profileId")),
+                materialDocIds = root.optJSONArray("materialDocIds")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).ifBlank { null } }
+                } ?: emptyList(),
             )
         } catch (e: Exception) {
             null
@@ -368,7 +372,7 @@ object CourseShareCode {
             appendLine("COGNARA 课堂分享码 v1")
             appendLine("标题：${course.title}（${course.scenes.size} 个场景）")
             appendLine("在 COGNARA「我的 → 本地档案 → 导入分享码 / 备份」粘贴即可导入到当前档案。")
-            appendLine("这是离线分享码，无服务端同步；导入后是独立副本，互不影响。")
+            appendLine("这是离线分享码；导入后是独立副本，互不影响。")
             append(PREFIX).append(payload).append('.')
             append(crc.toString(16).padStart(8, '0'))
         }
@@ -441,7 +445,7 @@ object ProfileBackupCodec {
         val root = JSONObject()
         root.put("format", FORMAT)
         root.put("exportedAt", System.currentTimeMillis())
-        root.put("note", "COGNARA 本地档案备份（无服务端同步）；导入会新建一个档案，不覆盖现有数据。")
+        root.put("note", "COGNARA 本地档案备份；导入会新建一个档案，不覆盖现有数据。")
         root.put(
             "profile",
             JSONObject()
