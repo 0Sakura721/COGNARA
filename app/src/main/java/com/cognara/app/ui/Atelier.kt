@@ -1,0 +1,447 @@
+package com.cognara.app.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cognara.app.data.Course
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Atelier 页面骨架：顶部页眉（眉标 + 大标题 + 副标题 + 右侧操作） */
+@Composable
+fun AtelierHeader(
+    eyebrow: String,
+    title: String,
+    subtitle: String,
+    trailing: @Composable (() -> Unit)? = null,
+) {
+    val t = cognaraTokens()
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(t.accent))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    eyebrow,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.accent,
+                    letterSpacing = 1.4.sp,
+                )
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = t.ink,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = t.softInk,
+                )
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(12.dp))
+            Box(Modifier.padding(top = 4.dp)) { trailing() }
+        }
+    }
+}
+
+/** 纸面卡片：无边框阴影，1dp 发丝细线，克制圆角 */
+@Composable
+fun PaperCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    containerColor: Color = cognaraTokens().card,
+    content: @Composable () -> Unit,
+) {
+    val t = cognaraTokens()
+    val shape = RoundedCornerShape(20.dp)
+    val base = modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(containerColor)
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .border(1.dp, t.hairline, shape)
+    Box(base) { content() }
+}
+
+@Composable
+fun TintPill(
+    text: String,
+    modifier: Modifier = Modifier,
+    icon: String? = null,
+    container: Color = cognaraTokens().accentSoft,
+    contentColor: Color = cognaraTokens().onAccentSoft,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(container)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (icon != null) {
+            CognaraIcon(icon, size = 12.dp, tint = contentColor)
+        }
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = contentColor,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 圆形矢量按钮：48dp 最小触控目标，立即响应点击 */
+@Composable
+fun AtelierIconButton(
+    icon: String,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    dark: Boolean = false,
+) {
+    val t = cognaraTokens()
+    val bg = when {
+        dark -> t.accent
+        active -> t.accentSoft
+        else -> Color.Transparent
+    }
+    val fg = when {
+        dark -> t.onAccent
+        active -> t.onAccentSoft
+        else -> t.ink
+    }
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+                selected = active
+            }
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        CognaraIcon(icon, size = 20.dp, tint = fg)
+    }
+}
+
+@Composable
+fun AtelierPrimaryButton(
+    text: String,
+    icon: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+) {
+    val t = cognaraTokens()
+    val bg = if (enabled) t.accent else t.accentSoft
+    val fg = if (enabled) t.onAccent else t.softInk
+    Row(
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .semantics {
+                contentDescription = text
+                role = Role.Button
+            }
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(18.dp), color = fg, strokeWidth = 2.dp)
+            Spacer(Modifier.width(10.dp))
+        } else if (icon != null) {
+            CognaraIcon(icon, size = 18.dp, tint = fg)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text,
+            style = MaterialTheme.typography.titleSmall,
+            color = fg,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+fun AtelierSecondaryButton(
+    text: String,
+    icon: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    active: Boolean = false,
+) {
+    val t = cognaraTokens()
+    val bg = if (active) t.accentSoft else t.card
+    val fg = if (!enabled) t.softInk else if (active) t.onAccentSoft else t.ink
+    Row(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(1.dp, t.hairline, RoundedCornerShape(14.dp))
+            .semantics { role = Role.Button }
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            CognaraIcon(icon, size = 16.dp, tint = fg)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1)
+    }
+}
+
+@Composable
+fun AtelierTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    leadingIcon: String? = null,
+    minLines: Int = 1,
+    maxLines: Int = if (minLines > 1) 8 else 1,
+    singleLine: Boolean = minLines == 1 && maxLines == 1,
+    isError: Boolean = false,
+) {
+    val t = cognaraTokens()
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = label?.let { { Text(it) } },
+        placeholder = { Text(placeholder) },
+        leadingIcon = leadingIcon?.let {
+            { CognaraIcon(it, size = 20.dp, tint = t.softInk) }
+        },
+        minLines = minLines,
+        maxLines = maxLines,
+        singleLine = singleLine,
+        isError = isError,
+        shape = RoundedCornerShape(16.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = t.card,
+            unfocusedContainerColor = t.card,
+            disabledContainerColor = t.card,
+            focusedTextColor = t.ink,
+            unfocusedTextColor = t.ink,
+            focusedPlaceholderColor = t.softInk,
+            unfocusedPlaceholderColor = t.softInk,
+            focusedBorderColor = t.accent,
+            unfocusedBorderColor = t.hairline,
+            focusedLabelColor = t.accent,
+            unfocusedLabelColor = t.softInk,
+            cursorColor = t.accent,
+        ),
+    )
+}
+
+@Composable
+fun AtelierSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    val t = cognaraTokens()
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = t.ink)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = t.softInk)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = t.onAccent,
+                checkedTrackColor = t.accent,
+                uncheckedThumbColor = t.softInk,
+                uncheckedTrackColor = t.hairline,
+                uncheckedBorderColor = t.hairline,
+            ),
+            modifier = Modifier.semantics { contentDescription = title },
+        )
+    }
+}
+
+/**
+ * 纸面几何书封：纯 Canvas 绘制的版画风封面（等高线 / 网格圆规 / 抛物线轨迹 / 星轨），
+ * 每个课程由 coverSeed 决定图样家族与主色。
+ */
+@Composable
+fun AtelierCoverArt(
+    seed: Int,
+    typeLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    val t = cognaraTokens()
+    val accent = coverAccent(seed)
+    val family = ((seed % 4) + 4) % 4
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(t.paper)
+            .clearAndSetSemantics { },
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            val stroke = Stroke(width = 1.6f)
+            val faint = accent.copy(alpha = 0.22f)
+            val strong = accent.copy(alpha = 0.78f)
+            when (family) {
+                0 -> {
+                    // 同心圆规
+                    val c = Offset(w * 0.80f, h * 0.54f)
+                    for (i in 1..7) {
+                        drawCircle(
+                            color = if (i == 4) strong else faint,
+                            radius = i * h * 0.13f,
+                            center = c,
+                            style = stroke,
+                        )
+                    }
+                    drawLine(accent.copy(alpha = 0.5f), Offset(c.x - h * 1.1f, c.y), Offset(c.x + h * 1.1f, c.y), 1.2f)
+                    drawLine(accent.copy(alpha = 0.5f), Offset(c.x, 0f), Offset(c.x, h), 1.2f)
+                    drawCircle(accent, h * 0.06f, c)
+                }
+                1 -> {
+                    // 抛物线与网格
+                    val step = w / 10f
+                    var gx = 0f
+                    while (gx <= w) {
+                        drawLine(faint.copy(alpha = 0.16f), Offset(gx, 0f), Offset(gx, h), 1f)
+                        gx += step
+                    }
+                    val path = Path()
+                    var started = false
+                    var px = w * 0.25f
+                    while (px <= w * 1.05f) {
+                        val u = (px - w * 0.7f) / w
+                        val py = h * (0.18f + u * u * 3.2f)
+                        if (!started) { path.moveTo(px, py); started = true } else path.lineTo(px, py)
+                        px += 6f
+                    }
+                    drawPath(path, strong, style = Stroke(width = 3f))
+                    drawCircle(accent, h * 0.05f, Offset(w * 0.7f, h * 0.18f))
+                }
+                2 -> {
+                    // 正弦波与刻度
+                    val mid = h * 0.56f
+                    drawLine(accent.copy(alpha = 0.35f), Offset(0f, mid), Offset(w, mid), 1.4f)
+                    val path = Path()
+                    var x = 0f
+                    while (x <= w) {
+                        val y = mid - sin(x / w * Math.PI.toFloat() * 4f) * h * 0.26f
+                        if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
+                        x += 4f
+                    }
+                    drawPath(path, strong, style = Stroke(width = 3f))
+                    val path2 = Path()
+                    x = 0f
+                    while (x <= w) {
+                        val y = mid - sin(x / w * Math.PI.toFloat() * 2f) * h * 0.16f
+                        if (x == 0f) path2.moveTo(x, y) else path2.lineTo(x, y)
+                        x += 4f
+                    }
+                    drawPath(path2, faint, style = Stroke(width = 2f))
+                }
+                else -> {
+                    // 星轨节点
+                    val center = Offset(w * 0.74f, h * 0.52f)
+                    drawCircle(faint, h * 0.62f, center, style = stroke)
+                    drawCircle(faint, h * 0.40f, center, style = stroke)
+                    for (i in 0 until 6) {
+                        val a = i * (Math.PI.toFloat() * 2f / 6f) - 0.4f
+                        val p = Offset(center.x + cos(a) * h * 0.62f, center.y + sin(a) * h * 0.62f)
+                        drawLine(faint, center, p, 1.4f)
+                        drawCircle(if (i % 2 == 0) accent else accent.copy(alpha = 0.4f), h * 0.055f, p)
+                    }
+                    drawCircle(accent, h * 0.09f, center)
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.clip(RoundedCornerShape(6.dp))
+                    .background(t.card)
+                    .border(1.dp, t.hairline, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Text(typeLabel, style = MaterialTheme.typography.labelSmall, color = t.ink)
+            }
+        }
+    }
+}

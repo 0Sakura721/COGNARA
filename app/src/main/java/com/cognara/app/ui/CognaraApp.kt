@@ -1,12 +1,13 @@
 package com.cognara.app.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,17 +17,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -46,15 +44,16 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cognara.app.data.Course
 import kotlinx.coroutines.delay
 
 private enum class Tab(val label: String, val icon: String) {
-    HOME("首页", "courses"),
-    CLASSROOM("课堂", "classroom"),
-    CREATE("创建", "create"),
-    REVIEW("复习", "review"),
+    HOME("今日", "home"),
+    GROWTH("成长", "review"),
+    CREATE("工坊", "create"),
+    LIBRARY("资料", "folder"),
     ME("我的", "me"),
 }
 
@@ -65,11 +64,8 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
     val message by viewModel.message.collectAsState()
     val exportProgress by viewModel.exportProgress.collectAsState()
 
-    // Saveable so rotation / process recreation does not dump the user back
-    // to the home tab or lose the course they were in.
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var openCourseId by rememberSaveable { mutableStateOf<String?>(null) }
-    // Home hero / entry chips prefill the create page.
     var createTopic by rememberSaveable { mutableStateOf("") }
     var createEntry by rememberSaveable { mutableStateOf("") }
     var createPrefillKey by rememberSaveable { mutableIntStateOf(0) }
@@ -88,12 +84,6 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
         }
     }
 
-    // If the open course disappears (deleted), release the id so the bottom
-    // bar comes back. The grace delay covers a just-generated course whose
-    // id is set before the courses flow emits it.
-    // Switching profiles closes any open course: it belongs to the old
-    // profile and must not stay on screen under the new one. The previous
-    // id is saveable so rotation/process restore does not close it.
     var previousProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(settings.activeProfileId) {
         val previous = previousProfileId
@@ -112,9 +102,10 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
     }
 
     CognaraTheme(settings.themeMode, settings.themePresetId) {
+        val t = cognaraTokens()
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
+            color = t.paper,
         ) {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -126,18 +117,6 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                                 viewModel = viewModel,
                                 onBack = { openCourseId = null },
                             )
-                            tab == Tab.CLASSROOM -> {
-                                val recent = courses.maxByOrNull { it.updatedAt }
-                                if (recent != null) {
-                                    ClassroomScreen(
-                                        course = recent,
-                                        viewModel = viewModel,
-                                        onBack = { tab = Tab.HOME },
-                                    )
-                                } else {
-                                    EmptyClassroom(onCreate = { goCreate("", "") })
-                                }
-                            }
                             tab == Tab.HOME -> CoursesScreen(
                                 viewModel = viewModel,
                                 onOpenProfiles = { tab = Tab.ME },
@@ -145,53 +124,51 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                                 onCreate = { goCreate("", "") },
                                 onCreateWithTopic = { topic -> goCreate(topic, "") },
                                 onCreateEntry = { entry -> goCreate("", entry) },
+                                onOpenKnowledge = { tab = Tab.LIBRARY },
+                            )
+                            tab == Tab.GROWTH -> ReviewScreen(
+                                viewModel = viewModel,
+                                onOpenCourse = { openCourseId = it.id },
+                                onOpenKnowledge = { tab = Tab.LIBRARY },
                             )
                             tab == Tab.CREATE -> CreateScreen(
                                 viewModel = viewModel,
                                 onOpenCourse = { course: Course ->
                                     openCourseId = course.id
-                                    tab = Tab.CLASSROOM
                                 },
                                 onGoSettings = { tab = Tab.ME },
                                 initialTopic = createTopic,
                                 initialEntry = createEntry,
                                 prefillKey = createPrefillKey,
                             )
-                            tab == Tab.REVIEW -> ReviewScreen(
+                            tab == Tab.LIBRARY -> KnowledgeScreen(
                                 viewModel = viewModel,
-                                onOpenCourse = { openCourseId = it.id },
+                                onBack = { tab = Tab.HOME },
                             )
                             tab == Tab.ME -> SettingsScreen(viewModel = viewModel)
                         }
                     }
-                    // Five tabs always visible except inside an opened course
-                    // (back button returns); no entry is ever hidden.
                     if (openCourseId == null) {
-                        BottomBar(current = tab, onSelect = { tab = it })
+                        AtelierDock(current = tab, onSelect = { tab = it })
                     }
                 }
 
                 exportProgress?.let { progress ->
-                    Card(
-                        border = BorderStroke(1.dp, cognaraTokens().divider),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ),
+                    PaperCard(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 88.dp)
+                            .padding(horizontal = 20.dp, vertical = 100.dp)
                             .fillMaxWidth(),
                     ) {
                         Row(
                             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CircularProgressIndicator(Modifier.size(20.dp))
+                            CircularProgressIndicator(Modifier.size(20.dp), color = t.accent)
                             Text(
                                 progress,
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = t.ink,
                                 modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                             )
                             TextButton(onClick = { viewModel.cancelExport() }) {
@@ -202,13 +179,21 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                 }
 
                 message?.let { text ->
-                    Snackbar(
+                    Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 88.dp)
-                            .clickable { viewModel.clearMessage() },
+                            .padding(horizontal = 24.dp, vertical = if (openCourseId == null) 96.dp else 92.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(t.ink)
+                            .clickable { viewModel.clearMessage() }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .fillMaxWidth(),
                     ) {
-                        Text(text)
+                        Text(
+                            text,
+                            color = t.paper,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
             }
@@ -216,112 +201,77 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
     }
 }
 
+/**
+ * 全新悬浮 Dock：五栏对称布局，中央「工坊」为凸起实色圆钮，
+ * 左右各两枚极简图标标签。点击立即响应，无入场延迟。
+ */
 @Composable
-private fun EmptyClassroom(onCreate: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
+    val t = cognaraTokens()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(t.paper)
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
     ) {
-        CognaraIcon("classroom", size = 64.dp, tint = MaterialTheme.colorScheme.primary)
-        Text(
-            "还没有可上的课",
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(top = 16.dp),
-        )
-        Text(
-            "去「创建」输入一句话主题，生成你的第一堂课。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
-        )
-        Button(onClick = onCreate) { Text("创建课堂") }
-    }
-}
-
-@Composable
-private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
-    val tokens = cognaraTokens()
-    // Flat chat-style bar: 1dp divider on top, no shadow. IME +
-    // navigation-bar insets are consumed exactly here, once.
-    Column(Modifier.fillMaxWidth().background(tokens.bottomBar)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(tokens.divider))
         Row(
-            Modifier
+            modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .clip(RoundedCornerShape(28.dp))
+                .background(t.card)
+                .border(1.dp, t.hairline, RoundedCornerShape(28.dp))
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Tab.entries.forEach { item ->
                 val selected = item == current
                 if (item == Tab.CREATE) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.weight(1f)
-                            .heightIn(min = 56.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) t.ink else t.accent)
                             .semantics {
                                 contentDescription = item.label
                                 role = Role.Tab
                                 this.selected = selected
                             }
-                            .clickable { onSelect(item) }
-                            .padding(vertical = 4.dp),
+                            .clickable { onSelect(item) },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            Modifier.size(48.dp).clip(CircleShape)
-                                .background(cognaraHeroBrush()),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CognaraIcon("create", size = 28.dp, tint = tokens.onHero)
-                        }
-                        Text(
-                            item.label,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        CognaraIcon(item.icon, size = 24.dp, tint = t.onAccent)
                     }
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.weight(1f)
-                            .heightIn(min = 56.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                if (selected) tokens.bottomBarIndicator else Color.Transparent,
-                            )
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 54.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (selected) t.accentSoft else Color.Transparent)
                             .semantics {
                                 contentDescription = item.label
                                 role = Role.Tab
                                 this.selected = selected
                             }
                             .clickable { onSelect(item) }
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 6.dp),
                     ) {
                         CognaraIcon(
                             item.icon,
-                            size = 24.dp,
-                            tint = if (selected) {
-                                tokens.onBottomBarIndicator
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            size = 20.dp,
+                            tint = if (selected) t.onAccentSoft else t.softInk,
                         )
+                        Spacer(Modifier.height(3.dp))
                         Text(
                             item.label,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (selected) {
-                                tokens.onBottomBarIndicator
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) t.onAccentSoft else t.softInk,
                             maxLines = 1,
                             softWrap = false,
                         )

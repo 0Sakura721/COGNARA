@@ -59,6 +59,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cognara.app.data.Scene
 import com.cognara.app.data.SimKinds
 import com.cognara.app.engine.ClassroomAction
@@ -90,17 +91,7 @@ fun SceneTypeTag(scene: Scene) {
         "GAME" -> "game"
         else -> "classroom"
     }
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.primaryContainer)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CognaraIcon(icon, size = 16.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-        Spacer(Modifier.width(6.dp))
-        Text(scene.type.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-    }
+    TintPill(text = scene.type.label, icon = icon)
 }
 
 @Composable
@@ -112,9 +103,10 @@ fun SlideScene(
     underlineIndices: Set<Int> = emptySet(),
     circleIndices: Set<Int> = emptySet(),
 ) {
+    val t = cognaraTokens()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (scene.body.isNotBlank()) {
-            Text(scene.body, style = MaterialTheme.typography.bodyLarge)
+            Text(scene.body, style = MaterialTheme.typography.bodyLarge, color = t.softInk)
         }
         scene.bullets.forEachIndexed { index, bullet ->
             val highlighted = spotlightEnabled && index == spotlightIndex
@@ -122,56 +114,40 @@ fun SlideScene(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        when {
-                            marked -> MaterialTheme.colorScheme.tertiaryContainer
-                            highlighted -> MaterialTheme.colorScheme.secondaryContainer
-                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                        },
-                    )
-                    .then(
-                        if (index in circleIndices) {
-                            Modifier.border(
-                                2.5.dp,
-                                MaterialTheme.colorScheme.error,
-                                RoundedCornerShape(12.dp),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(when {
+                        marked -> t.warm.copy(alpha = 0.14f)
+                        highlighted -> t.accentSoft
+                        else -> t.paper
+                    })
+                    .then(if (index in circleIndices) Modifier.border(2.dp, t.warm, RoundedCornerShape(14.dp)) else Modifier)
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 Box(
-                    Modifier.size(22.dp).clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                    Modifier.size(24.dp).clip(CircleShape).background(if (highlighted) t.accent else t.accentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("${index + 1}", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.bodySmall)
+                    Text("${index + 1}", color = if (highlighted) t.onAccent else t.onAccentSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(bullet, style = MaterialTheme.typography.bodyLarge)
+                    Text(bullet, style = MaterialTheme.typography.bodyLarge, color = t.ink)
                     if (index in underlineIndices) {
-                        Box(
-                            Modifier.fillMaxWidth(0.92f).height(3.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.error),
-                        )
+                        Box(Modifier.fillMaxWidth(0.85f).height(3.dp).padding(top = 4.dp).clip(RoundedCornerShape(50)).background(t.warm))
                     }
                 }
             }
         }
         if (scene.formula.isNotBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.accentSoft).padding(18.dp),
+            ) {
                 Text(
                     scene.formula,
-                    modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.titleLarge,
                     fontFamily = FontFamily.Serif,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    color = t.onAccentSoft,
                 )
             }
         }
