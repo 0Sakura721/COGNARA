@@ -316,9 +316,9 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                                 placeholder = "默认文件夹",
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AtelierSecondaryButton("文件", "file", { fileLauncher.launch(materialMimeTypes) }, Modifier.weight(1f))
-                                AtelierSecondaryButton("图片", "image", { imageLauncher.launch("image/*") }, Modifier.weight(1f))
-                                AtelierSecondaryButton("音视频", "play", { mediaLauncher.launch(arrayOf("audio/*", "video/*")) }, Modifier.weight(1f))
+                                AtelierSecondaryButton("文件", "file", { fileLauncher.launch(materialMimeTypes) }, Modifier.weight(1f), compact = true)
+                                AtelierSecondaryButton("图片", "image", { imageLauncher.launch("image/*") }, Modifier.weight(1f), compact = true)
+                                AtelierSecondaryButton("音视频", "play", { mediaLauncher.launch(arrayOf("audio/*", "video/*")) }, Modifier.weight(1f), compact = true)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AtelierSecondaryButton(

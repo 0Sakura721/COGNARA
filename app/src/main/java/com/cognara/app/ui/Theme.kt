@@ -491,13 +491,13 @@ fun CognaraTheme(
 
 private val CoverPalettes: List<List<Color>> = listOf(
     listOf(Color(0xFF235C48), Color(0xFF3C7E65)),
-    listOf(Color(0xFFB94F2B), Color(0xFFD97A52)),
-    listOf(Color(0xFF1F4FE0), Color(0xFF4D74EB)),
-    listOf(Color(0xFF8C6A1F), Color(0xFFB8923D)),
-    listOf(Color(0xFF6A3FA0), Color(0xFF8D62BF)),
-    listOf(Color(0xFF0B7A6F), Color(0xFF2E9C8F)),
-    listOf(Color(0xFF37479E), Color(0xFF5C6EC2)),
-    listOf(Color(0xFF9E3A5B), Color(0xFFC06180)),
+    listOf(Color(0xFF2F6F5E), Color(0xFF549B86)),
+    listOf(Color(0xFF1F5C50), Color(0xFF3F8A78)),
+    listOf(Color(0xFF3D6E58), Color(0xFF65997E)),
+    listOf(Color(0xFF24534A), Color(0xFF447E70)),
+    listOf(Color(0xFF35684E), Color(0xFF5B9174)),
+    listOf(Color(0xFF2B6056), Color(0xFF4C8E80)),
+    listOf(Color(0xFF486E52), Color(0xFF709675)),
 )
 
 fun coverBrush(seed: Int): Brush {
