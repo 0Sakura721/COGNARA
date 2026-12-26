@@ -337,6 +337,21 @@ class CognaraV4ProfileTest {
     }
 
     @Test
+    fun decodeCourseDedupesSceneIdsAndCapsScenes() {
+        // v0.5.0: model/import payloads with repeated scene ids must not
+        // make edit/delete act on several pages at once; oversized
+        // payloads are truncated instead of exhausting memory.
+        val scenes = (1..80).joinToString(",") { i ->
+            "{\"id\":\"dup\",\"type\":\"SLIDE\",\"title\":\"第${i}页\"}"
+        }
+        val decoded = CourseJson.decodeCourse(
+            "{\"id\":\"c1\",\"title\":\"课\",\"scenes\":[$scenes]}",
+        )!!
+        assertEquals(CourseJson.MAX_SCENES, decoded.scenes.size)
+        assertEquals(decoded.scenes.size, decoded.scenes.map { it.id }.toSet().size)
+    }
+
+    @Test
     fun courseJsonCarriesProfileId() {
         val encoded = CourseJson.encodeCourse(course("c1", "p7"))
         assertTrue(encoded.contains("\"profileId\""))
