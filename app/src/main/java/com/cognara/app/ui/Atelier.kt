@@ -270,6 +270,7 @@ fun AtelierPrimaryButton(
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
+    }
 }
 
 @Composable
