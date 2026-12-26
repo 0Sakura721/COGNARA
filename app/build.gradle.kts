@@ -13,8 +13,8 @@ android {
         applicationId = "com.cognara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.7.0"
 
         // v0.5.0 slimming: ship ARM ABIs only. ML Kit's bundled OCR
         // native libraries dominate APK size and were previously packed
