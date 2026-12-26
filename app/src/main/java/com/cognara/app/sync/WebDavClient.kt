@@ -115,7 +115,7 @@ class WebDavClient {
     private fun ensureSuccess(response: RawResponse, what: String) {
         if (!WebDavErrors.isSuccess(response.code)) {
             throw WebDavException(
-                "$what失败：${WebDavErrors.describe(response.code, response.body)}",
+                "${what}失败：${WebDavErrors.describe(response.code, response.body)}",
                 response.code,
             )
         }
@@ -192,7 +192,7 @@ class WebDavClient {
             response.code == 404 -> null
             WebDavErrors.isSuccess(response.code) -> response.body
             else -> throw WebDavException(
-                "下载$what失败：${WebDavErrors.describe(response.code, response.body)}",
+                "下载${what}失败：${WebDavErrors.describe(response.code, response.body)}",
                 response.code,
             )
         }
