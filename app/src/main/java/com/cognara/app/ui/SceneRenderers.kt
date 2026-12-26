@@ -1,5 +1,7 @@
 package com.cognara.app.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -111,15 +113,17 @@ fun SlideScene(
         scene.bullets.forEachIndexed { index, bullet ->
             val highlighted = spotlightEnabled && index == spotlightIndex
             val marked = index in highlightIndices
+            val targetBg = when {
+                marked -> t.warm.copy(alpha = 0.14f)
+                highlighted -> t.accentSoft
+                else -> t.paper
+            }
+            val bulletBg by animateColorAsState(targetBg, tween(280), label = "bulletBg")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(when {
-                        marked -> t.warm.copy(alpha = 0.14f)
-                        highlighted -> t.accentSoft
-                        else -> t.paper
-                    })
+                    .background(bulletBg)
                     .then(if (index in circleIndices) Modifier.border(2.dp, t.warm, RoundedCornerShape(14.dp)) else Modifier)
                     .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.Top,

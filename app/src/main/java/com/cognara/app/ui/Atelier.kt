@@ -1,9 +1,16 @@
 package com.cognara.app.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,9 +34,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -51,7 +61,26 @@ import com.cognara.app.data.Course
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Atelier 页面骨架：顶部页眉（眉标 + 大标题 + 副标题 + 右侧操作） */
+/**
+ * Atelier 交互弹性原语：按下立即缩放反馈，松开弹簧回弹。
+ * 不消费事件、不阻塞点击，严格遵守零点击延迟约定。
+ */
+@Composable
+fun Modifier.pressSpring(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+        label = "pressScale",
+    )
+    return this.scale(scale)
+}
+
+/** 页面骨架：顶部页眉（眉标 + 大标题 + 副标题 + 右侧操作） */
 @Composable
 fun AtelierHeader(
     eyebrow: String,
@@ -104,13 +133,24 @@ fun PaperCard(
     content: @Composable () -> Unit,
 ) {
     val t = cognaraTokens()
+    val animatedBg by animateColorAsState(containerColor, tween(260), label = "cardBg")
     val shape = RoundedCornerShape(20.dp)
-    val base = modifier
-        .fillMaxWidth()
-        .clip(shape)
-        .background(containerColor)
-        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-        .border(1.dp, t.hairline, shape)
+    val interactionSource = remember { MutableInteractionSource() }
+    val base = if (onClick != null) {
+        modifier
+            .fillMaxWidth()
+            .pressSpring(interactionSource = interactionSource, pressedScale = 0.985f)
+            .clip(shape)
+            .background(animatedBg)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .border(1.dp, t.hairline, shape)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(animatedBg)
+            .border(1.dp, t.hairline, shape)
+    }
     Box(base) { content() }
 }
 
@@ -122,21 +162,23 @@ fun TintPill(
     container: Color = cognaraTokens().accentSoft,
     contentColor: Color = cognaraTokens().onAccentSoft,
 ) {
+    val bg by animateColorAsState(container, tween(240), label = "pillBg")
+    val fg by animateColorAsState(contentColor, tween(240), label = "pillFg")
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(container)
+            .background(bg)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (icon != null) {
-            CognaraIcon(icon, size = 12.dp, tint = contentColor)
+            CognaraIcon(icon, size = 12.dp, tint = fg)
         }
         Text(
             text,
             style = MaterialTheme.typography.labelMedium,
-            color = contentColor,
+            color = fg,
             maxLines = 1,
         )
     }
@@ -163,20 +205,24 @@ fun AtelierIconButton(
         active -> t.onAccentSoft
         else -> t.ink
     }
+    val animatedBg by animateColorAsState(bg, tween(200), label = "iconBtnBg")
+    val animatedFg by animateColorAsState(fg, tween(200), label = "iconBtnFg")
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(48.dp)
+            .pressSpring(interactionSource = interactionSource, pressedScale = 0.9f)
             .clip(CircleShape)
-            .background(bg)
+            .background(animatedBg)
             .semantics {
                 contentDescription = label
                 role = Role.Button
                 selected = active
             }
-            .clickable { onClick() },
+            .clickable(interactionSource = interactionSource, indication = null) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        CognaraIcon(icon, size = 20.dp, tint = fg)
+        CognaraIcon(icon, size = 20.dp, tint = animatedFg)
     }
 }
 
@@ -192,34 +238,38 @@ fun AtelierPrimaryButton(
     val t = cognaraTokens()
     val bg = if (enabled) t.accent else t.accentSoft
     val fg = if (enabled) t.onAccent else t.softInk
+    val animatedBg by animateColorAsState(bg, tween(240), label = "primaryBg")
+    val animatedFg by animateColorAsState(fg, tween(240), label = "primaryFg")
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .heightIn(min = 52.dp)
+            .pressSpring(interactionSource = interactionSource, enabled = enabled)
             .clip(RoundedCornerShape(16.dp))
-            .background(bg)
+            .background(animatedBg)
             .semantics {
                 contentDescription = text
                 role = Role.Button
             }
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(interactionSource = interactionSource, indication = null, enabled = enabled) { onClick() }
             .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (loading) {
-            CircularProgressIndicator(Modifier.size(18.dp), color = fg, strokeWidth = 2.dp)
+            CircularProgressIndicator(Modifier.size(18.dp), color = animatedFg, strokeWidth = 2.dp)
             Spacer(Modifier.width(10.dp))
         } else if (icon != null) {
-            CognaraIcon(icon, size = 18.dp, tint = fg)
+            CognaraIcon(icon, size = 18.dp, tint = animatedFg)
             Spacer(Modifier.width(8.dp))
         }
         Text(
             text,
             style = MaterialTheme.typography.titleSmall,
-            color = fg,
+            color = animatedFg,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
         )
-    }
 }
 
 @Composable
@@ -236,14 +286,17 @@ fun AtelierSecondaryButton(
     val bg = if (active) t.accentSoft else t.card
     val fg = if (!enabled) t.softInk else if (active) t.onAccentSoft else t.ink
     val shape = RoundedCornerShape(14.dp)
+    val animatedBg by animateColorAsState(bg, tween(220), label = "secBg")
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
+            .pressSpring(interactionSource = interactionSource, enabled = enabled)
             .clip(shape)
-            .background(bg)
+            .background(animatedBg)
             .border(1.dp, t.hairline, shape)
             .semantics { role = Role.Button }
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(interactionSource = interactionSource, indication = null, enabled = enabled) { onClick() }
             .padding(horizontal = if (compact) 6.dp else 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,

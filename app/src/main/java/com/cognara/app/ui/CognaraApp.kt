@@ -1,5 +1,16 @@
 package com.cognara.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,6 +81,9 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
     var createEntry by rememberSaveable { mutableStateOf("") }
     var createPrefillKey by rememberSaveable { mutableIntStateOf(0) }
 
+    data class Route(val courseId: String?, val tab: Tab)
+    val route = Route(openCourseId, tab)
+
     fun goCreate(topic: String, entry: String) {
         createTopic = topic
         createEntry = entry
@@ -109,15 +123,27 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
         ) {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        val openCourse = courses.firstOrNull { it.id == openCourseId }
+                    AnimatedContent(
+                        targetState = route,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(200)) +
+                                slideInVertically(animationSpec = tween(200)) { it / 16 })
+                                .togetherWith(
+                                    fadeOut(animationSpec = tween(140)) +
+                                        slideOutVertically(animationSpec = tween(140)) { -it / 24 },
+                                )
+                        },
+                        label = "routeTransition",
+                    ) { target ->
+                        val openCourse = courses.firstOrNull { it.id == target.courseId }
                         when {
                             openCourse != null -> ClassroomScreen(
                                 course = openCourse,
                                 viewModel = viewModel,
                                 onBack = { openCourseId = null },
                             )
-                            tab == Tab.HOME -> CoursesScreen(
+                            target.tab == Tab.HOME -> CoursesScreen(
                                 viewModel = viewModel,
                                 onOpenProfiles = { tab = Tab.ME },
                                 onOpenCourse = { openCourseId = it.id },
@@ -126,12 +152,12 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                                 onCreateEntry = { entry -> goCreate("", entry) },
                                 onOpenKnowledge = { tab = Tab.LIBRARY },
                             )
-                            tab == Tab.GROWTH -> ReviewScreen(
+                            target.tab == Tab.GROWTH -> ReviewScreen(
                                 viewModel = viewModel,
                                 onOpenCourse = { openCourseId = it.id },
                                 onOpenKnowledge = { tab = Tab.LIBRARY },
                             )
-                            tab == Tab.CREATE -> CreateScreen(
+                            target.tab == Tab.CREATE -> CreateScreen(
                                 viewModel = viewModel,
                                 onOpenCourse = { course: Course ->
                                     openCourseId = course.id
@@ -141,14 +167,18 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                                 initialEntry = createEntry,
                                 prefillKey = createPrefillKey,
                             )
-                            tab == Tab.LIBRARY -> KnowledgeScreen(
+                            target.tab == Tab.LIBRARY -> KnowledgeScreen(
                                 viewModel = viewModel,
                                 onBack = { tab = Tab.HOME },
                             )
-                            tab == Tab.ME -> SettingsScreen(viewModel = viewModel)
+                            target.tab == Tab.ME -> SettingsScreen(viewModel = viewModel)
                         }
                     }
-                    if (openCourseId == null) {
+                    AnimatedVisibility(
+                        visible = openCourseId == null,
+                        enter = slideInVertically(animationSpec = tween(240)) { it } + fadeIn(tween(200)),
+                        exit = slideOutVertically(animationSpec = tween(200)) { it } + fadeOut(tween(160)),
+                    ) {
                         AtelierDock(current = tab, onSelect = { tab = it })
                     }
                 }
@@ -178,23 +208,30 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                     }
                 }
 
-                message?.let { text ->
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 24.dp, vertical = if (openCourseId == null) 96.dp else 92.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(t.ink)
-                            .clickable { viewModel.clearMessage() }
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .fillMaxWidth(),
+                androidx.compose.foundation.layout.Column(Modifier.align(Alignment.BottomCenter)) {
+                    AnimatedVisibility(
+                        visible = message != null,
+                        enter = slideInVertically(tween(220)) { it / 2 } + fadeIn(tween(200)),
+                        exit = slideOutVertically(tween(180)) { it / 2 } + fadeOut(tween(150)),
                     ) {
-                        Text(
-                            text,
-                            color = t.paper,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        val text = message.orEmpty()
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 24.dp, vertical = 8.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(t.ink)
+                                .clickable { viewModel.clearMessage() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .fillMaxWidth(),
+                        ) {
+                            Text(
+                                text,
+                                color = t.paper,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
+                    Spacer(Modifier.height(if (openCourseId == null) 92.dp else 86.dp))
                 }
             }
         }
@@ -245,6 +282,16 @@ private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
                         CognaraIcon(item.icon, size = 24.dp, tint = t.onAccent)
                     }
                 } else {
+                    val pillBg by animateColorAsState(
+                        if (selected) t.accentSoft else Color.Transparent,
+                        tween(240),
+                        label = "dockPillBg",
+                    )
+                    val iconTint by animateColorAsState(
+                        if (selected) t.onAccentSoft else t.softInk,
+                        tween(200),
+                        label = "dockTint",
+                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
@@ -252,7 +299,7 @@ private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
                             .weight(1f)
                             .heightIn(min = 54.dp)
                             .clip(RoundedCornerShape(18.dp))
-                            .background(if (selected) t.accentSoft else Color.Transparent)
+                            .background(pillBg)
                             .semantics {
                                 contentDescription = item.label
                                 role = Role.Tab
@@ -264,14 +311,14 @@ private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
                         CognaraIcon(
                             item.icon,
                             size = 20.dp,
-                            tint = if (selected) t.onAccentSoft else t.softInk,
+                            tint = iconTint,
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
                             item.label,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) t.onAccentSoft else t.softInk,
+                            color = iconTint,
                             maxLines = 1,
                             softWrap = false,
                         )

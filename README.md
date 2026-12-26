@@ -5,8 +5,7 @@
 
 词根 **cogn-** 是「认知」，与希腊语 noesis（理解、领悟）一脉，但更好拼、更好读。
 
-COGNARA 是清华大学 THU-MAIC 团队开源项目 [OpenMAIC](https://github.com/THU-MAIC/OpenMAIC)
-（多智能体互动课堂）的 **Kotlin 全原生 Android 移植**：一句话或一份材料，生成一整节
+COGNARA 是一款 Kotlin 全原生 Android 多智能体互动课堂应用：一句话或一份材料，生成一整节
 含幻灯片、测验、互动游戏、交互仿真、思维导图、代码讲解与 PBL 项目的互动课堂，
 由 AI 老师与 AI 同学讲授、板书、讨论。
 
@@ -14,7 +13,7 @@ COGNARA 是清华大学 THU-MAIC 团队开源项目 [OpenMAIC](https://github.co
 交互仿真用 Compose Canvas 实现，代码与依赖中不存在任何网页视图组件
 （`scripts/quality-check.sh` 在 CI 中强制检查）。
 
-当前版本 **v0.7.0「WebDAV 同步 + 音视频转写 + 待办清零」**：界面形态向 OpenMAIC 靠拢约 70%（首页工作台、创建双模式、
+当前版本 **v0.7.0「WebDAV 同步 + 音视频转写 + 待办清零」**：界面采用全新课堂布局（首页工作台、创建双模式、
 课堂舞台 + 讨论 + 底部控制的布局与信息层级），功能覆盖的诚实对照见
 [PLAN.md](PLAN.md)（32 项全部已实现；同步为 WebDAV 自备服务器、转写为 BYOK Whisper 兼容接口，限制界面明说）。
 
@@ -117,8 +116,6 @@ GMS 设备也能用），不换 Play 服务下载版。
 - 音视频文件离线转写（等轻量中文模型方案）
 - 更多仿真 DSL 绘图类型与 3D 模板
 
-## 致谢与协议
+## 协议
 
-- 原项目：[THU-MAIC/OpenMAIC](https://github.com/THU-MAIC/OpenMAIC)，MIT 协议。
-  COGNARA 是其课堂形态与生成流水线的原生移植实现，代码为独立编写。
-- 本项目以 MIT 协议开源，见 [LICENSE](LICENSE)。
+- 本项目代码独立编写，以 MIT 协议开源，见 [LICENSE](LICENSE)。

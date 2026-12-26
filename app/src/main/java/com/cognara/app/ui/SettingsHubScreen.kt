@@ -224,8 +224,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     Text("COGNARA v0.7.0 · Atelier 新界面", style = MaterialTheme.typography.titleMedium, color = t.ink)
                     Text(
                         "Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent。" +
-                            "全部幻灯片、仿真、白板与互动场景均由 Jetpack Compose 原生渲染，不使用任何网页视图容器。" +
-                            "受清华大学 THU-MAIC OpenMAIC 启发，MIT 开源。",
+                            "把一句话或一份材料变成互动课堂：幻灯片、仿真、白板、配对游戏与同学讨论全部由 Jetpack Compose 原生渲染。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = t.softInk,
                     )

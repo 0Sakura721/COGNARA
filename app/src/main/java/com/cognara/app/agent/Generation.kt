@@ -10,7 +10,7 @@ import com.cognara.app.net.ChatClient
 import com.cognara.app.net.ChatTurn
 
 /**
- * Two-stage generation, mirroring OpenMAIC: outline first (editable),
+ * Two-stage generation: outline first (editable),
  * then scene-by-scene content. All model output is strict JSON parsed
  * tolerantly by [CourseJson]. Per-step model routing: settings.outlineModel /
  * sceneModel / discussionModel override the main model when non-blank.

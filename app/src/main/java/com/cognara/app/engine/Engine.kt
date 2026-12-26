@@ -49,7 +49,7 @@ object Playback {
 
 /**
  * Action Engine vocabulary: what the teacher agent can do on stage.
- * 21 kinds, matching OpenMAIC's count with native equivalents: the last
+ * 21 kinds of stage actions in the native classroom engine: the last
  * four are zoom (stage magnifier), annotate (handwritten stroke note),
  * poll (instant vote card) and timer (thinking countdown card).
  * Bullet-targeting marks carry a 0-based [bulletIndex], or -1 plus [text]
