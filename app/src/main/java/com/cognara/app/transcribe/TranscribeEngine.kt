@@ -206,7 +206,7 @@ class TranscribeEngine(
     }.getOrDefault(-1L)
 
     /**
-     * 音轨信息：MediaExtractor 找 audio/* 轨道读采样率/声道/时长，
+     * 音轨信息：MediaExtractor 找 audio 轨道读采样率/声道/时长，
      * 时长再用 MediaMetadataRetriever 兜底。读不到就如实返回空信息，
      * 骨架里会明说没能读出。
      */
