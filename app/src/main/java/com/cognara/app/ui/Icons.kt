@@ -152,10 +152,9 @@ fun CognaraIcon(
 ) {
     val spec = iconSpecs[kind] ?: iconSpecs["compass"]!!
     val paths = remember(spec) {
-        Triple(
+        Pair(
             spec.strokePaths.map(::cachedPath),
             spec.fillPaths.map(::cachedPath),
-            Stroke(width = 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
     Canvas(
@@ -169,7 +168,7 @@ fun CognaraIcon(
     ) {
         val unit = this.size.minDimension / 24f
         scale(unit, unit, pivot = Offset.Zero) {
-            val strokePx = paths.third.copy(width = 1.8f)
+            val strokePx = Stroke(width = 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             paths.first.forEach { drawPath(it, tint, style = strokePx) }
             paths.second.forEach { drawPath(it, tint) }
         }

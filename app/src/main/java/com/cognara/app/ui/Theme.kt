@@ -61,6 +61,7 @@ data class CognaraTokens(
     val accent: Color = sendButton,
     val onAccent: Color = onSendButton,
     val accentSoft: Color = primaryContainerFallback(card),
+    val onAccentSoft: Color = sendButton,
     val warm: Color = secondaryFallback(card),
 )
 
@@ -126,6 +127,7 @@ private fun tokensFrom(
     accent = accent,
     onAccent = onAccent,
     accentSoft = accentSoft,
+    onAccentSoft = onAccentSoft,
     warm = warm,
 )
 
