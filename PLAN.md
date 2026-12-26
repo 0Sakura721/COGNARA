@@ -4,7 +4,7 @@ COGNARA = Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent
 目标：把清华 OpenMAIC（Next.js + LangGraph 的多智能体互动课堂）移植为
 Kotlin + Jetpack Compose 全原生 Android，绝不使用网页视图容器。
 
-## 覆盖率（v0.5.0，诚实标注）
+## 覆盖率（v0.6.0，诚实标注）
 
 - **界面形态约 70% 相似**：首页工作台（大输入 + 入口 + 课程网格）、创建双模式
   （经典一键 / Agent 工作台）、课堂（舞台 + 老师卡 + 讨论 + 字幕条 + 底部控制 +
@@ -75,9 +75,15 @@ app/src/main/java/com/cognara/app/
 - 零点击延迟：无入场 stagger 动画挡点击（perf-check 强制）。
 - 键盘不反复开关：输入框本地 state，IME insets 只在底栏一处消费。
 - 扁平非 3D、真实图标（Canvas 自绘）不用单字 chip、中文全界面。
-- 亮/暗主题纯净不串色，状态栏图标随主题。
+- 亮/暗主题纯净不串色，状态栏图标随顶栏颜色亮度。
+- 主题系统（v0.6.0）：5 套预设（COGNARA 青/经典蓝/薄荷/晚霞/墨黑）
+  × 明暗两版，Material3 角色 + 聊天 tokens（气泡/顶底栏/输入/发送/
+  hero）经 CompositionLocal 下发；「我的 → 外观」色卡选择器点选
+  即时生效并持久化（theme_preset，未知回退默认），明暗开关决定
+  用哪一版。界面优化同版：chip 不换行、大纲标题整行、课程卡简化、
+  扁平卡片（无阴影 + 1dp 描边）、圆角/间距阶梯统一。
 - 无 Key 诚实兜底：本地模板明说，不冒充模型生成；未做功能界面明说。
-- versionCode 每版递增（v0.4.0 为 4）；直下 APK（rolling latest Release），不用 zip。
+- versionCode 每版递增（v0.6.0 为 6）；直下 APK（rolling latest Release），不用 zip。
 
 ## 验证资产（v0.4.0）
 
