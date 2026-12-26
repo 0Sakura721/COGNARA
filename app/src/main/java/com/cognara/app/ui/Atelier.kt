@@ -230,27 +230,35 @@ fun AtelierSecondaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     active: Boolean = false,
+    compact: Boolean = false,
 ) {
     val t = cognaraTokens()
     val bg = if (active) t.accentSoft else t.card
     val fg = if (!enabled) t.softInk else if (active) t.onAccentSoft else t.ink
+    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(shape)
             .background(bg)
-            .border(1.dp, t.hairline, RoundedCornerShape(14.dp))
+            .border(1.dp, t.hairline, shape)
             .semantics { role = Role.Button }
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = if (compact) 6.dp else 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            CognaraIcon(icon, size = 16.dp, tint = fg)
-            Spacer(Modifier.width(6.dp))
+            CognaraIcon(icon, size = if (compact) 15.dp else 16.dp, tint = fg)
+            Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
         }
-        Text(text, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1)
+        Text(
+            text,
+            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

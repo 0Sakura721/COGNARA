@@ -1062,7 +1062,6 @@ internal fun PlaybackBar(
             AtelierIconButton(if (toolsOpen) "down" else "sliders", "播放工具", { toolsOpen = !toolsOpen }, active = toolsOpen)
             Spacer(Modifier.width(4.dp))
             AtelierIconButton("prev", "上一页", onPrev)
-            Spacer(Modifier.width(6.dp))
             Box(
                 Modifier.size(52.dp).clip(CircleShape).background(t.accent)
                     .semantics { contentDescription = if (playing) "暂停播放" else "播放" }
@@ -1071,19 +1070,18 @@ internal fun PlaybackBar(
             ) {
                 CognaraIcon(if (playing) "pause" else "play", size = 22.dp, tint = t.onAccent)
             }
-            Spacer(Modifier.width(6.dp))
             AtelierIconButton("next", "下一页", onNext)
             AtelierIconButton("skip", "跳过当前动作", onSkip)
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(t.card)
                     .border(1.dp, t.hairline, RoundedCornerShape(22.dp))
-                    .clickable { onSpeed() }.padding(horizontal = 12.dp),
+                    .clickable { onSpeed() }.padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("${speed}x", style = MaterialTheme.typography.labelLarge, color = t.ink)
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
             Row(
                 Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(t.accentSoft)
                     .semantics { contentDescription = "举手提问" }
@@ -1092,7 +1090,7 @@ internal fun PlaybackBar(
             ) {
                 CognaraIcon("hand", size = 17.dp, tint = t.onAccentSoft)
                 Spacer(Modifier.width(4.dp))
-                Text("举手", style = MaterialTheme.typography.labelLarge, color = t.onAccentSoft)
+                Text("举手", style = MaterialTheme.typography.labelMedium, color = t.onAccentSoft, maxLines = 1, softWrap = false)
             }
         }
     }

@@ -840,20 +840,27 @@ internal fun ThemePresetCard(
             .clickable { onSelect() },
     ) {
         Box(
-            modifier = Modifier.fillMaxWidth().height(58.dp).background(tokens.paper).padding(10.dp),
+            modifier = Modifier.fillMaxWidth().height(74.dp).background(tokens.paper).padding(10.dp),
         ) {
-            Box(
-                Modifier.align(Alignment.CenterStart)
-                    .size(width = 44.dp, height = 34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(tokens.accent),
-            )
-            Box(
-                Modifier.align(Alignment.CenterEnd)
-                    .size(width = 30.dp, height = 30.dp)
-                    .clip(CircleShape)
-                    .background(tokens.warm),
-            )
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(Modifier.width(48.dp).height(7.dp).clip(RoundedCornerShape(4.dp)).background(tokens.ink.copy(alpha = 0.75f)))
+                Box(
+                    Modifier.fillMaxWidth(0.88f).height(22.dp).clip(RoundedCornerShape(6.dp))
+                        .background(tokens.card).border(1.dp, tokens.hairline, RoundedCornerShape(6.dp)),
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.weight(1f).height(20.dp).clip(RoundedCornerShape(6.dp)).background(tokens.accent),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).background(tokens.warm.copy(alpha = 0.85f)),
+                    )
+                }
+            }
         }
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

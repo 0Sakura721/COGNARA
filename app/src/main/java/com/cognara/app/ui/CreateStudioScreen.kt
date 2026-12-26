@@ -264,24 +264,27 @@ fun CreateScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AtelierSecondaryButton(
-                        text = "导入文件",
+                        text = "传文件",
                         icon = "upload",
                         onClick = { fileLauncher.launch(arrayOf("*/*")) },
                         modifier = Modifier.weight(1f),
+                        compact = true,
                     )
                     AtelierSecondaryButton(
-                        text = "网页链接",
+                        text = "网页链",
                         icon = "link",
                         active = showLinkRow,
                         onClick = { showLinkRow = !showLinkRow },
                         modifier = Modifier.weight(1f),
+                        compact = true,
                     )
                     AtelierSecondaryButton(
-                        text = "引用资料",
+                        text = "引资料",
                         icon = "at",
                         active = showKnowledge || selectedDocIds.isNotEmpty(),
                         onClick = { showKnowledge = !showKnowledge },
                         modifier = Modifier.weight(1f),
+                        compact = true,
                     )
                 }
 
