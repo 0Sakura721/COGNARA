@@ -133,7 +133,7 @@ class CognaraV4ProfileTest {
         )
         val code = CourseShareCode.encode(original)
         assertTrue(CourseShareCode.isShareCode(code))
-        assertTrue(code.contains("无服务端同步"))
+        assertTrue(code.contains("离线分享码"))
         val decoded = CourseShareCode.decode(code)
         assertNotNull(decoded)
         assertEquals("光合作用", decoded!!.title)
