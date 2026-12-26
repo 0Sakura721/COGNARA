@@ -42,6 +42,11 @@ import com.cognara.app.data.Course
 import com.cognara.app.data.KnowledgeDoc
 import com.cognara.app.data.Scene
 import com.cognara.app.data.SceneType
+import com.cognara.app.sync.SyncConfig
+import com.cognara.app.sync.SyncLogEntry
+import com.cognara.app.sync.SyncStatus
+import com.cognara.app.transcribe.TranscribeOutcome
+import com.cognara.app.transcribe.TranscribeProgress
 
 /**
  * v0.2.0 预览集：首页工作台 / 创建双模式（经典 + Agent 工作台）/
@@ -426,21 +431,24 @@ private fun CreatePreviewContent(withOutline: Boolean) {
             FilterChip(selected = example == "光合作用", onClick = {}, label = { Text(example) })
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = {}, modifier = Modifier.weight(1f)) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(onClick = {}) {
             CognaraIcon("upload", size = 16.dp)
             Spacer(Modifier.width(6.dp))
-            Text("导入文件")
+            Text("导入文件", maxLines = 1, softWrap = false)
         }
-        OutlinedButton(onClick = {}, modifier = Modifier.weight(1f)) {
+        OutlinedButton(onClick = {}) {
             CognaraIcon("link", size = 16.dp)
             Spacer(Modifier.width(6.dp))
-            Text("导入链接")
+            Text("导入链接", maxLines = 1, softWrap = false)
         }
-        OutlinedButton(onClick = {}, modifier = Modifier.weight(1f)) {
+        OutlinedButton(onClick = {}) {
             CognaraIcon("at", size = 16.dp)
             Spacer(Modifier.width(6.dp))
-            Text("引用资料")
+            Text("引用资料", maxLines = 1, softWrap = false)
         }
     }
     OutlinedTextField(
@@ -1564,7 +1572,7 @@ fun PreviewSimDslDark() = PreviewPage("DARK") {
 @Preview(name = "多档案-浅色", showBackground = true, widthDp = 411, heightDp = 800)
 @Composable
 fun PreviewProfilesLight() = PreviewPage("LIGHT") {
-    Text("学习档案（本地，无服务端同步）", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    Text("学习档案", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
     listOf("默认档案" to "12 门课程 · 当前", "妹妹" to "3 门课程", "竞赛冲刺" to "5 门课程").forEach { (name, meta) ->
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
             Row(
@@ -1647,3 +1655,85 @@ fun PreviewThemeInkHome() = PreviewPage("LIGHT", "INK") { CoursesPreviewContent(
 @Preview(name = "主题-墨黑-课堂深色", showBackground = true, widthDp = 411, heightDp = 1600)
 @Composable
 fun PreviewThemeInkClassroomDark() = PreviewPage("DARK", "INK") { ClassroomPreviewContent() }
+
+/* ---------------- v0.7.0 WebDAV 同步 + 音视频转写 ---------------- */
+
+@Composable
+private fun fakeSyncContent() = SyncSettingsContent(
+    config = SyncConfig(
+        serverUrl = "https://dav.example.com/dav",
+        username = "sakura",
+        remoteDir = "COGNARA",
+        autoSync = true,
+    ),
+    hasPassword = true,
+    status = SyncStatus(
+        lastSyncAt = 1_767_000_000_000L,
+        lastResult = "同步完成：上传 2、下载 1、冲突 1（落败版本已保留为冲突副本）、未变化 18 项",
+        lastSuccess = true,
+    ),
+    log = listOf(
+        SyncLogEntry(1_767_000_000_000L, true, "同步完成：上传 2、下载 1、未变化 18 项"),
+        SyncLogEntry(1_766_900_000_000L, false, "账号或密码不对（401），检查 WebDAV 账号和密码"),
+    ),
+    syncProgress = null,
+    testing = false,
+    testResult = null,
+    transcribeModel = "whisper-1",
+    onSave = { _, _ -> },
+    onTest = { _, _ -> },
+    onSyncNow = {},
+    onCancelSync = {},
+    onClear = {},
+    onTranscribeModelSave = {},
+)
+
+@Preview(name = "WebDAV同步设置-浅色", showBackground = true, widthDp = 411, heightDp = 1500)
+@Composable
+fun PreviewSyncSettingsLight() = PreviewPage("LIGHT") { fakeSyncContent() }
+
+@Preview(name = "WebDAV同步设置-深色", showBackground = true, widthDp = 411, heightDp = 1500)
+@Composable
+fun PreviewSyncSettingsDark() = PreviewPage("DARK") { fakeSyncContent() }
+
+@Preview(name = "音视频转写进度-浅色", showBackground = true, widthDp = 411, heightDp = 700)
+@Composable
+fun PreviewTranscribeProgressLight() = PreviewPage("LIGHT") {
+    Text("知识库", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    TranscribeProgressCard(
+        progress = TranscribeProgress("正在上传并转写…", 0.62f),
+        onCancel = {},
+    )
+    TranscribeOutcomeCard(
+        outcome = TranscribeOutcome.Transcribed(
+            fileName = "光合作用课堂录音.m4a",
+            docTitle = "光合作用课堂录音 · 转写稿",
+            docContent = "来源文件：光合作用课堂录音.m4a\n转写方式：Whisper 兼容接口（模型 whisper-1）\n\n" +
+                "[00:00] 今天我们讲光合作用的两个阶段\n[00:12] 光反应发生在类囊体薄膜上",
+            sourceLabel = "音视频转写 · 光合作用课堂录音.m4a",
+            message = "转写完成：1280 字（42 个时间戳分段），已存入知识库",
+            segmentCount = 42,
+        ),
+        onDismiss = {},
+    )
+}
+
+@Preview(name = "音视频转写结果-深色", showBackground = true, widthDp = 411, heightDp = 800)
+@Composable
+fun PreviewTranscribeOutcomeDark() = PreviewPage("DARK") {
+    Text("知识库", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+    TranscribeOutcomeCard(
+        outcome = TranscribeOutcome.Degraded(
+            fileName = "英语听力.mp3",
+            docTitle = "英语听力 · 笔记骨架（未转写）",
+            docContent = "来源文件：英语听力.mp3\n状态：未转写（笔记骨架）\n\n" +
+                "【音轨信息】\n时长：03:24\n音轨：44100 Hz · 双声道\n\n" +
+                "【时间戳笔记】边听边在锚点后补记：\n[00:00] \n[00:30] \n[01:00] ",
+            sourceLabel = "音视频笔记骨架（未转写）· 英语听力.mp3",
+            message = "没有转写出文字，已生成时间戳笔记骨架存入知识库。" +
+                "还没有配置模型 API Key，无法调用转写接口。",
+            reason = "还没有配置模型 API Key",
+        ),
+        onDismiss = {},
+    )
+}

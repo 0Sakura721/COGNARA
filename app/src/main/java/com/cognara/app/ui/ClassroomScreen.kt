@@ -1878,23 +1878,23 @@ internal fun FinishedSummary(
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+            ),
             shape = RoundedCornerShape(16.dp),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
             Column(
-                Modifier.background(coverBrush(course.coverSeed))
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.20f))
-                    .padding(20.dp),
+                Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CognaraIcon("check", size = 30.dp, tint = Color.White)
+                    CognaraIcon("check", size = 30.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                     Spacer(Modifier.width(12.dp))
                     Text(
                         "课堂完成",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
                 Text(
@@ -1902,16 +1902,16 @@ internal fun FinishedSummary(
                         (quizSummary?.let { "本次测验 ${it.first} / ${it.second}。" } ?: "") +
                         if (course.mastery > 0) "当前掌握度 ${course.mastery}%。" else "",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
                 if (course.studySeconds > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon("clock", size = 16.dp, tint = Color.White)
+                        CognaraIcon("clock", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "本课累计学习 ${formatStudyDuration(course.studySeconds)}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.92f),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
                         )
                     }
                 }
@@ -1919,7 +1919,7 @@ internal fun FinishedSummary(
                     Text(
                         course.summary,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.92f),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
                     )
                 }
             }

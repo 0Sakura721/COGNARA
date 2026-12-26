@@ -167,7 +167,7 @@ fun CoursesScreen(
             clipboard.setText(AnnotatedString(code))
             viewModel.showMessage(
                 "课堂分享码已复制：粘贴到另一档案（或另一台设备）的" +
-                    "「我的 → 本地档案 → 导入分享码 / 备份」即可导入。离线分享，无服务端同步",
+                    "「我的 → 本地档案 → 导入分享码 / 备份」即可导入。离线分享，也可开 WebDAV 同步",
             )
         }
     }
@@ -242,7 +242,7 @@ fun CoursesScreen(
                         maxLines = 1,
                     )
                     Text(
-                        "${courses.size} 门课程 · 本地档案，点按切换（无服务端同步）",
+                        "${courses.size} 门课程 · 本地档案，点按切换",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -340,7 +340,7 @@ fun CoursesScreen(
                     }
                 }
                 Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     listOf(
@@ -986,10 +986,12 @@ fun CreateScreen(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             OutlinedButton(
                 onClick = { fileLauncher.launch(arrayOf("*/*")) },
-                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 CognaraIcon("upload", size = 16.dp)
@@ -998,7 +1000,6 @@ fun CreateScreen(
             }
             OutlinedButton(
                 onClick = { showLinkRow = !showLinkRow },
-                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 CognaraIcon("link", size = 16.dp)
@@ -1007,7 +1008,6 @@ fun CreateScreen(
             }
             OutlinedButton(
                 onClick = { showKnowledge = !showKnowledge },
-                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 CognaraIcon("at", size = 16.dp)
@@ -1416,11 +1416,14 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
         return
     }
 
-    val totalQuestions = attempts.sumOf { it.total }
-    val totalCorrect = attempts.sumOf { it.correct }
+    // Aggregates remembered: recomposition (scroll, dialogs) must not
+    // re-scan the full attempt history every frame.
+    val totalQuestions = remember(attempts) { attempts.sumOf { it.total } }
+    val totalCorrect = remember(attempts) { attempts.sumOf { it.correct } }
     val accuracy = if (totalQuestions > 0) totalCorrect * 100 / totalQuestions else 0
-    val totalStudySeconds = courses.sumOf { it.studySeconds }
-    val streak = studyStreakDays(attempts.map { it.at })
+    val totalStudySeconds = remember(courses) { courses.sumOf { it.studySeconds } }
+    val streak = remember(attempts) { studyStreakDays(attempts.map { it.at }) }
+    var visibleAttempts by remember { mutableStateOf(50) }
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
     // Wrong-question book: latest imperfect attempt per course+scene.
@@ -1438,7 +1441,7 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
             .maxByOrNull { it.updatedAt }
             ?: courses.maxByOrNull { it.updatedAt }
     }
-    val latestAttempt = attempts.maxByOrNull { it.at }
+    val latestAttempt = remember(attempts) { attempts.maxByOrNull { it.at } }
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -1696,7 +1699,7 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
                 )
             }
         }
-        items(attempts, key = { it.id }) { attempt ->
+        items(attempts.take(visibleAttempts), key = { it.id }) { attempt ->
             Card(
             border = BorderStroke(1.dp, cognaraTokens().divider),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -1734,6 +1737,14 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
+            }
+        }
+        if (attempts.size > visibleAttempts) {
+            item {
+                OutlinedButton(
+                    onClick = { visibleAttempts += 50 },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("加载更多作答记录（已显示 $visibleAttempts / ${attempts.size}）") }
             }
         }
         item { Spacer(Modifier.height(12.dp)) }
@@ -1807,6 +1818,8 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
         }
 
         ProfileManagerSection(viewModel)
+
+        SyncSettingsSection(viewModel)
 
         SettingsSection("模型（BYOK）", "spark") {
             Text(
@@ -2199,7 +2212,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
 
         SettingsSection("数据", "download") {
             Text(
-                "以下导出只含当前档案的课程与记录，数据只保存在本机（无服务端同步）。" +
+                "以下导出只含当前档案的课程与记录，数据保存在本机，开 WebDAV 后可同步。" +
                     "离线 HTML 可在浏览器打开，MP4 带语音讲解（合成失败会降级无声并明说），课堂 ZIP 含材料与作答记录，PPTX 可在电脑上放映。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2280,7 +2293,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
         }
 
         SettingsSection("关于 COGNARA", "courses") {
-            Text("COGNARA v0.2.0", style = MaterialTheme.typography.titleMedium)
+            Text("COGNARA v0.7.0", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent。词根 cogn- 是「认知」。",
                 style = MaterialTheme.typography.bodyMedium,
@@ -2356,7 +2369,8 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
     SettingsSection("本地档案", "users") {
         Text(
             "每个档案的课程、作答记录与知识库互相隔离，只保存在这台设备上，" +
-                "没有账号也没有服务端同步。换设备或给别人用分享码 / 档案备份导入。",
+                "没有账号；默认只存本机，可在下方开启 WebDAV 同步。" +
+                "换设备或给别人也可用分享码 / 档案备份导入。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -40,10 +41,22 @@ import com.cognara.app.engine.ZipExporter
 import com.cognara.app.net.ChatClient
 import com.cognara.app.net.ConnectionTestResult
 import com.cognara.app.net.ModelConfigValidator
+import com.cognara.app.sync.SyncCodec
+import com.cognara.app.sync.SyncConfig
+import com.cognara.app.sync.SyncEngine
+import com.cognara.app.sync.SyncLogEntry
+import com.cognara.app.sync.SyncLogLogic
+import com.cognara.app.sync.SyncStatus
+import com.cognara.app.sync.SyncThrottle
+import com.cognara.app.sync.WebDavPaths
+import com.cognara.app.transcribe.TranscribeEngine
+import com.cognara.app.transcribe.TranscribeOutcome
+import com.cognara.app.transcribe.TranscribeProgress
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
@@ -327,11 +340,26 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
      * whatever placeholder profileId they were constructed with.
      */
     fun saveCourse(course: Course) {
-        val existing = allCourses.value.firstOrNull { it.id == course.id }
-        val stamped = course.copy(
-            profileId = existing?.profileId ?: activeProfileId(),
-        )
-        launchSave { repository.save(stamped) }
+        // Read-merge-write inside the save mutex: capturing a snapshot
+        // before queueing let two rapid saves (edit + progress) revert
+        // each other. Progress/mastery/study time only move forward.
+        launchSave {
+            val existing = allCourses.value.firstOrNull { it.id == course.id }
+            val merged = if (existing == null) {
+                course.copy(profileId = activeProfileId())
+            } else {
+                course.copy(
+                    profileId = existing.profileId,
+                    progressScene = maxOf(course.progressScene, existing.progressScene),
+                    mastery = maxOf(course.mastery, existing.mastery),
+                    studySeconds = maxOf(course.studySeconds, existing.studySeconds),
+                    completed = course.completed || existing.completed,
+                    materialDocIds = (existing.materialDocIds + course.materialDocIds).distinct(),
+                    updatedAt = maxOf(course.updatedAt, existing.updatedAt),
+                )
+            }
+            repository.save(merged)
+        }
     }
 
     /* ---------------- local profiles ---------------- */
@@ -759,7 +787,8 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     /** Classroom ZIP including knowledge-base materials and attempt records. */
     fun exportClassroomZip(context: Context, course: Course) {
         val courseAttempts = attempts.value.filter { it.courseId == course.id }
-        val materials = docs.value
+        // Only this course's materials, not the whole profile library.
+        val materials = docs.value.filter { it.id in course.materialDocIds }
         launchExport(context, course, "课堂 ZIP（含材料与记录）", "application/zip") { appContext, _ ->
             ExportFiles.saveFullZip(appContext, course, courseAttempts, materials) to null
         }
@@ -1479,5 +1508,270 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         discussionJob?.cancel()
         _discussionBusy.value = false
         _discussion.value = emptyList()
+    }
+
+    /* ---------------- WebDAV 同步（v0.7.0） ---------------- */
+
+    private val syncEngine = SyncEngine(repository, settingsStore)
+    private var syncJob: Job? = null
+    private var syncTestJob: Job? = null
+
+    val syncConfig: StateFlow<SyncConfig> = settingsStore.syncConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SyncConfig())
+    val syncStatus: StateFlow<SyncStatus> = settingsStore.syncStatus
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SyncStatus())
+    val syncLog: StateFlow<List<SyncLogEntry>> = settingsStore.syncLogJson
+        .map { SyncCodec.decodeLog(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _hasSyncPassword = MutableStateFlow(false)
+    val hasSyncPassword: StateFlow<Boolean> = _hasSyncPassword.asStateFlow()
+
+    /** Non-null while syncing: progress label for the settings page. */
+    private val _syncProgress = MutableStateFlow<String?>(null)
+    val syncProgress: StateFlow<String?> = _syncProgress.asStateFlow()
+
+    private val _syncTestResult = MutableStateFlow<ConnectionTestResult?>(null)
+    val syncTestResult: StateFlow<ConnectionTestResult?> = _syncTestResult.asStateFlow()
+    private val _syncTesting = MutableStateFlow(false)
+    val syncTesting: StateFlow<Boolean> = _syncTesting.asStateFlow()
+
+    init {
+        // 打开 App 自动检查：有配置且距上次同步超过节流间隔才同步，
+        // 静默执行、只记状态与日志，不弹消息打扰。
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                _hasSyncPassword.value = settingsStore.hasSyncPassword()
+                val config = settingsStore.syncConfigOnce()
+                val status = settingsStore.syncStatus.first()
+                if (SyncThrottle.shouldAutoSync(
+                        config,
+                        _hasSyncPassword.value,
+                        status.lastSyncAt,
+                        System.currentTimeMillis(),
+                    )
+                ) {
+                    runSync(config, settingsStore.syncPassword(), automatic = true)
+                }
+            }
+        }
+    }
+
+    /**
+     * Save WebDAV config from the settings page. Blank [passwordInput]
+     * keeps the stored password; changing server/dir invalidates the
+     * three-way merge base (it describes the old remote).
+     */
+    fun saveSyncConfig(config: SyncConfig, passwordInput: String) {
+        WebDavPaths.validateServerUrl(config.serverUrl)?.let {
+            _message.value = "同步配置没保存：$it"
+            return
+        }
+        WebDavPaths.validateRemoteDir(config.remoteDir)?.let {
+            _message.value = "同步配置没保存：$it"
+            return
+        }
+        if (config.username.isBlank()) {
+            _message.value = "同步配置没保存：请填写 WebDAV 账号"
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val hasPassword = settingsStore.hasSyncPassword()
+            if (passwordInput.isBlank() && !hasPassword) {
+                _message.value = "同步配置没保存：请填写 WebDAV 密码"
+                return@launch
+            }
+            val previous = settingsStore.syncConfigOnce()
+            val endpointChanged =
+                WebDavPaths.normalizeServer(previous.serverUrl) !=
+                    WebDavPaths.normalizeServer(config.serverUrl) ||
+                    WebDavPaths.sanitizeRemoteDir(previous.remoteDir) !=
+                    WebDavPaths.sanitizeRemoteDir(config.remoteDir) ||
+                    previous.username != config.username.trim()
+            settingsStore.setSyncConfig(
+                config.copy(
+                    serverUrl = WebDavPaths.normalizeServer(config.serverUrl),
+                    remoteDir = WebDavPaths.sanitizeRemoteDir(config.remoteDir),
+                ),
+                password = passwordInput.ifBlank { null },
+            )
+            if (endpointChanged) settingsStore.setLastSyncManifestJson("")
+            _hasSyncPassword.value = settingsStore.hasSyncPassword()
+            _message.value = "WebDAV 同步配置已保存（密码加密存储）"
+        }
+    }
+
+    /** Forget the sync account; data stays local, remote files untouched. */
+    fun clearSyncConfig() {
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsStore.clearSyncConfig()
+            _hasSyncPassword.value = false
+            _syncTestResult.value = null
+            _message.value = "已退出 WebDAV 同步，回到本地模式（远程文件未删除）"
+        }
+    }
+
+    /** Probe the values currently shown in settings (unsaved included). */
+    fun testSyncConnection(config: SyncConfig, passwordInput: String) {
+        if (_syncTesting.value) return
+        _syncTesting.value = true
+        _syncTestResult.value = null
+        syncTestJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val password = passwordInput.ifBlank { settingsStore.syncPassword() }
+                val message = syncEngine.testConnection(config, password)
+                _syncTestResult.value = ConnectionTestResult(true, message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncTestResult.value = ConnectionTestResult(
+                    false,
+                    e.message ?: "连接测试失败",
+                )
+            } finally {
+                _syncTesting.value = false
+            }
+        }
+    }
+
+    fun syncNow() {
+        if (_syncProgress.value != null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val config = settingsStore.syncConfigOnce()
+            if (!config.isConfigured) {
+                _message.value = "还没有配置 WebDAV 同步，先在上方填服务器地址和账号"
+                return@launch
+            }
+            runSync(config, settingsStore.syncPassword(), automatic = false)
+        }
+    }
+
+    fun cancelSync() {
+        syncEngine.cancel()
+        syncJob?.cancel()
+    }
+
+    private suspend fun runSync(
+        config: SyncConfig,
+        password: String,
+        automatic: Boolean,
+    ) {
+        if (_syncProgress.value != null) return
+        _syncProgress.value = if (automatic) "正在自动同步…" else "正在同步…"
+        val job = currentCoroutineContext()[Job]
+        syncJob = job
+        try {
+            val report = syncEngine.sync(config, password) { progress ->
+                _syncProgress.value = progress
+            }
+            recordSyncOutcome(success = true, message = report.message)
+            if (!automatic) _message.value = report.message
+        } catch (e: CancellationException) {
+            // Recording the outcome must survive the cancellation.
+            withContext(NonCancellable) {
+                recordSyncOutcome(success = false, message = "同步已取消")
+            }
+            if (!automatic) _message.value = "同步已取消，远程清单未更新，可重新同步"
+            throw e
+        } catch (e: Exception) {
+            val message = e.message ?: "同步失败"
+            recordSyncOutcome(success = false, message = message)
+            if (!automatic) _message.value = message
+        } finally {
+            _syncProgress.value = null
+            if (syncJob == job) syncJob = null
+        }
+    }
+
+    private suspend fun recordSyncOutcome(success: Boolean, message: String) {
+        val now = System.currentTimeMillis()
+        settingsStore.recordSyncStatus(
+            SyncStatus(lastSyncAt = now, lastResult = message, lastSuccess = success),
+        )
+        val existing = SyncCodec.decodeLog(settingsStore.syncLogJson.first())
+        settingsStore.setSyncLogJson(
+            SyncCodec.encodeLog(
+                SyncLogLogic.append(
+                    existing,
+                    SyncLogEntry(at = now, success = success, message = message),
+                ),
+            ),
+        )
+    }
+
+    /* ---------------- 音视频文件转写（v0.7.0） ---------------- */
+
+    private val transcribeEngine = TranscribeEngine(getApplication())
+    private var transcribeJob: Job? = null
+
+    private val _transcribeProgress = MutableStateFlow<TranscribeProgress?>(null)
+    val transcribeProgress: StateFlow<TranscribeProgress?> =
+        _transcribeProgress.asStateFlow()
+
+    private val _transcribeOutcome = MutableStateFlow<TranscribeOutcome?>(null)
+    val transcribeOutcome: StateFlow<TranscribeOutcome?> =
+        _transcribeOutcome.asStateFlow()
+
+    fun dismissTranscribeOutcome() {
+        _transcribeOutcome.value = null
+    }
+
+    /**
+     * Transcribe a picked audio/video file into the knowledge base.
+     * With a BYOK key it calls the Whisper-compatible endpoint;
+     * otherwise (or on failure) a timestamped skeleton doc is saved
+     * and the outcome says plainly that nothing was transcribed.
+     */
+    fun transcribeMediaFile(uri: Uri, folder: String) {
+        if (_transcribeProgress.value != null) {
+            _message.value = "正在转写上一个文件，等它完成或先取消"
+            return
+        }
+        val targetProfileId = activeProfileId()
+        _transcribeOutcome.value = null
+        _transcribeProgress.value = TranscribeProgress("正在准备…", 0.02f)
+        transcribeJob = viewModelScope.launch {
+            try {
+                val current = settings.value
+                val apiKey = withContext(Dispatchers.IO) { settingsStore.apiKey() }
+                val outcome = transcribeEngine.transcribe(
+                    uri = uri,
+                    baseUrl = current.baseUrl,
+                    apiKey = apiKey,
+                    model = current.transcribeModel,
+                    onProgress = { _transcribeProgress.value = it },
+                )
+                withContext(Dispatchers.IO) {
+                    repository.saveDocPreserving(
+                        KnowledgeDoc(
+                            title = outcome.docTitle,
+                            folder = folder.ifBlank { "默认文件夹" },
+                            content = outcome.docContent,
+                            source = outcome.sourceLabel,
+                            profileId = existingProfileOrActive(targetProfileId),
+                        ),
+                    )
+                }
+                _transcribeOutcome.value = outcome
+                _message.value = outcome.message
+            } catch (e: CancellationException) {
+                _message.value = "转写已取消，没有存入知识库"
+                throw e
+            } catch (e: Exception) {
+                _message.value = if (e.message == "转写已取消") {
+                    "转写已取消，没有存入知识库"
+                } else {
+                    "转写失败：${e.message ?: "未知错误"}"
+                }
+            } finally {
+                _transcribeProgress.value = null
+                transcribeJob = null
+            }
+        }
+    }
+
+    fun cancelTranscribe() {
+        transcribeEngine.cancel()
+        transcribeJob?.cancel()
     }
 }

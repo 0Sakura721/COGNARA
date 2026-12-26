@@ -95,8 +95,10 @@ fun WorkbenchPanel(
     val scrollState = rememberScrollState()
 
     var selectedCourseId by rememberSaveable { mutableStateOf<String?>(null) }
-    val editCourse = courses.firstOrNull { it.id == selectedCourseId }
-        ?: courses.maxByOrNull { it.updatedAt }
+    val editCourse = remember(courses, selectedCourseId) {
+        courses.firstOrNull { it.id == selectedCourseId }
+            ?: courses.maxByOrNull { it.updatedAt }
+    }
     var editSteps by remember { mutableStateOf<List<PlanStep>>(emptyList()) }
     var toolLog by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingEdit by remember { mutableStateOf<String?>(null) }
@@ -406,13 +408,13 @@ fun WorkbenchPanel(
                     }
                 }
             }
-            val mentionQuery = WorkbenchContext.mentionQuery(input)
+            val mentionQuery = remember(input) { WorkbenchContext.mentionQuery(input) }
             if (mentionQuery != null) {
-                val candidates = docs.filter { doc ->
+                val candidates = remember(docs, mentionQuery) { docs.filter { doc ->
                     mentionQuery.isBlank() ||
                         doc.title.contains(mentionQuery, ignoreCase = true) ||
                         doc.folder.contains(mentionQuery, ignoreCase = true)
-                }.take(6)
+                }.take(6) }
                 Column(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
