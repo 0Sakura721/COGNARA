@@ -354,12 +354,10 @@ object ExportFiles {
      * Save the offline HTML export (see [HtmlExport]) to Downloads.
      * Returns the shareable file, or null when writing failed.
      */
-    suspend fun saveHtml(context: Context, course: Course): File? {
-        val bytes = withContext(Dispatchers.Default) {
-            HtmlExport.html(course).toByteArray(Charsets.UTF_8)
+    suspend fun saveHtml(context: Context, course: Course): File? =
+        saveStreaming(context, safeName(course.title) + ".html", "text/html") { out ->
+            out.write(HtmlExport.html(course).toByteArray(Charsets.UTF_8))
         }
-        return saveBytes(context, safeName(course.title) + ".html", bytes, "text/html")
-    }
 
     /**
      * Complete classroom package: course.json + course.md + course.html +
@@ -374,9 +372,20 @@ object ExportFiles {
         attempts: List<AttemptRecord>,
         docs: List<KnowledgeDoc>,
     ): ByteArray {
+        val out = ByteArrayOutputStream()
+        writeFullZip(out, course, attempts, docs)
+        return out.toByteArray()
+    }
+
+    /** Streaming variant: entries go straight to [out], no full in-memory copy. */
+    fun writeFullZip(
+        out: java.io.OutputStream,
+        course: Course,
+        attempts: List<AttemptRecord>,
+        docs: List<KnowledgeDoc>,
+    ) {
         val ownAttempts = attempts.filter { it.courseId == course.id || it.courseId.isBlank() }
             .sortedBy { it.at }
-        val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
             fun entry(name: String, text: String) {
                 zip.putNextEntry(ZipEntry(name))
@@ -416,20 +425,33 @@ object ExportFiles {
                 },
             )
         }
-        return out.toByteArray()
     }
 
-    /** Save [fullZip] to Downloads; returns the shareable file or null. */
+    /** Save the classroom ZIP to Downloads, streamed to disk. */
     suspend fun saveFullZip(
         context: Context,
         course: Course,
         attempts: List<AttemptRecord>,
         docs: List<KnowledgeDoc>,
-    ): File? {
-        val bytes = withContext(Dispatchers.Default) {
-            runCatching { fullZip(course, attempts, docs) }.getOrNull()
-        } ?: return null
-        return saveBytes(context, safeName(course.title) + "-完整包.zip", bytes, "application/zip")
+    ): File? = saveStreaming(
+        context, safeName(course.title) + "-完整包.zip", "application/zip",
+    ) { out -> writeFullZip(out, course, attempts, docs) }
+
+    /** Stream [write] into the app Downloads folder; publish a copy too. */
+    suspend fun saveStreaming(
+        context: Context,
+        fileName: String,
+        mimeType: String,
+        write: (java.io.OutputStream) -> Unit,
+    ): File? = withContext(Dispatchers.IO) {
+        val file = runCatching {
+            val dir = File(context.filesDir, "Downloads").apply { mkdirs() }
+            uniqueFile(dir, fileName).also { target ->
+                target.outputStream().buffered().use { write(it) }
+            }
+        }.getOrNull() ?: return@withContext null
+        publishToDownloads(context, file, mimeType)
+        file
     }
 
     /**
