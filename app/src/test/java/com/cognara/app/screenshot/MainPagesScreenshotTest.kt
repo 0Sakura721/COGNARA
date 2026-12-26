@@ -157,4 +157,14 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
         warnIfMissing("\u5916\u89c2", "overview appearance card")
         capture("settings", dark)
     }
+
+    @Test fun shell_home_light() = shellHome(dark = false)
+    @Test fun shell_home_dark() = shellHome(dark = true)
+
+    private fun shellHome(dark: Boolean) {
+        val (vm, settings) = prepare(dark)
+        render(settings) { com.cognara.app.ui.CognaraApp(viewModel = vm) }
+        awaitCondition("shell courses") { vm.courses.value.size >= 2 }
+        capture("shell_home", dark)
+    }
 }
