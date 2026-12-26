@@ -326,6 +326,8 @@ data class WrongItem(
  * used to warn before the prompt gets unwieldy.
  */
 object WorkbenchContext {
+    // Compiled once: referencedDocs runs per keystroke in the workbench.
+    private val MentionRegex = Regex("@《([^》]+)》")
     /** Estimated-token threshold above which compression is suggested. */
     const val COMPRESSION_THRESHOLD_TOKENS: Int = 6000
 
@@ -405,7 +407,7 @@ object WorkbenchContext {
         docs: List<KnowledgeDoc>,
         pickedIds: Set<String> = emptySet(),
     ): List<KnowledgeDoc> {
-        val mentionedTitles = Regex("@《([^》]+)》").findAll(input)
+        val mentionedTitles = MentionRegex.findAll(input)
             .map { it.groupValues[1].trim() }.toSet()
         return docs.filter { it.id in pickedIds || it.title.trim() in mentionedTitles }
     }

@@ -11,6 +11,9 @@ import org.json.JSONObject
 
 /** Course / outline JSON codec. Tolerant decoding: missing fields get defaults. */
 object CourseJson {
+    /** Import/model payloads beyond this are truncated, not OOM bait. */
+    const val MAX_SCENES = 60
+
 
     fun encodeCourse(course: Course): String {
         val root = JSONObject()
@@ -40,9 +43,22 @@ object CourseJson {
             val root = JSONObject(json)
             val scenesArr = root.optJSONArray("scenes") ?: JSONArray()
             val scenes = mutableListOf<Scene>()
-            for (i in 0 until scenesArr.length()) {
+            val seenIds = mutableSetOf<String>()
+            for (i in 0 until minOf(scenesArr.length(), MAX_SCENES)) {
                 val obj = scenesArr.optJSONObject(i) ?: continue
-                scenes.add(decodeScene(obj))
+                val scene = decodeScene(obj)
+                // Model/import payloads may repeat scene ids; edit/delete
+                // address scenes by id, so duplicates would act on several
+                // pages at once. Re-issue fresh ids for repeats/blanks.
+                scenes.add(
+                    if (scene.id.isBlank() || !seenIds.add(scene.id)) {
+                        val fresh = newId()
+                        seenIds.add(fresh)
+                        scene.copy(id = fresh)
+                    } else {
+                        scene
+                    },
+                )
             }
             if (scenes.isEmpty()) return null
             Course(
