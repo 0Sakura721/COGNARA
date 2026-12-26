@@ -15,6 +15,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -734,153 +736,47 @@ fun ClassroomScreen(
                 }
             }
 
-            // Subtitle bar
+            // Subtitle bar: soft themed bubble, not an inverted strip.
             if (subtitleOn && !playback.finished && subtitleText.isNotBlank()) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AvatarBadge(settings.teacherName, 30.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        subtitleText,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            // Playback controls
-            Column(
-                Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    IconAction("prev", "上一页") { goPrev() }
-                    Box(
-                        Modifier.size(54.dp).clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                            .semantics {
-                                contentDescription = if (playback.playing) "暂停播放" else "播放"
-                                role = Role.Button
-                            }
-                            .clickable { togglePlay() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CognaraIcon(
-                            if (playback.playing) "pause" else "play",
-                            size = 26.dp,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
-                    IconAction("next", "下一页") { goNext() }
-                    IconAction("skip", "跳过当前动作") {
-                        tts.stop()
-                        if (actionIndex < actions.size) actionIndex++
-                    }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .semantics {
-                                contentDescription = "播放倍速 ${speed}x，点按切换"
-                                role = Role.Button
-                            }
-                            .clickable {
-                                val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
-                                val next = speeds.firstOrNull { it > speed + 0.01f } ?: speeds.first()
-                                speedOverride = next
-                                viewModel.updateSettings { it.copy(playbackSpeed = next) }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CognaraIcon("speed", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "${speed}x",
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-                    }
-                    IconAction("subtitle", "字幕开关", active = subtitleOn) {
-                        subtitleOverride = !subtitleOn
-                    }
-                    IconAction("board", "白板开关", active = showBoard) {
-                        showBoard = !showBoard
-                    }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.secondaryContainer)
-                            .semantics {
-                                contentDescription = "举手提问（暂停播放，答完恢复）"
-                                role = Role.Button
-                            }
-                            .clickable { openAsk(voice = false) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CognaraIcon(
-                                "hand",
-                                size = 18.dp,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                "举手",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
-                    }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.tertiaryContainer)
-                            .semantics {
-                                contentDescription = "语音提问（暂停播放，答完恢复）"
-                                role = Role.Button
-                            }
-                            .clickable { openAsk(voice = true) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CognaraIcon(
-                                "mic",
-                                size = 18.dp,
-                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                "语音提问",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            )
-                        }
-                    }
-                }
-                Text(
-                    if (playback.finished) {
-                        "本课已完成"
-                    } else {
-                        "动作 ${minOf(actionIndex + 1, maxOf(actions.size, 1))} / ${actions.size}" +
-                            (actions.getOrNull(actionIndex)?.let { " · ${actionLabel(it)}" } ?: "") +
-                            if (playback.playing) " · 播放中" else " · 已暂停，点播放继续"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+                SubtitleBar(
+                    teacherName = settings.teacherName,
+                    text = subtitleText,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
+
+            // Playback controls: grouped transport + folded tool row.
+            PlaybackBar(
+                playing = playback.playing,
+                speed = speed,
+                subtitleOn = subtitleOn,
+                showBoard = showBoard,
+                statusText = if (playback.finished) {
+                    "本课已完成"
+                } else {
+                    "动作 ${minOf(actionIndex + 1, maxOf(actions.size, 1))} / ${actions.size}" +
+                        (actions.getOrNull(actionIndex)?.let { " · ${actionLabel(it)}" } ?: "") +
+                        if (playback.playing) " · 播放中" else " · 已暂停，点播放继续"
+                },
+                onPrev = { goPrev() },
+                onTogglePlay = { togglePlay() },
+                onNext = { goNext() },
+                onSkip = {
+                    tts.stop()
+                    if (actionIndex < actions.size) actionIndex++
+                },
+                onSpeed = {
+                    val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+                    val next = speeds.firstOrNull { it > speed + 0.01f } ?: speeds.first()
+                    speedOverride = next
+                    viewModel.updateSettings { it.copy(playbackSpeed = next) }
+                },
+                onToggleSubtitle = { subtitleOverride = !subtitleOn },
+                onToggleBoard = { showBoard = !showBoard },
+                onAsk = { openAsk(voice = false) },
+                onVoiceAsk = { openAsk(voice = true) },
+                modifier = Modifier.navigationBarsPadding(),
+            )
         }
     }
 
@@ -941,18 +837,25 @@ fun ClassroomScreen(
                 Text(if (teacherQuestion != null) "${settings.teacherName}提问" else "举手提问")
             },
             text = {
+                val tokens = cognaraTokens()
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     teacherQuestion?.let { question ->
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                containerColor = tokens.bubbleOut,
+                            ),
+                            shape = RoundedCornerShape(
+                                topStart = 18.dp,
+                                topEnd = 18.dp,
+                                bottomStart = 18.dp,
+                                bottomEnd = 4.dp,
                             ),
                         ) {
                             Text(
                                 question,
                                 modifier = Modifier.padding(14.dp),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                color = tokens.onBubbleOut,
                             )
                         }
                     }
@@ -988,6 +891,23 @@ fun ClassroomScreen(
                             },
                             modifier = Modifier.weight(1f),
                             minLines = 2,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = tokens.inputContainer,
+                                unfocusedContainerColor = tokens.inputContainer,
+                                disabledContainerColor = tokens.inputContainer,
+                                focusedTextColor = tokens.onInputContainer,
+                                unfocusedTextColor = tokens.onInputContainer,
+                                disabledTextColor = tokens.onInputContainer,
+                                focusedPlaceholderColor = tokens.inputPlaceholder,
+                                unfocusedPlaceholderColor = tokens.inputPlaceholder,
+                                focusedLabelColor = tokens.inputPlaceholder,
+                                unfocusedLabelColor = tokens.inputPlaceholder,
+                                focusedBorderColor = Color.Transparent,
+                                unfocusedBorderColor = tokens.divider,
+                                disabledBorderColor = tokens.divider,
+                                cursorColor = tokens.sendButton,
+                            ),
                         )
                         VoiceInputButton(
                             onText = { spoken ->
@@ -1018,23 +938,11 @@ fun ClassroomScreen(
                         }
                     }
                     if (askAnswer.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            AvatarBadge(settings.teacherName, 34.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    askAnswer,
-                                    modifier = Modifier.padding(14.dp),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                            }
-                        }
+                        ChatBubble(
+                            name = settings.teacherName,
+                            text = askAnswer,
+                            mine = false,
+                        )
                     }
                 }
             },
@@ -1053,7 +961,268 @@ fun ClassroomScreen(
     }
 }
 
-/** The 16:9-feel slide stage: gradient header strip + scene content + board overlay. */
+
+/**
+ * Teacher subtitle as a soft themed bubble (same in-bubble language as
+ * the discussion panel) instead of an inverted black/white bar.
+ */
+@Composable
+internal fun SubtitleBar(teacherName: String, text: String, modifier: Modifier = Modifier) {
+    val tokens = cognaraTokens()
+    val shape = RoundedCornerShape(
+        topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp,
+    )
+    Row(
+        modifier.fillMaxWidth().clip(shape)
+            .background(tokens.bubbleIn.copy(alpha = 0.96f))
+            .border(1.dp, tokens.divider, shape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        AvatarBadge(teacherName, 32.dp)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                teacherName,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = tokens.nameAccent,
+            )
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = tokens.onBubbleIn,
+            )
+        }
+    }
+}
+
+/**
+ * Flat themed scene header: card surface + slim primary accent bar.
+ * Gradients are reserved for the home hero and course covers.
+ */
+@Composable
+internal fun SceneStageHeader(scene: Scene, courseTitle: String, pageLabel: String) {
+    val tokens = cognaraTokens()
+    Row(
+        Modifier.fillMaxWidth().background(tokens.card)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.width(4.dp).height(44.dp).clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.primary),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                scene.title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                "$courseTitle · $pageLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        SceneTypeTag(scene)
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(tokens.divider))
+}
+
+/**
+ * Playback bar, grouped: transport controls | speed | raise-hand, with
+ * subtitle / whiteboard / voice-ask folded into an expandable tool row
+ * so the main row breathes. Every target is at least 48dp.
+ */
+@Composable
+internal fun PlaybackBar(
+    playing: Boolean,
+    speed: Float,
+    subtitleOn: Boolean,
+    showBoard: Boolean,
+    statusText: String,
+    onPrev: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onSkip: () -> Unit,
+    onSpeed: () -> Unit,
+    onToggleSubtitle: () -> Unit,
+    onToggleBoard: () -> Unit,
+    onAsk: () -> Unit,
+    onVoiceAsk: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = cognaraTokens()
+    var toolsOpen by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().background(tokens.bottomBar).then(modifier),
+    ) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(tokens.divider))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconAction("prev", "上一页") { onPrev() }
+            Box(
+                Modifier.size(52.dp).clip(CircleShape)
+                    .background(tokens.sendButton)
+                    .semantics {
+                        contentDescription = if (playing) "暂停播放" else "播放"
+                        role = Role.Button
+                    }
+                    .clickable { onTogglePlay() },
+                contentAlignment = Alignment.Center,
+            ) {
+                CognaraIcon(
+                    if (playing) "pause" else "play",
+                    size = 24.dp,
+                    tint = tokens.onSendButton,
+                )
+            }
+            IconAction("next", "下一页") { onNext() }
+            IconAction("skip", "跳过当前动作") { onSkip() }
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier.height(48.dp).clip(RoundedCornerShape(24.dp))
+                    .background(tokens.inputContainer)
+                    .border(1.dp, tokens.divider, RoundedCornerShape(24.dp))
+                    .semantics {
+                        contentDescription = "播放倍速 ${speed}x，点按切换"
+                        role = Role.Button
+                    }
+                    .clickable { onSpeed() }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CognaraIcon("speed", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(4.dp))
+                    Text("${speed}x", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.height(48.dp).clip(RoundedCornerShape(24.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                    .semantics {
+                        contentDescription = "举手提问（暂停播放，答完恢复）"
+                        role = Role.Button
+                    }
+                    .clickable { onAsk() }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CognaraIcon(
+                        "hand",
+                        size = 20.dp,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "举手",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+            IconAction(
+                if (toolsOpen) "down" else "up",
+                if (toolsOpen) "收起播放工具" else "更多播放工具",
+                active = toolsOpen,
+            ) { toolsOpen = !toolsOpen }
+        }
+        if (toolsOpen) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PlaybackToolChip(
+                    icon = "subtitle",
+                    label = if (subtitleOn) "字幕开" else "字幕关",
+                    active = subtitleOn,
+                    description = "字幕开关",
+                ) { onToggleSubtitle() }
+                PlaybackToolChip(
+                    icon = "board",
+                    label = if (showBoard) "白板开" else "白板关",
+                    active = showBoard,
+                    description = "白板开关",
+                ) { onToggleBoard() }
+                PlaybackToolChip(
+                    icon = "mic",
+                    label = "语音提问",
+                    active = false,
+                    description = "语音提问（暂停播放，答完恢复）",
+                ) { onVoiceAsk() }
+            }
+        }
+        Text(
+            statusText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun PlaybackToolChip(
+    icon: String,
+    label: String,
+    active: Boolean,
+    description: String,
+    onClick: () -> Unit,
+) {
+    val tokens = cognaraTokens()
+    Box(
+        Modifier.height(48.dp).clip(RoundedCornerShape(24.dp))
+            .background(
+                if (active) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    tokens.inputContainer
+                },
+            )
+            .border(1.dp, tokens.divider, RoundedCornerShape(24.dp))
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+                selected = active
+            }
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CognaraIcon(
+                icon,
+                size = 20.dp,
+                tint = if (active) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (active) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+    }
+}
+
+/** The slide stage: flat themed header + scene content + board overlay. */
 @Composable
 private fun StageCard(
     course: Course,
@@ -1078,33 +1247,19 @@ private fun StageCard(
     modifier: Modifier = Modifier,
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(24.dp),
-        modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = cognaraTokens().card),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = modifier.flatCardBorder(),
     ) {
         Column {
-            Row(
-                Modifier.fillMaxWidth()
-                    .background(coverBrush(course.coverSeed))
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        scene.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White,
-                    )
-                    Text(
-                        "${course.title} · 第 ${playback.sceneIndex + 1} 页",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                    )
-                }
-                SceneTypeTag(scene)
-            }
+            SceneStageHeader(
+                scene = scene,
+                courseTitle = course.title,
+                pageLabel = "第 ${playback.sceneIndex + 1} 页",
+            )
             Box(Modifier.fillMaxWidth().heightIn(min = 280.dp)) {
-                Box(Modifier.fillMaxWidth().padding(18.dp)) {
+                Box(Modifier.fillMaxWidth().padding(16.dp)) {
                     when (scene.type) {
                         SceneType.SLIDE -> SlideScene(
                             scene,
@@ -1270,7 +1425,7 @@ internal fun ActionTableCard(table: ClassroomAction.Table) {
 }
 
 @Composable
-private fun TeacherCard(
+internal fun TeacherCard(
     teacherName: String,
     narration: String,
     playing: Boolean,
@@ -1302,8 +1457,17 @@ private fun TeacherCard(
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
         label = "teacherBreath",
     )
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+    val tokens = cognaraTokens()
+    val teacherShape = RoundedCornerShape(
+        topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp,
+    )
+    Card(
+        colors = CardDefaults.cardColors(containerColor = tokens.bubbleIn),
+        shape = teacherShape,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.flatCardBorder(teacherShape),
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
             Box(contentAlignment = Alignment.Center) {
                 if (speaking) {
                     Box(
@@ -1335,7 +1499,8 @@ private fun TeacherCard(
                     Text(
                         teacherName,
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.nameAccent,
                     )
                     if (speaking) {
                         Spacer(Modifier.width(8.dp))
@@ -1355,7 +1520,7 @@ private fun TeacherCard(
                 Text(
                     narration,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = tokens.onBubbleIn,
                 )
             }
             if (ttsEnabled) {
@@ -1376,7 +1541,7 @@ fun IconAction(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(44.dp).minimumInteractiveComponentSize().clip(CircleShape)
+        Modifier.size(48.dp).minimumInteractiveComponentSize().clip(CircleShape)
             .background(
                 if (active) {
                     MaterialTheme.colorScheme.primaryContainer
@@ -1589,6 +1754,7 @@ internal fun DiscussionPanel(
     sceneTitle: String = "",
     randomHandsEnabled: Boolean = true,
 ) {
+    val tokens = cognaraTokens()
     var handsOn by remember { mutableStateOf(randomHandsEnabled) }
     var raisedHand by remember(sceneTitle) { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(handsOn, sceneTitle) {
@@ -1610,7 +1776,12 @@ internal fun DiscussionPanel(
             delay(Random.nextLong(15_000L, 30_000L))
         }
     }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = tokens.card),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.flatCardBorder(),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CognaraIcon("chat", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
@@ -1654,7 +1825,13 @@ internal fun DiscussionPanel(
                 }
             }
             raisedHand?.let { (name, line) ->
-                ChatBubble(name = "$name 举手", text = line, mine = false)
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(tokens.chatBackground)
+                        .padding(12.dp),
+                ) {
+                    ChatBubble(name = "$name 举手", text = line, mine = false)
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1671,8 +1848,15 @@ internal fun DiscussionPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                discussion.forEach { (name, text) ->
-                    ChatBubble(name = name, text = text, mine = false)
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(tokens.chatBackground)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    discussion.forEach { (name, text) ->
+                        ChatBubble(name = name, text = text, mine = false)
+                    }
                 }
                 Text(
                     if (fromModel) "由模型实时生成" else "本地脚本讨论（未配置 API Key）",
@@ -1693,9 +1877,15 @@ internal fun FinishedSummary(
 ) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Card(colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(24.dp)) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        ) {
             Column(
-                Modifier.background(coverBrush(course.coverSeed)).padding(20.dp),
+                Modifier.background(coverBrush(course.coverSeed))
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.20f))
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

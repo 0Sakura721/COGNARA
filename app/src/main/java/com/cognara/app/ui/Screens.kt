@@ -2,7 +2,10 @@ package com.cognara.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,8 +18,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -180,14 +185,14 @@ fun CoursesScreen(
     }
 
     val headerBlock: @Composable () -> Unit = {
-        Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
-                        .background(CognaraBrandGradient),
+                    Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                        .background(cognaraHeroBrush()),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CognaraIcon("spark", size = 26.dp, tint = Color.White)
+                    CognaraIcon("spark", size = 26.dp, tint = cognaraTokens().onHero)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
@@ -206,14 +211,14 @@ fun CoursesScreen(
                     },
                 ) {
                     CognaraIcon("upload", size = 16.dp)
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text("导入")
                 }
             }
             // Current local profile: tap to switch / manage in 我的.
             Row(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                     .semantics {
                         contentDescription =
@@ -221,7 +226,7 @@ fun CoursesScreen(
                         role = Role.Button
                     }
                     .clickable { onOpenProfiles() }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ProfileAvatar(
@@ -262,29 +267,31 @@ fun CoursesScreen(
     }
 
     val heroBlock: @Composable () -> Unit = {
+        val tokens = cognaraTokens()
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-            shape = RoundedCornerShape(28.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
         ) {
             Column(
-                Modifier.background(CognaraBrandGradient).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                Modifier.background(cognaraHeroBrush()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         "一句话生成一节课",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White,
+                        color = tokens.onHero,
                     )
                     Text(
                         "老师讲解、AI 同学讨论、仿真、游戏与测验，一节课里全都有",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.88f),
+                        color = tokens.onHero.copy(alpha = 0.88f),
                     )
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(
                         value = heroTopic,
@@ -293,17 +300,17 @@ fun CoursesScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(50),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color.White,
-                            unfocusedContainerColor = Color.White,
-                            focusedTextColor = Color(0xFF1D2422),
-                            unfocusedTextColor = Color(0xFF1D2422),
+                            // Input tokens keep the field readable on the
+                            // hero gradient in every preset, light or dark.
+                            focusedContainerColor = tokens.inputContainer,
+                            unfocusedContainerColor = tokens.inputContainer,
+                            focusedTextColor = tokens.onInputContainer,
+                            unfocusedTextColor = tokens.onInputContainer,
                             focusedBorderColor = Color.Transparent,
                             unfocusedBorderColor = Color.Transparent,
-                            // White container in both themes: placeholder
-                            // and cursor must not follow the dark scheme.
-                            focusedPlaceholderColor = Color(0xFF4C554F),
-                            unfocusedPlaceholderColor = Color(0xFF4C554F),
-                            cursorColor = Color(0xFF0E6B5C),
+                            focusedPlaceholderColor = tokens.inputPlaceholder,
+                            unfocusedPlaceholderColor = tokens.inputPlaceholder,
+                            cursorColor = MaterialTheme.colorScheme.primary,
                         ),
                         modifier = Modifier.weight(1f),
                     )
@@ -313,13 +320,23 @@ fun CoursesScreen(
                             else onCreate()
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color(0xFF0E6B5C),
+                            containerColor = tokens.inputContainer,
+                            contentColor = MaterialTheme.colorScheme.primary,
                         ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
-                        CognaraIcon("spark", size = 17.dp, tint = Color(0xFF0E6B5C))
-                        Spacer(Modifier.width(6.dp))
-                        Text("生成课堂", fontWeight = FontWeight.Bold)
+                        CognaraIcon(
+                            "spark",
+                            size = 16.dp,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "生成课堂",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
                 Row(
@@ -335,7 +352,7 @@ fun CoursesScreen(
                     ).forEach { (icon, label, entry) ->
                         Row(
                             Modifier.clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.18f))
+                                .background(tokens.onHero.copy(alpha = 0.18f))
                                 .semantics {
                                     contentDescription = label
                                     role = Role.Button
@@ -344,9 +361,15 @@ fun CoursesScreen(
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CognaraIcon(icon, size = 15.dp, tint = Color.White)
-                            Spacer(Modifier.width(6.dp))
-                            Text(label, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                            CognaraIcon(icon, size = 16.dp, tint = tokens.onHero)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                label,
+                                color = tokens.onHero,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
@@ -357,6 +380,9 @@ fun CoursesScreen(
     val resumeBlock: @Composable () -> Unit = {
         if (resumeCourse != null && query.isBlank()) {
             Card(
+                border = BorderStroke(1.dp, cognaraTokens().divider),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                 ),
@@ -375,8 +401,8 @@ fun CoursesScreen(
                     ) {
                         CognaraIcon("play", size = 24.dp, tint = MaterialTheme.colorScheme.onPrimary)
                     }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             "继续上课：${resumeCourse.title}",
                             style = MaterialTheme.typography.titleMedium,
@@ -448,7 +474,7 @@ fun CoursesScreen(
                 onExportShareCode = { exportShareCodeFile(course) },
             )
         }
-        item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(14.dp)) }
+        item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(16.dp)) }
     }
 
     // Wide screens (tablet / landscape > 840dp): two panes — intro and
@@ -462,12 +488,12 @@ fun CoursesScreen(
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     headerBlock()
                     heroBlock()
                     resumeBlock()
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                 }
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 220.dp),
@@ -632,8 +658,10 @@ fun CourseCard(
     var menuOpen by remember { mutableStateOf(false) }
     Card(
         onClick = onOpen,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, cognaraTokens().divider),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        colors = CardDefaults.cardColors(containerColor = cognaraTokens().card),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().semantics {
             contentDescription = "打开课程「${course.title}」，${course.scenes.size} 个场景" +
                 if (course.completed) "，已完成" else ""
@@ -641,7 +669,7 @@ fun CourseCard(
     ) {
         Column {
             CourseCover(course, height = 86.dp)
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.Top) {
                     Text(
                         course.title,
@@ -700,7 +728,7 @@ fun CourseCard(
                         course.summary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 1,
                     )
                 }
                 Row(
@@ -719,6 +747,8 @@ fun CourseCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -738,18 +768,8 @@ fun CourseCard(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    course.scenes.map { it.type }.distinct().take(4).forEach { type ->
-                        Box(
-                            Modifier.clip(RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(type.label, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
                 }
             }
         }
@@ -761,7 +781,7 @@ fun SourceTag(source: String) {
     Box(
         Modifier.clip(RoundedCornerShape(50))
             .background(MaterialTheme.colorScheme.secondaryContainer)
-            .padding(horizontal = 9.dp, vertical = 3.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Text(
             source,
@@ -860,7 +880,7 @@ fun CreateScreen(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("创建课堂", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 8.dp))
             Text(
                 "两种方式：经典一键两段式生成，或在 Agent 工作台里聊出大纲。",
@@ -883,7 +903,7 @@ fun CreateScreen(
                             if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
                         )
                         .clickable { mode = value }
-                        .padding(vertical = 10.dp),
+                        .padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -896,9 +916,11 @@ fun CreateScreen(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         pair.second,
+                        maxLines = 1,
+                        softWrap = false,
                         style = MaterialTheme.typography.labelLarge,
                         color = if (selected) {
                             MaterialTheme.colorScheme.primary
@@ -911,8 +933,12 @@ fun CreateScreen(
         }
 
         if (!hasKey) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Card(
+            border = BorderStroke(1.dp, cognaraTokens().divider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "尚未配置 API Key",
                         style = MaterialTheme.typography.titleMedium,
@@ -952,7 +978,11 @@ fun CreateScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             listOf("二次函数", "光合作用", "牛顿第二定律", "文言文《陋室铭》", "英语过去时").forEach { example ->
-                FilterChip(selected = topic == example, onClick = { topic = example }, label = { Text(example) })
+                FilterChip(
+                        selected = topic == example,
+                        onClick = { topic = example },
+                        label = { Text(example, maxLines = 1, softWrap = false) },
+                    )
             }
         }
 
@@ -960,26 +990,29 @@ fun CreateScreen(
             OutlinedButton(
                 onClick = { fileLauncher.launch(arrayOf("*/*")) },
                 modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 CognaraIcon("upload", size = 16.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("导入文件")
+                Spacer(Modifier.width(4.dp))
+                Text("导入文件", maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = { showLinkRow = !showLinkRow },
                 modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 CognaraIcon("link", size = 16.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("导入链接")
+                Spacer(Modifier.width(4.dp))
+                Text("导入链接", maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = { showKnowledge = !showKnowledge },
                 modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 CognaraIcon("at", size = 16.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("引用资料")
+                Spacer(Modifier.width(4.dp))
+                Text("引用资料", maxLines = 1, softWrap = false)
             }
         }
 
@@ -1008,7 +1041,11 @@ fun CreateScreen(
         }
 
         if (showKnowledge) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+            border = BorderStroke(1.dp, cognaraTokens().divider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Box(Modifier.padding(16.dp)) {
                     KnowledgePicker(
                         docs = docs,
@@ -1026,7 +1063,11 @@ fun CreateScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            border = BorderStroke(1.dp, cognaraTokens().divider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SwitchRow(
                     "联网调研",
@@ -1067,7 +1108,7 @@ fun CreateScreen(
         ) {
             if (busy != null || generating) {
                 CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
             } else {
                 CognaraIcon("spark", size = 18.dp, tint = MaterialTheme.colorScheme.onPrimary)
                 Spacer(Modifier.width(8.dp))
@@ -1083,8 +1124,12 @@ fun CreateScreen(
         GenerationFailureCard(viewModel)
 
         if (streamPreview.isNotBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Card(
+            border = BorderStroke(1.dp, cognaraTokens().divider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CognaraIcon("wand", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
@@ -1100,18 +1145,20 @@ fun CreateScreen(
         }
 
         outline?.let { current ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+            border = BorderStroke(1.dp, cognaraTokens().divider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(current.title, style = MaterialTheme.typography.titleLarge)
-                            if (current.summary.isNotBlank()) {
-                                Text(
-                                    current.summary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(current.title, style = MaterialTheme.typography.titleLarge)
+                        if (current.summary.isNotBlank()) {
+                            Text(
+                                current.summary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         SourceTag(if (outlineFromModel) "模型大纲" else "本地模板大纲")
                     }
@@ -1137,7 +1184,7 @@ fun CreateScreen(
                                         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                     },
                                 )
-                                .padding(10.dp),
+                                .padding(8.dp),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1207,9 +1254,9 @@ fun CreateScreen(
                                     viewModel.setOutline(current.copy(items = items))
                                 },
                             ) {
-                                CognaraIcon(sceneTypeIcon(type), size = 15.dp)
-                                Spacer(Modifier.width(6.dp))
-                                Text(type.label)
+                                CognaraIcon(sceneTypeIcon(type), size = 16.dp)
+                                Spacer(Modifier.width(4.dp))
+                                Text(type.label, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1256,27 +1303,31 @@ internal fun OutlineRow(
 ) {
     var title by remember(item.id) { mutableStateOf(item.title) }
     var typeMenuOpen by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Row 1: scene type + reorder/delete. Row 2: the title field gets
+        // the full width, so titles never crush into single characters.
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
                 Row(
                     Modifier.clip(RoundedCornerShape(50))
                         .background(MaterialTheme.colorScheme.primaryContainer)
                         .clickable(enabled = onTypeChange != null) { typeMenuOpen = true }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CognaraIcon(
                         sceneTypeIcon(item.type),
-                        size = 14.dp,
+                        size = 16.dp,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         item.type.label,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     if (onTypeChange != null) {
                         CognaraIcon(
@@ -1289,7 +1340,7 @@ internal fun OutlineRow(
                 DropdownMenu(expanded = typeMenuOpen, onDismissRequest = { typeMenuOpen = false }) {
                     SceneType.entries.forEach { type ->
                         DropdownMenuItem(
-                            text = { Text(type.label) },
+                            text = { Text(type.label, maxLines = 1, softWrap = false) },
                             onClick = {
                                 typeMenuOpen = false
                                 onTypeChange?.invoke(type)
@@ -1298,22 +1349,23 @@ internal fun OutlineRow(
                     }
                 }
             }
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it; onTitleChange(it) },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
+            Spacer(Modifier.weight(1f))
             if (canUp) IconAction("up", "上移") { onMove(-1) }
             if (canDown) IconAction("down", "下移") { onMove(1) }
             IconAction("trash", "删除场景") { onDelete() }
         }
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it; onTitleChange(it) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
         if (item.goal.isNotBlank()) {
             Text(
                 item.goal,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp),
             )
         }
     }
@@ -1390,10 +1442,10 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            Column(Modifier.padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("复习", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     "错题本、掌握度、学习时长与课后报告都在这里。",
@@ -1419,6 +1471,9 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
 
         item {
             Card(
+                border = BorderStroke(1.dp, cognaraTokens().divider),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                shape = RoundedCornerShape(16.dp),
                 onClick = { showKnowledge = true },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier.fillMaxWidth().semantics {
@@ -1427,14 +1482,14 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
             ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(48.dp).clip(RoundedCornerShape(14.dp))
-                            .background(CognaraBrandGradient),
+                        Modifier.size(48.dp).clip(RoundedCornerShape(12.dp))
+                            .background(cognaraHeroBrush()),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CognaraIcon("library", size = 26.dp, tint = Color.White)
+                        CognaraIcon("library", size = 26.dp, tint = cognaraTokens().onHero)
                     }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("知识库", style = MaterialTheme.typography.titleMedium)
                         Text(
                             if (docs.isEmpty()) {
@@ -1454,7 +1509,11 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
         if (reportCourse != null) {
             item { SectionHeader("课后报告", "target") }
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+            border = BorderStroke(1.dp, cognaraTokens().divider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column {
                         CourseCover(reportCourse, height = 76.dp)
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1484,7 +1543,7 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { onOpenCourse(reportCourse) },
                                     modifier = Modifier.weight(1f),
@@ -1532,6 +1591,9 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
         items(wrongBook, key = { "wrong-" + it.id }) { attempt ->
             val course = courses.firstOrNull { it.id == attempt.courseId }
             Card(
+                border = BorderStroke(1.dp, cognaraTokens().divider),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                shape = RoundedCornerShape(16.dp),
                 onClick = { course?.let(onOpenCourse) },
                 enabled = course != null,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1549,7 +1611,7 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
                         CognaraIcon("quiz", size = 22.dp, tint = MaterialTheme.colorScheme.error)
                     }
                     Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(attempt.sceneTitle, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                         Text(
                             "${attempt.courseTitle} · 答对 ${attempt.correct} / ${attempt.total}，" +
@@ -1572,6 +1634,9 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
         item { Text("课程掌握度", style = MaterialTheme.typography.titleLarge) }
         items(courses, key = { "mastery-" + it.id }) { course ->
             Card(
+                border = BorderStroke(1.dp, cognaraTokens().divider),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                shape = RoundedCornerShape(16.dp),
                 onClick = { onOpenCourse(course) },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier.fillMaxWidth().semantics {
@@ -1585,7 +1650,7 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
                             Modifier.size(14.dp).clip(CircleShape)
                                 .background(coverBrush(course.coverSeed)),
                         )
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(course.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1)
                         Text(
                             if (course.mastery > 0) "${course.mastery}%" else "未测验",
@@ -1632,7 +1697,11 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
             }
         }
         items(attempts, key = { it.id }) { attempt ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+            border = BorderStroke(1.dp, cognaraTokens().divider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(46.dp).clip(CircleShape)
@@ -1674,6 +1743,9 @@ fun ReviewScreen(viewModel: CognaraViewModel, onOpenCourse: (Course) -> Unit) {
 @Composable
 internal fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
     Card(
+        border = BorderStroke(1.dp, cognaraTokens().divider),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         modifier = modifier,
     ) {
@@ -1723,9 +1795,9 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("我的", style = MaterialTheme.typography.headlineMedium)
             Text(
                 "模型、课堂、语音、外观与数据，分类设置。",
@@ -1770,7 +1842,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                                 )
                             }
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -1844,7 +1916,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         Text("测试中…")
                     } else {
                         CognaraIcon("check", size = 16.dp)
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text("测试连接")
                     }
                 }
@@ -2086,20 +2158,43 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
         }
 
         SettingsSection("外观", "settings") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("SYSTEM" to "跟随系统", "LIGHT" to "浅色", "DARK" to "深色").forEach { (mode, label) ->
                     FilterChip(
                         selected = settings.themeMode == mode,
                         onClick = { viewModel.updateSettings { it.copy(themeMode = mode) } },
-                        label = { Text(label) },
+                        label = { Text(label, maxLines = 1, softWrap = false) },
                     )
                 }
             }
             Text(
-                "亮色与深色各自纯净，状态栏图标随主题切换。",
+                "每套主题都含浅色与深色两版，上方开关决定用哪一版；" +
+                    "状态栏图标按顶栏颜色自动切换明暗。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val systemDark = isSystemInDarkTheme()
+            val previewDark = when (settings.themeMode) {
+                "LIGHT" -> false
+                "DARK" -> true
+                else -> systemDark
+            }
+            ThemePresets.all.chunked(2).forEach { rowPresets ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    rowPresets.forEach { preset ->
+                        ThemePresetCard(
+                            preset = preset,
+                            dark = previewDark,
+                            selected = ThemePresets.byId(settings.themePresetId).id == preset.id,
+                            onSelect = {
+                                viewModel.updateSettings { it.copy(themePresetId = preset.id) }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
         }
 
         SettingsSection("数据", "download") {
@@ -2124,14 +2219,14 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             Modifier.size(12.dp).clip(CircleShape)
                                 .background(coverBrush(course.coverSeed)),
                         )
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             course.title,
                             style = MaterialTheme.typography.bodyLarge,
@@ -2286,12 +2381,12 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
                         selected = isActive
                     }
                     .clickable(enabled = !isActive) { viewModel.switchProfile(profile.id) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ProfileAvatar(profile.name, profile.colorSeed, size = 44.dp)
                 Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             profile.name,
@@ -2345,7 +2440,7 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OutlinedTextField(
                 value = newProfileName,
@@ -2363,7 +2458,7 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
                 enabled = newProfileName.isNotBlank(),
             ) {
                 CognaraIcon("create", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text("新建并切换")
             }
         }
@@ -2408,7 +2503,7 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
             maxLines = 5,
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
                     viewModel.importCourseJson(importText)
@@ -2426,7 +2521,7 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
                 modifier = Modifier.weight(1f),
             ) {
                 CognaraIcon("upload", size = 16.dp)
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text("从文件导入")
             }
         }
@@ -2492,14 +2587,113 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
 
 @Composable
 internal fun SettingsSection(title: String, icon: String, content: @Composable () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Card(
+            border = BorderStroke(1.dp, cognaraTokens().divider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CognaraIcon(icon, size = 22.dp, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(title, style = MaterialTheme.typography.titleLarge)
             }
             content()
+        }
+    }
+}
+
+/**
+ * One theme swatch: miniature chat preview (top bar strip, chat
+ * background, in/out bubbles) in the preset's current brightness,
+ * name + description below. Radio semantics; tap applies instantly.
+ */
+@Composable
+internal fun ThemePresetCard(
+    preset: ThemePreset,
+    dark: Boolean,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = if (dark) preset.dark else preset.light
+    val tokens = palette.tokens
+    Column(
+        modifier
+            .fillMaxHeight()
+            .heightIn(min = 132.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    tokens.divider
+                },
+                shape = RoundedCornerShape(16.dp),
+            )
+            .background(tokens.card)
+            .semantics {
+                contentDescription = "主题 ${preset.label}：${preset.description}"
+                role = Role.RadioButton
+                this.selected = selected
+            }
+            .clickable { onSelect() },
+    ) {
+        // Top bar strip.
+        Row(
+            Modifier.fillMaxWidth().background(tokens.topBar)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(tokens.sendButton))
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.width(40.dp).height(8.dp).clip(RoundedCornerShape(4.dp))
+                    .background(tokens.onTopBar.copy(alpha = 0.55f)),
+            )
+            Spacer(Modifier.weight(1f))
+            if (selected) {
+                CognaraIcon(
+                    "check",
+                    size = 18.dp,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        // Chat preview with in/out bubbles.
+        Column(
+            Modifier.fillMaxWidth().background(tokens.chatBackground)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier.width(64.dp).height(16.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(tokens.bubbleIn),
+            )
+            Box(
+                Modifier.align(Alignment.End).width(52.dp).height(16.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(tokens.bubbleOut),
+            )
+        }
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                preset.label,
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.scheme.onSurface,
+                maxLines = 1,
+            )
+            Text(
+                preset.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.scheme.onSurfaceVariant,
+                maxLines = 2,
+            )
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.cognara.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -108,7 +111,7 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
         }
     }
 
-    CognaraTheme(settings.themeMode) {
+    CognaraTheme(settings.themeMode, settings.themePresetId) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
@@ -170,12 +173,15 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
 
                 exportProgress?.let { progress ->
                     Card(
+                        border = BorderStroke(1.dp, cognaraTokens().divider),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surface,
                         ),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 86.dp)
+                            .padding(horizontal = 16.dp, vertical = 88.dp)
                             .fillMaxWidth(),
                     ) {
                         Row(
@@ -199,7 +205,7 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                     Snackbar(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 86.dp)
+                            .padding(horizontal = 16.dp, vertical = 88.dp)
                             .clickable { viewModel.clearMessage() },
                     ) {
                         Text(text)
@@ -235,83 +241,91 @@ private fun EmptyClassroom(onCreate: () -> Unit) {
 
 @Composable
 private fun BottomBar(current: Tab, onSelect: (Tab) -> Unit) {
-    // IME + navigation-bar insets are consumed exactly here, once.
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Tab.entries.forEach { item ->
-            val selected = item == current
-            if (item == Tab.CREATE) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f)
-                        .semantics {
-                            contentDescription = item.label
-                            role = Role.Tab
-                            this.selected = selected
-                        }
-                        .clickable { onSelect(item) },
-                ) {
-                    Box(
-                        Modifier.size(52.dp).clip(CircleShape)
-                            .background(CognaraBrandGradient),
-                        contentAlignment = Alignment.Center,
+    val tokens = cognaraTokens()
+    // Flat chat-style bar: 1dp divider on top, no shadow. IME +
+    // navigation-bar insets are consumed exactly here, once.
+    Column(Modifier.fillMaxWidth().background(tokens.bottomBar)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(tokens.divider))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Tab.entries.forEach { item ->
+                val selected = item == current
+                if (item == Tab.CREATE) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.weight(1f)
+                            .heightIn(min = 56.dp)
+                            .semantics {
+                                contentDescription = item.label
+                                role = Role.Tab
+                                this.selected = selected
+                            }
+                            .clickable { onSelect(item) }
+                            .padding(vertical = 4.dp),
                     ) {
-                        CognaraIcon("create", size = 28.dp, tint = Color.White)
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape)
+                                .background(cognaraHeroBrush()),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CognaraIcon("create", size = 28.dp, tint = tokens.onHero)
+                        }
+                        Text(
+                            item.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
-                    Text(
-                        item.label,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            } else {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.weight(1f)
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (selected) tokens.bottomBarIndicator else Color.Transparent,
+                            )
+                            .semantics {
+                                contentDescription = item.label
+                                role = Role.Tab
+                                this.selected = selected
+                            }
+                            .clickable { onSelect(item) }
+                            .padding(vertical = 8.dp),
+                    ) {
+                        CognaraIcon(
+                            item.icon,
+                            size = 24.dp,
+                            tint = if (selected) {
+                                tokens.onBottomBarIndicator
                             } else {
-                                Color.Transparent
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
-                        .semantics {
-                            contentDescription = item.label
-                            role = Role.Tab
-                            this.selected = selected
-                        }
-                        .clickable { onSelect(item) }
-                        .padding(vertical = 8.dp),
-                ) {
-                    CognaraIcon(
-                        item.icon,
-                        size = 24.dp,
-                        tint = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                    Text(
-                        item.label,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+                        Text(
+                            item.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) {
+                                tokens.onBottomBarIndicator
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }

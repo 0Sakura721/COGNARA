@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -35,9 +37,13 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.cognara.app.data.Course
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -68,7 +74,17 @@ fun AvatarBadge(name: String, size: Dp = 38.dp, icon: String? = null) {
     }
 }
 
-/** Chat-style bubble used by the discussion panel and the agent workbench. */
+/** HH:mm label for a chat timestamp. */
+fun formatChatTime(at: Long): String =
+    SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(at))
+
+/**
+ * Telegram-style chat bubble used by the discussion panel and the agent
+ * workbench: themed in/out colours, coloured sender name inside the
+ * bubble for other people (own messages show no name, group-chat style),
+ * a small tail corner on the avatar side, and an optional HH:mm stamp
+ * right-aligned under the text inside the same bubble.
+ */
 @Composable
 fun ChatBubble(
     name: String,
@@ -76,50 +92,56 @@ fun ChatBubble(
     mine: Boolean,
     modifier: Modifier = Modifier,
     icon: String? = null,
+    timeLabel: String? = null,
 ) {
+    val tokens = cognaraTokens()
     Row(
         modifier.fillMaxWidth(),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.Bottom,
     ) {
         if (!mine) {
             AvatarBadge(name, 34.dp, icon)
             Spacer(Modifier.width(8.dp))
         }
-        Column(
-            Modifier.weight(1f, fill = false),
-            horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+        Box(
+            Modifier
+                .weight(1f, fill = false)
+                .widthIn(max = 320.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 18.dp,
+                        topEnd = 18.dp,
+                        bottomStart = if (mine) 18.dp else 4.dp,
+                        bottomEnd = if (mine) 4.dp else 18.dp,
+                    ),
+                )
+                .background(if (mine) tokens.bubbleOut else tokens.bubbleIn)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            Text(
-                name,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Box(
-                Modifier
-                    .clip(
-                        RoundedCornerShape(
-                            topStart = if (mine) 16.dp else 4.dp,
-                            topEnd = if (mine) 4.dp else 16.dp,
-                            bottomStart = 16.dp,
-                            bottomEnd = 16.dp,
-                        ),
+            Column {
+                if (!mine) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.nameAccent,
                     )
-                    .background(
-                        if (mine) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    )
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-            ) {
+                    Spacer(Modifier.height(2.dp))
+                }
                 Text(
                     text,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (mine) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = if (mine) tokens.onBubbleOut else tokens.onBubbleIn,
                 )
+                if (!timeLabel.isNullOrBlank()) {
+                    Text(
+                        timeLabel,
+                        fontSize = 11.sp,
+                        color = if (mine) tokens.bubbleMetaOut else tokens.bubbleMetaIn,
+                        modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
+                    )
+                }
             }
         }
         if (mine) {
@@ -128,6 +150,14 @@ fun ChatBubble(
         }
     }
 }
+
+/**
+ * Flat-card outline: 1dp theme divider, no shadow. Corner ladder used
+ * across the app: cards 16dp, controls 12dp, bubbles 18dp, pills 24dp.
+ */
+@Composable
+fun Modifier.flatCardBorder(shape: RoundedCornerShape = RoundedCornerShape(16.dp)): Modifier =
+    border(1.dp, cognaraTokens().divider, shape)
 
 @Composable
 fun SectionHeader(title: String, icon: String, trailing: @Composable (() -> Unit)? = null) {
@@ -141,7 +171,12 @@ fun SectionHeader(title: String, icon: String, trailing: @Composable (() -> Unit
 
 @Composable
 fun EmptyHint(icon: String, title: String, body: String) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cognaraTokens().card),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.flatCardBorder(),
+    ) {
         Column(
             Modifier.fillMaxWidth().padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -279,8 +314,14 @@ fun CourseCover(course: Course, height: Dp = 92.dp) {
                 size = Size(w, h * 0.035f),
             )
         }
+        // Scrim over the cover art so white cover text keeps contrast
+        // on light seed palettes.
+        Box(
+            Modifier.matchParentSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.16f)),
+        )
         Column(
-            Modifier.align(Alignment.BottomStart).padding(14.dp),
+            Modifier.align(Alignment.BottomStart).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             CognaraIcon(
