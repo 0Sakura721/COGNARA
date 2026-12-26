@@ -83,3 +83,15 @@
 -keep class com.google.mlkit.** { *; }
 -keep interface com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
+
+# ML Kit's Play-services common layer (bundled OCR pulls
+# play-services-mlkit-text-recognition-common; its components are
+# discovered via manifest/ServiceLoader names, keep them intact).
+-keep class com.google.android.gms.** { *; }
+-keep interface com.google.android.gms.** { *; }
+-dontwarn com.google.android.gms.**
+
+# App engine surfaces: sim DSL + code runner + OCR glue are reached
+# through stringly-typed scene data; keep names stable.
+-keep class com.cognara.app.engine.** { *; }
+-keep interface com.cognara.app.engine.** { *; }
