@@ -13,8 +13,21 @@ android {
         applicationId = "com.cognara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
+
+        // v0.5.0 slimming: ship ARM ABIs only. ML Kit's bundled OCR
+        // native libraries dominate APK size and were previously packed
+        // for four ABIs; dropping x86/x86_64 (emulator-only) cuts roughly
+        // half the native payload. Real devices are arm64-v8a (current)
+        // or armeabi-v7a (older 32-bit), both kept. Trade-off: the APK
+        // no longer installs on x86/x86_64 emulators.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+        // Library resources carry dozens of locales we never show;
+        // keep Chinese + English fallback only.
+        resConfigs("zh", "en")
     }
 
     // Fixed signing (v0.13.1): credentials come from the environment only
@@ -57,7 +70,14 @@ android {
         }
         release {
             signingConfigs.findByName("release")?.let { signingConfig = it }
-            isMinifyEnabled = false
+            // Same R8 + resource shrinking as the shipped debug build so
+            // a release assemble is never fatter than what users install.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 
@@ -103,6 +123,17 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // Kotlin/Compose debug metadata and version files: not needed
+            // at runtime, pure APK weight.
+            excludes += "META-INF/*.kotlin_module"
+            excludes += "META-INF/androidx.*.version"
+            excludes += "META-INF/com.android.tools/**"
+            excludes += "kotlin-tooling-metadata.json"
+        }
+        jniLibs {
+            // Store .so uncompressed-aligned and load in place: smaller
+            // install footprint, no extraction step at install time.
+            useLegacyPackaging = false
         }
     }
 }
