@@ -155,6 +155,8 @@ fun CognaraIcon(
             "users" -> { circle(0.38f, 0.36f, 0.17f); poly(listOf(0.14f to 0.86f, 0.20f to 0.62f, 0.56f to 0.62f, 0.62f to 0.86f)); circle(0.70f, 0.40f, 0.13f); line(0.68f, 0.64f, 0.82f, 0.66f); line(0.82f, 0.66f, 0.88f, 0.86f) }
             "key" -> { circle(0.36f, 0.62f, 0.22f); line(0.52f, 0.46f, 0.84f, 0.14f); line(0.70f, 0.28f, 0.82f, 0.40f); line(0.60f, 0.38f, 0.70f, 0.48f) }
             "compress" -> { line(0.16f, 0.16f, 0.40f, 0.40f); poly(listOf(0.16f to 0.34f, 0.16f to 0.16f, 0.34f to 0.16f)); line(0.84f, 0.84f, 0.60f, 0.60f); poly(listOf(0.84f to 0.66f, 0.84f to 0.84f, 0.66f to 0.84f)); line(0.84f, 0.16f, 0.60f, 0.40f); poly(listOf(0.66f to 0.16f, 0.84f to 0.16f, 0.84f to 0.34f)); line(0.16f, 0.84f, 0.40f, 0.60f); poly(listOf(0.16f to 0.66f, 0.16f to 0.84f, 0.34f to 0.84f)) }
+            "cloud" -> { drawArc(tint, 180f, 180f, false, Offset(w * 0.10f, h * 0.34f), Size(w * 0.44f, h * 0.44f), style = s); drawArc(tint, 270f, 180f, false, Offset(w * 0.42f, h * 0.18f), Size(w * 0.46f, h * 0.52f), style = s); line(0.14f, 0.78f, 0.86f, 0.78f); line(0.50f, 0.86f, 0.50f, 0.62f); line(0.38f, 0.72f, 0.50f, 0.60f); line(0.62f, 0.72f, 0.50f, 0.60f) }
+            "wave" -> { line(0.14f, 0.42f, 0.14f, 0.58f); line(0.30f, 0.28f, 0.30f, 0.72f); line(0.46f, 0.16f, 0.46f, 0.84f); line(0.62f, 0.32f, 0.62f, 0.68f); line(0.78f, 0.22f, 0.78f, 0.78f); line(0.90f, 0.42f, 0.90f, 0.58f) }
             else -> circle(0.5f, 0.5f, 0.34f)
         }
     }

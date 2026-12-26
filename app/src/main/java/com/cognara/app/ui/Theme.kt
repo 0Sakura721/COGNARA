@@ -840,14 +840,14 @@ fun CognaraTheme(
 
 /** Deterministic course-cover palettes, picked by Course.coverSeed. */
 private val CoverPalettes: List<List<Color>> = listOf(
-    listOf(Color(0xFF0E6B5C), Color(0xFF35A58C)),
-    listOf(Color(0xFF5B4BC4), Color(0xFF8B7CF0)),
-    listOf(Color(0xFF1D6FA5), Color(0xFF4FA8D8)),
-    listOf(Color(0xFFB07A1E), Color(0xFFE0A83E)),
-    listOf(Color(0xFFA03A5C), Color(0xFFD96B8A)),
-    listOf(Color(0xFF2E7D5B), Color(0xFF6FBF73)),
-    listOf(Color(0xFF37479E), Color(0xFF5B7FD4)),
-    listOf(Color(0xFF7A4BC4), Color(0xFFB07FE0)),
+    listOf(Color(0xFF0E6B5C), Color(0xFF1E7A64)),
+    listOf(Color(0xFF5B4BC4), Color(0xFF6A58D8)),
+    listOf(Color(0xFF1D6FA5), Color(0xFF2E7FB0)),
+    listOf(Color(0xFFB07A1E), Color(0xFF9A6A14)),
+    listOf(Color(0xFFA03A5C), Color(0xFFB44A68)),
+    listOf(Color(0xFF2E7D5B), Color(0xFF3E8A46)),
+    listOf(Color(0xFF37479E), Color(0xFF4262B4)),
+    listOf(Color(0xFF7A4BC4), Color(0xFF8A55C4)),
 )
 
 fun coverBrush(seed: Int): Brush {

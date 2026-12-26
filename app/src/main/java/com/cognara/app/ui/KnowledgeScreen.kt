@@ -86,12 +86,15 @@ import kotlinx.coroutines.withContext
  * recognized text lands in the doc content labelled 图片 OCR; failure
  * or an empty result falls back to manual transcription, and the copy
  * says so. Live speech can be recorded into a doc from the 录音转写
- * panel; archived audio/video files themselves are not transcribed
- * (timestamped notes instead).
+ * panel; audio/video files can be transcribed via the BYOK Whisper
+ * compatible endpoint （音视频转写）, honestly degrading to a
+ * timestamped skeleton doc without a key / on failure.
  */
 @Composable
 fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
     val docs by viewModel.docs.collectAsState()
+    val transcribeProgress by viewModel.transcribeProgress.collectAsState()
+    val transcribeOutcome by viewModel.transcribeOutcome.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -184,8 +187,8 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
             } else {
                 viewModel.saveDoc(doc)
                 viewModel.showMessage(
-                    "${kind.label}已存入知识库。文件本身不做语音转写：" +
-                        "点开可播放并添加带时间戳的笔记；口述内容可用「录音转写」",
+                    "${kind.label}已存入知识库。点开可播放并添加带时间戳的笔记；" +
+                        "想转成文字用「音视频转写」重新选这个文件",
                 )
             }
         }
@@ -233,6 +236,17 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) archiveMedia(uri, MaterialImport.MediaKind.AUDIO)
+    }
+    // 音视频文件转写：BYOK Whisper 兼容接口，或诚实降级笔记骨架。
+    val transcribeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.transcribeMediaFile(
+                uri,
+                importFolder.trim().ifBlank { "默认文件夹" },
+            )
+        }
     }
     // Full-resolution capture straight into materials/ via FileProvider
     // (files-path covers it); no CAMERA permission needed for the intent.
@@ -369,6 +383,31 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                             Spacer(Modifier.width(6.dp))
                             Text(if (showTranscription) "收起转写" else "录音转写", maxLines = 1)
                         }
+                        OutlinedButton(
+                            onClick = {
+                                transcribeLauncher.launch(arrayOf("audio/*", "video/*"))
+                            },
+                            enabled = transcribeProgress == null,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            CognaraIcon("wave", size = 17.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("音视频转写", maxLines = 1)
+                        }
+                    }
+                    transcribeProgress?.let { progress ->
+                        TranscribeProgressCard(
+                            progress = progress,
+                            onCancel = { viewModel.cancelTranscribe() },
+                        )
+                    }
+                    if (transcribeProgress == null) {
+                        transcribeOutcome?.let { outcome ->
+                            TranscribeOutcomeCard(
+                                outcome = outcome,
+                                onDismiss = { viewModel.dismissTranscribeOutcome() },
+                            )
+                        }
                     }
                     if (showTranscription) {
                         TranscriptionPanel(
@@ -391,7 +430,8 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                     Text(
                         "支持文本 / Markdown / PDF / Word(docx) / PPT(pptx) / Excel(xlsx) / EPUB。" +
                             "图片导入或拍照后自动离线 OCR 识别图中文字（识别不到可手动转录）；" +
-                            "音视频存档播放，文件本身不转写，可记时间戳笔记。",
+                            "音视频可存档播放记时间戳笔记，也可用「音视频转写」" +
+                            "经 Whisper 兼容接口转成带时间戳的文字稿（需配 API Key）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1111,7 +1151,7 @@ private fun MediaDocDialog(
                             enabled = durationMs > 0,
                         )
                         Text(
-                            "音频/视频文件本身不做语音转写：边听边把要点记成带时间戳的笔记，" +
+                            "边听边把要点记成带时间戳的笔记；想自动转文字，回到导入区用「音视频转写」。" +
                                 "@引用这份资料时笔记会进入生成材料。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
