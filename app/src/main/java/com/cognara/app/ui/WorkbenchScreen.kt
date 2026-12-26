@@ -1,6 +1,7 @@
 package com.cognara.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -74,6 +77,7 @@ fun WorkbenchPanel(
     materialProvider: () -> String,
     onUseTopic: (String) -> Unit,
 ) {
+    val tokens = cognaraTokens()
     val messages by viewModel.workbench.collectAsState()
     val busy by viewModel.workbenchBusy.collectAsState()
     val generating by viewModel.generating.collectAsState()
@@ -286,7 +290,8 @@ fun WorkbenchPanel(
             Column(
                 Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 420.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .background(tokens.chatBackground)
+                    .border(1.dp, tokens.divider, RoundedCornerShape(16.dp))
                     .verticalScroll(scrollState)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -309,6 +314,7 @@ fun WorkbenchPanel(
                             text = message.content,
                             mine = mine,
                             icon = if (mine) "me" else "spark",
+                            timeLabel = formatChatTime(message.at),
                         )
                     }
                 }
@@ -490,25 +496,55 @@ fun WorkbenchPanel(
                     placeholder = { Text("描述课堂；输入 @ 引用知识库资料…") },
                     minLines = 1,
                     maxLines = 4,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = tokens.inputContainer,
+                        unfocusedContainerColor = tokens.inputContainer,
+                        disabledContainerColor = tokens.inputContainer,
+                        focusedTextColor = tokens.onInputContainer,
+                        unfocusedTextColor = tokens.onInputContainer,
+                        disabledTextColor = tokens.onInputContainer,
+                        focusedPlaceholderColor = tokens.inputPlaceholder,
+                        unfocusedPlaceholderColor = tokens.inputPlaceholder,
+                        disabledPlaceholderColor = tokens.inputPlaceholder,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = tokens.divider,
+                        disabledBorderColor = tokens.divider,
+                        cursorColor = tokens.sendButton,
+                    ),
                     modifier = Modifier.weight(1f),
                 )
+                val sendEnabled = input.isNotBlank() && !busy
                 Box(
                     Modifier.size(48.dp).clip(CircleShape)
                         .background(
-                            if (input.isNotBlank() && !busy) {
-                                MaterialTheme.colorScheme.primary
+                            if (sendEnabled) {
+                                tokens.sendButton
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant
                             },
-                        ),
+                        )
+                        .semantics {
+                            contentDescription = "发送"
+                            role = Role.Button
+                        }
+                        .clickable {
+                            if (sendEnabled) {
+                                send(input)
+                                input = ""
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    IconAction("send", "发送") {
-                        if (input.isNotBlank() && !busy) {
-                            send(input)
-                            input = ""
-                        }
-                    }
+                    CognaraIcon(
+                        "send",
+                        size = 24.dp,
+                        tint = if (sendEnabled) {
+                            tokens.onSendButton
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
                 }
             }
 

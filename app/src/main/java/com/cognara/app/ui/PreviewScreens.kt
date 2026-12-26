@@ -138,8 +138,12 @@ fun PreviewMindmapLight() {
  * 的版式；整屏真实页面由 Robolectric 截图测试覆盖。
  */
 @Composable
-private fun PreviewPage(themeMode: String, content: @Composable () -> Unit) {
-    CognaraTheme(themeMode) {
+private fun PreviewPage(
+    themeMode: String,
+    presetId: String = "COGNARA",
+    content: @Composable () -> Unit,
+) {
+    CognaraTheme(themeMode, presetId) {
         Column(
             Modifier.fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
@@ -182,15 +186,16 @@ private fun fakeDocs(): List<KnowledgeDoc> = listOf(
 
 @Composable
 private fun CoursesPreviewContent() {
+    val tokens = cognaraTokens()
     Row(
         Modifier.padding(top = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(CognaraBrandGradient),
+            Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(cognaraHeroBrush()),
             contentAlignment = Alignment.Center,
         ) {
-            CognaraIcon("spark", size = 26.dp, tint = Color.White)
+            CognaraIcon("spark", size = 26.dp, tint = tokens.onHero)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -221,19 +226,19 @@ private fun CoursesPreviewContent() {
         shape = RoundedCornerShape(28.dp),
     ) {
         Column(
-            Modifier.background(CognaraBrandGradient).padding(20.dp),
+            Modifier.background(cognaraHeroBrush()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     "一句话生成一节课",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Color.White,
+                    color = tokens.onHero,
                 )
                 Text(
                     "老师讲解、AI 同学讨论、仿真、游戏与测验，一节课里全都有",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.88f),
+                    color = tokens.onHero.copy(alpha = 0.88f),
                 )
             }
             Row(
@@ -247,26 +252,26 @@ private fun CoursesPreviewContent() {
                     singleLine = true,
                     shape = RoundedCornerShape(50),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Color.White,
-                        unfocusedContainerColor = Color.White,
-                        focusedTextColor = Color(0xFF1D2422),
-                        unfocusedTextColor = Color(0xFF1D2422),
+                        focusedContainerColor = tokens.inputContainer,
+                        unfocusedContainerColor = tokens.inputContainer,
+                        focusedTextColor = tokens.onInputContainer,
+                        unfocusedTextColor = tokens.onInputContainer,
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
-                        focusedPlaceholderColor = Color(0xFF4C554F),
-                        unfocusedPlaceholderColor = Color(0xFF4C554F),
-                        cursorColor = Color(0xFF0E6B5C),
+                        focusedPlaceholderColor = tokens.inputPlaceholder,
+                        unfocusedPlaceholderColor = tokens.inputPlaceholder,
+                        cursorColor = tokens.sendButton,
                     ),
                     modifier = Modifier.weight(1f),
                 )
                 Button(
                     onClick = {},
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color(0xFF0E6B5C),
+                        containerColor = tokens.inputContainer,
+                        contentColor = tokens.sendButton,
                     ),
                 ) {
-                    CognaraIcon("spark", size = 17.dp, tint = Color(0xFF0E6B5C))
+                    CognaraIcon("spark", size = 17.dp, tint = tokens.sendButton)
                     Spacer(Modifier.width(6.dp))
                     Text("生成课堂", fontWeight = FontWeight.Bold)
                 }
@@ -284,13 +289,13 @@ private fun CoursesPreviewContent() {
                 ).forEach { (icon, label) ->
                     Row(
                         Modifier.clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.18f))
+                            .background(tokens.onHero.copy(alpha = 0.18f))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CognaraIcon(icon, size = 15.dp, tint = Color.White)
+                        CognaraIcon(icon, size = 15.dp, tint = tokens.onHero)
                         Spacer(Modifier.width(6.dp))
-                        Text(label, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        Text(label, color = tokens.onHero, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -535,7 +540,7 @@ private fun WorkbenchPreviewContent() {
             }
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .background(cognaraTokens().chatBackground)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -544,18 +549,21 @@ private fun WorkbenchPreviewContent() {
                     text = "告诉我想学什么、学到什么程度，我来帮你规划一节互动课堂的大纲。",
                     mine = false,
                     icon = "spark",
+                    timeLabel = "09:41",
                 )
                 ChatBubble(
                     name = "我",
                     text = "给初中生讲光合作用，要有实验仿真和测验，控制在 8 个场景",
                     mine = true,
                     icon = "me",
+                    timeLabel = "09:42",
                 )
                 ChatBubble(
                     name = "规划智能体",
                     text = "好，我按导入→概念→仿真→游戏→测验→项目排了 8 个场景，大纲已生成，可以编辑后再生成课堂。",
                     mine = false,
                     icon = "spark",
+                    timeLabel = "09:42",
                 )
             }
             Row(
@@ -568,6 +576,18 @@ private fun WorkbenchPreviewContent() {
                     onValueChange = {},
                     placeholder = { Text("描述你想要的课堂…") },
                     singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = cognaraTokens().inputContainer,
+                        unfocusedContainerColor = cognaraTokens().inputContainer,
+                        focusedTextColor = cognaraTokens().onInputContainer,
+                        unfocusedTextColor = cognaraTokens().onInputContainer,
+                        focusedPlaceholderColor = cognaraTokens().inputPlaceholder,
+                        unfocusedPlaceholderColor = cognaraTokens().inputPlaceholder,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = cognaraTokens().divider,
+                        cursorColor = cognaraTokens().sendButton,
+                    ),
                     modifier = Modifier.weight(1f),
                 )
                 Box(
@@ -575,7 +595,11 @@ private fun WorkbenchPreviewContent() {
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
-                    IconAction("send", "发送") {}
+                    CognaraIcon(
+                        "send",
+                        size = 24.dp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -764,147 +788,49 @@ private fun ClassroomPreviewContent() {
         modifier = Modifier.fillMaxWidth(),
     )
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = cognaraTokens().card),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.flatCardBorder(),
     ) {
         Column {
-            Row(
-                Modifier.fillMaxWidth().background(coverBrush(course.coverSeed))
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        scene.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White,
-                    )
-                    Text(
-                        "${course.title} · 第 2 页",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                    )
-                }
-                SceneTypeTag(scene)
-            }
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            SceneStageHeader(scene = scene, courseTitle = course.title, pageLabel = "第 2 页")
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SlideScene(scene, spotlightIndex = 1, spotlightEnabled = true)
                 Whiteboard(scene, laserEnabled = true)
             }
         }
     }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
-            AvatarBadge("林老师", 42.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "林老师",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            "讲解中",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
-                }
-                Text(
-                    scene.narration,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-            IconAction("voice", "朗读讲解") {}
-        }
-    }
+    TeacherCard(
+        teacherName = "林老师",
+        narration = scene.narration,
+        playing = true,
+        onSpeak = {},
+        ttsEnabled = true,
+    )
     DiscussionPanel(
         discussion = LocalCourse.localDiscussion(scene),
         fromModel = false,
         busy = false,
         onLoad = {},
     )
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AvatarBadge("林老师", 30.dp)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            scene.narration,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.weight(1f),
-        )
-    }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                IconAction("prev", "上一页") {}
-                Box(
-                    Modifier.size(54.dp).clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CognaraIcon("pause", size = 26.dp, tint = MaterialTheme.colorScheme.onPrimary)
-                }
-                IconAction("next", "下一页") {}
-                IconAction("skip", "跳过当前动作") {}
-                Box(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon("speed", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(4.dp))
-                        Text("1.25x", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-                IconAction("subtitle", "字幕开关", active = true) {}
-                IconAction("board", "白板开关", active = true) {}
-                Box(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.secondaryContainer)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon(
-                            "hand",
-                            size = 18.dp,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            "举手",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                }
-            }
-            Text(
-                "动作 3 / 6 · 播放中",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 6.dp, top = 4.dp),
-            )
-        }
-    }
+    SubtitleBar(teacherName = "林老师", text = scene.narration)
+    PlaybackBar(
+        playing = true,
+        speed = 1.25f,
+        subtitleOn = true,
+        showBoard = true,
+        statusText = "动作 3 / 6 · 播放中",
+        onPrev = {},
+        onTogglePlay = {},
+        onNext = {},
+        onSkip = {},
+        onSpeed = {},
+        onToggleSubtitle = {},
+        onToggleBoard = {},
+        onAsk = {},
+        onVoiceAsk = {},
+    )
 }
 
 @Preview(name = "课堂新形态-浅色", showBackground = true, widthDp = 411, heightDp = 1600)
@@ -1204,10 +1130,10 @@ private fun ReviewPreviewContent() {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(CognaraBrandGradient),
+                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(cognaraHeroBrush()),
                 contentAlignment = Alignment.Center,
             ) {
-                CognaraIcon("library", size = 26.dp, tint = Color.White)
+                CognaraIcon("library", size = 26.dp, tint = cognaraTokens().onHero)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1675,3 +1601,49 @@ fun PreviewOcrTranscriptDark() = PreviewPage("DARK") {
     ActionCard(icon = "mic", title = "录音转写", text = "连续语音识别实时出字，停止后存为知识库资料。")
     ActionCard(icon = "play", title = "MP4 语音讲解", text = "导出视频带老师语音，合成失败降级无声并明说。")
 }
+
+/* ---------------- 主题预设：5 套 ×（首页浅色 + 课堂深色） ---------------- */
+
+@Preview(name = "主题-COGNARA青-首页", showBackground = true, widthDp = 411, heightDp = 1200)
+@Composable
+fun PreviewThemeCognaraHome() = PreviewPage("LIGHT", "COGNARA") { CoursesPreviewContent() }
+
+@Preview(name = "主题-COGNARA青-课堂深色", showBackground = true, widthDp = 411, heightDp = 1600)
+@Composable
+fun PreviewThemeCognaraClassroomDark() =
+    PreviewPage("DARK", "COGNARA") { ClassroomPreviewContent() }
+
+@Preview(name = "主题-经典蓝-首页", showBackground = true, widthDp = 411, heightDp = 1200)
+@Composable
+fun PreviewThemeTelegramBlueHome() =
+    PreviewPage("LIGHT", "TELEGRAM_BLUE") { CoursesPreviewContent() }
+
+@Preview(name = "主题-经典蓝-课堂深色", showBackground = true, widthDp = 411, heightDp = 1600)
+@Composable
+fun PreviewThemeTelegramBlueClassroomDark() =
+    PreviewPage("DARK", "TELEGRAM_BLUE") { ClassroomPreviewContent() }
+
+@Preview(name = "主题-薄荷-首页", showBackground = true, widthDp = 411, heightDp = 1200)
+@Composable
+fun PreviewThemeMintHome() = PreviewPage("LIGHT", "MINT") { CoursesPreviewContent() }
+
+@Preview(name = "主题-薄荷-课堂深色", showBackground = true, widthDp = 411, heightDp = 1600)
+@Composable
+fun PreviewThemeMintClassroomDark() = PreviewPage("DARK", "MINT") { ClassroomPreviewContent() }
+
+@Preview(name = "主题-晚霞-首页", showBackground = true, widthDp = 411, heightDp = 1200)
+@Composable
+fun PreviewThemeSunsetHome() = PreviewPage("LIGHT", "SUNSET") { CoursesPreviewContent() }
+
+@Preview(name = "主题-晚霞-课堂深色", showBackground = true, widthDp = 411, heightDp = 1600)
+@Composable
+fun PreviewThemeSunsetClassroomDark() =
+    PreviewPage("DARK", "SUNSET") { ClassroomPreviewContent() }
+
+@Preview(name = "主题-墨黑-首页", showBackground = true, widthDp = 411, heightDp = 1200)
+@Composable
+fun PreviewThemeInkHome() = PreviewPage("LIGHT", "INK") { CoursesPreviewContent() }
+
+@Preview(name = "主题-墨黑-课堂深色", showBackground = true, widthDp = 411, heightDp = 1600)
+@Composable
+fun PreviewThemeInkClassroomDark() = PreviewPage("DARK", "INK") { ClassroomPreviewContent() }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -111,7 +112,7 @@ fun SlideScene(
     underlineIndices: Set<Int> = emptySet(),
     circleIndices: Set<Int> = emptySet(),
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (scene.body.isNotBlank()) {
             Text(scene.body, style = MaterialTheme.typography.bodyLarge)
         }
@@ -121,7 +122,7 @@ fun SlideScene(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(
                         when {
                             marked -> MaterialTheme.colorScheme.tertiaryContainer
@@ -134,7 +135,7 @@ fun SlideScene(
                             Modifier.border(
                                 2.5.dp,
                                 MaterialTheme.colorScheme.error,
-                                RoundedCornerShape(14.dp),
+                                RoundedCornerShape(12.dp),
                             )
                         } else {
                             Modifier
@@ -187,8 +188,13 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (scene.body.isNotBlank()) Text(scene.body, style = MaterialTheme.typography.bodyLarge)
         scene.questions.forEachIndexed { qi, question ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = cognaraTokens().card),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                modifier = Modifier.fillMaxWidth().flatCardBorder(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "第 ${qi + 1} 题 · " + when (question.kind.uppercase()) {
                             "MULTI" -> "多选"
@@ -536,7 +542,7 @@ fun MindmapScene(scene: Scene) {
                 Box(
                     Modifier.offset(x = widthDp * fx - 46.dp, y = heightDp * fy - 22.dp)
                         .size(width = 92.dp, height = 44.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surface),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -552,20 +558,58 @@ fun MindmapScene(scene: Scene) {
 
 @Composable
 fun CodeScene(scene: Scene, highlightLine: Int = -1) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val tokens = cognaraTokens()
+    var output by remember(scene.id) { mutableStateOf<String?>(null) }
+    var running by remember(scene.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         if (scene.body.isNotBlank()) Text(scene.body, style = MaterialTheme.typography.bodyLarge)
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Code card fills the stage width and keeps a tall minimum so
+        // short snippets do not leave the page mostly blank.
+        Card(
+            colors = CardDefaults.cardColors(containerColor = tokens.card),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            modifier = Modifier.fillMaxWidth().flatCardBorder(),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CognaraIcon("code", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+                    CognaraIcon("code", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text(scene.codeLanguage, style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        scene.codeLanguage,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${scene.code.lines().size} 行",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(tokens.divider))
+                Column(
+                    Modifier.fillMaxWidth().heightIn(min = 200.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(tokens.chatBackground)
+                        .padding(12.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (scene.code.isBlank()) {
+                        Text(
+                            "这一页还没有代码。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     scene.code.lines().forEachIndexed { lineIndex, line ->
                         val active = lineIndex == highlightLine
                         Row(
-                            Modifier.clip(RoundedCornerShape(6.dp))
+                            Modifier.clip(RoundedCornerShape(8.dp))
                                 .background(
                                     if (active) {
                                         MaterialTheme.colorScheme.tertiaryContainer
@@ -573,14 +617,14 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
                                         Color.Transparent
                                     },
                                 )
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 "${lineIndex + 1}",
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(28.dp),
+                                modifier = Modifier.width(32.dp),
                             )
                             Text(
                                 line.ifEmpty { " " },
@@ -598,9 +642,6 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
                 }
             }
         }
-        var output by remember(scene.id) { mutableStateOf<String?>(null) }
-        var running by remember(scene.id) { mutableStateOf(false) }
-        val scope = rememberCoroutineScope()
         Button(
             onClick = {
                 running = true
@@ -613,37 +654,76 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
                 }
             },
             enabled = !running && scene.code.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             if (running) {
                 CircularProgressIndicator(
-                    Modifier.size(16.dp),
+                    Modifier.size(20.dp),
                     color = MaterialTheme.colorScheme.onPrimary,
                 )
                 Spacer(Modifier.width(8.dp))
             } else {
-                CognaraIcon("play", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                CognaraIcon("play", size = 20.dp, tint = MaterialTheme.colorScheme.onPrimary)
                 Spacer(Modifier.width(8.dp))
             }
             Text(if (running) "运行中…" else "运行代码")
         }
-        output?.let { result ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Output area is always present: a designed empty state before
+        // the first run instead of blank page space.
+        val result = output
+        if (result == null) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(min = 112.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(tokens.chatBackground)
+                    .border(1.dp, tokens.divider, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CognaraIcon(
+                    "play",
+                    size = 28.dp,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "还没有运行结果",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "点上方「运行代码」，输出会显示在这里。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = tokens.bubbleIn),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                modifier = Modifier.fillMaxWidth().flatCardBorder(),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(min = 112.dp).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon("code", size = 16.dp, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                        CognaraIcon("code", size = 20.dp, tint = tokens.nameAccent)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "运行输出",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.nameAccent,
                         )
                     }
                     Text(
                         result.ifBlank { "（没有输出）" },
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        color = tokens.onBubbleIn,
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     )
                 }
@@ -653,7 +733,7 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
             Text("讲解要点", style = MaterialTheme.typography.titleMedium)
             scene.bullets.forEach { bullet ->
                 Row(verticalAlignment = Alignment.Top) {
-                    CognaraIcon("check", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
+                    CognaraIcon("check", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
                     Text(bullet, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 }
