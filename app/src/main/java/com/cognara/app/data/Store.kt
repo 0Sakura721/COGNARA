@@ -116,6 +116,7 @@ data class ModelUsage(
 class SettingsStore(private val context: Context) {
     private object Keys {
         val themeMode = stringPreferencesKey("theme_mode")
+        val themePreset = stringPreferencesKey("theme_preset")
         val providerId = stringPreferencesKey("provider_id")
         val baseUrl = stringPreferencesKey("base_url")
         val model = stringPreferencesKey("model")
@@ -146,6 +147,7 @@ class SettingsStore(private val context: Context) {
         val defaults = AppSettings()
         return AppSettings(
             themeMode = prefs[Keys.themeMode] ?: defaults.themeMode,
+            themePresetId = prefs[Keys.themePreset] ?: defaults.themePresetId,
             providerId = prefs[Keys.providerId] ?: defaults.providerId,
             baseUrl = prefs[Keys.baseUrl] ?: defaults.baseUrl,
             model = prefs[Keys.model] ?: defaults.model,
@@ -181,6 +183,7 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { prefs ->
             val next = transform(prefsToSettings(prefs))
             prefs[Keys.themeMode] = next.themeMode
+            prefs[Keys.themePreset] = next.themePresetId
             prefs[Keys.providerId] = next.providerId
             prefs[Keys.baseUrl] = next.baseUrl
             prefs[Keys.model] = next.model
