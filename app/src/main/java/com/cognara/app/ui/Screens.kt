@@ -299,6 +299,11 @@ fun CoursesScreen(
                             unfocusedTextColor = Color(0xFF1D2422),
                             focusedBorderColor = Color.Transparent,
                             unfocusedBorderColor = Color.Transparent,
+                            // White container in both themes: placeholder
+                            // and cursor must not follow the dark scheme.
+                            focusedPlaceholderColor = Color(0xFF4C554F),
+                            unfocusedPlaceholderColor = Color(0xFF4C554F),
+                            cursorColor = Color(0xFF0E6B5C),
                         ),
                         modifier = Modifier.weight(1f),
                     )
