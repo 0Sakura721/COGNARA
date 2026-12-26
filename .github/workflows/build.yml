@@ -30,6 +30,27 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      # Fixed signing (v0.5.0): decode keystore secret when present.
+      - name: Prepare fixed signing
+        env:
+          COGNARA_KEYSTORE_BASE64: ${{ secrets.COGNARA_KEYSTORE_BASE64 }}
+          COGNARA_KEYSTORE_PASSWORD: ${{ secrets.COGNARA_KEYSTORE_PASSWORD }}
+          COGNARA_KEY_ALIAS: ${{ secrets.COGNARA_KEY_ALIAS }}
+          COGNARA_KEY_PASSWORD: ${{ secrets.COGNARA_KEY_PASSWORD }}
+        run: |
+          if [ -n "$COGNARA_KEYSTORE_BASE64" ]; then
+            keystore="$RUNNER_TEMP/cognara-release.keystore"
+            printf '%s' "$COGNARA_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            {
+              echo "KEYSTORE_PATH=$keystore"
+              echo "KEYSTORE_PASSWORD=$COGNARA_KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$COGNARA_KEY_ALIAS"
+              echo "KEY_PASSWORD=$COGNARA_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Fixed signing enabled."
+          else
+            echo "No signing secret; falling back to debug signature."
+          fi
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --stacktrace
 
