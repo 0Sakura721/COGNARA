@@ -1,4 +1,4 @@
-package com.cognara.app.screenshot
+﻿package com.cognara.app.screenshot
 
 import com.cognara.app.agent.LocalCourse
 import com.cognara.app.ui.ClassroomScreen
@@ -14,10 +14,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 主要整页截图：首页工作台 / 课程网格 / 创建经典模式 / Agent 工作台 /
- * 知识库 / 大纲编辑 / 课堂（幻灯片·仿真·GAME·测验）/ 讨论 / 复习错题本 /
- * 设置，亮 + 深各一张。真实 VM + Room/DataStore 播种（含 knowledge_docs）。
- * 示例课场景：1 核心幻灯片、3 函数仿真、5 GAME、6 测验。
+ * 涓昏鏁撮〉鎴浘锛氶椤靛伐浣滃彴 / 璇剧▼缃戞牸 / 鍒涘缓缁忓吀妯″紡 / Agent 宸ヤ綔鍙?/
+ * 鐭ヨ瘑搴?/ 澶х翰缂栬緫 / 璇惧爞锛堝够鐏墖路浠跨湡路GAME路娴嬮獙锛? 璁ㄨ / 澶嶄範閿欓鏈?/
+ * 璁剧疆锛屼寒 + 娣卞悇涓€寮犮€傜湡瀹?VM + Room/DataStore 鎾锛堝惈 knowledge_docs锛夈€?
+ * 绀轰緥璇惧満鏅細1 鏍稿績骞荤伅鐗囥€? 鍑芥暟浠跨湡銆? GAME銆? 娴嬮獙銆?
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -30,10 +30,10 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
     private fun courses(dark: Boolean) {
         val (vm, settings) = prepare(dark)
         render(settings) { CoursesScreen(vm, onOpenCourse = {}, onCreate = {}) }
-        awaitCondition("首页课程假数据回流") { vm.courses.value.size >= 2 }
-        warnIfMissing("一句话生成一节课", "首页工作台")
-        warnIfMissing("生成课堂", "首页工作台")
-        warnIfMissing("我的课程", "首页课程网格")
+        awaitCondition("棣栭〉璇剧▼鍋囨暟鎹洖娴?) { vm.courses.value.size >= 2 }
+        warnIfMissing("涓€鍙ヨ瘽鐢熸垚涓€鑺傝", "棣栭〉宸ヤ綔鍙?)
+        warnIfMissing("鐢熸垚璇惧爞", "棣栭〉宸ヤ綔鍙?)
+        warnIfMissing("鎴戠殑璇剧▼", "棣栭〉璇剧▼缃戞牸")
         capture("courses", dark)
     }
 
@@ -51,10 +51,10 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
                 onCreateEntry = {},
             )
         }
-        awaitCondition("首页假数据回流") { vm.courses.value.size >= 2 }
-        warnIfMissing("一句话生成一节课", "首页工作台")
-        warnIfMissing("Agent 工作台", "首页入口")
-        warnIfMissing("引用知识库", "首页入口")
+        awaitCondition("棣栭〉鍋囨暟鎹洖娴?) { vm.courses.value.size >= 2 }
+        warnIfMissing("涓€鍙ヨ瘽鐢熸垚涓€鑺傝", "棣栭〉宸ヤ綔鍙?)
+        warnIfMissing("Agent 宸ヤ綔鍙?, "棣栭〉鍏ュ彛")
+        warnIfMissing("寮曠敤鐭ヨ瘑搴?, "棣栭〉鍏ュ彛")
         capture("home", dark)
     }
 
@@ -71,8 +71,8 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
                 initialEntry = "workbench",
             )
         }
-        warnIfMissing("Agent 工作台", "创建页工作台模式")
-        warnIfMissing("经典一键", "创建页双模式")
+        warnIfMissing("Agent 宸ヤ綔鍙?, "鍒涘缓椤靛伐浣滃彴妯″紡")
+        warnIfMissing("缁忓吀涓€閿?, "鍒涘缓椤靛弻妯″紡")
         capture("workbench", dark)
     }
 
@@ -82,9 +82,9 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
     private fun knowledge(dark: Boolean) {
         val (vm, settings) = prepare(dark)
         render(settings) { KnowledgeScreen(vm, onBack = {}) }
-        awaitCondition("知识库假数据回流") { vm.docs.value.size >= 2 }
-        warnIfMissing("知识库", "知识库页")
-        warnIfMissing("光合作用课文摘录", "知识库播种资料")
+        awaitCondition("鐭ヨ瘑搴撳亣鏁版嵁鍥炴祦") { vm.docs.value.size >= 2 }
+        warnIfMissing("鐭ヨ瘑搴?, "鐭ヨ瘑搴撻〉")
+        warnIfMissing("鍏夊悎浣滅敤璇炬枃鎽樺綍", "鐭ヨ瘑搴撴挱绉嶈祫鏂?)
         capture("knowledge", dark)
     }
 
@@ -94,7 +94,7 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
     private fun create(dark: Boolean) {
         val (vm, settings) = prepare(dark)
         render(settings) { CreateScreen(vm, onOpenCourse = {}, onGoSettings = {}) }
-        warnIfMissing("创建课堂", "创建页")
+        warnIfMissing("鍒涘缓璇惧爞", "鍒涘缓椤?)
         capture("create", dark)
     }
 
@@ -103,9 +103,9 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
 
     private fun outline(dark: Boolean) {
         val (vm, settings) = prepare(dark)
-        vm.setOutline(LocalCourse.outline("光合作用", ""))
+        vm.setOutline(LocalCourse.outline("鍏夊悎浣滅敤", ""))
         render(settings) { CreateScreen(vm, onOpenCourse = {}, onGoSettings = {}) }
-        scrollToText("第二步：生成整节课堂（8 个场景）")
+        scrollToText("绗簩姝ワ細鐢熸垚鏁磋妭璇惧爞锛? 涓満鏅級")
         capture("outline", dark)
     }
 
@@ -122,7 +122,7 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
         val (vm, settings) = prepare(dark)
         val course = sampleCourse.copy(progressScene = progress)
         render(settings) { ClassroomScreen(course, vm, onBack = {}) }
-        awaitConditionOrWarn("课堂课程回流") { vm.courses.value.isNotEmpty() }
+        awaitConditionOrWarn("璇惧爞璇剧▼鍥炴祦") { vm.courses.value.isNotEmpty() }
         capture(page, dark)
     }
 
@@ -134,8 +134,8 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
         val course = sampleCourse.copy(progressScene = 1)
         vm.loadDiscussion(course.scenes[1])
         render(settings) { ClassroomScreen(course, vm, onBack = {}) }
-        awaitConditionOrWarn("讨论假数据回流") { vm.discussion.value.isNotEmpty() }
-        scrollToText("AI 同学讨论")
+        awaitConditionOrWarn("璁ㄨ鍋囨暟鎹洖娴?) { vm.discussion.value.isNotEmpty() }
+        scrollToText("AI 鍚屽璁ㄨ")
         capture("discussion", dark)
     }
 
@@ -145,12 +145,12 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
     private fun review(dark: Boolean) {
         val (vm, settings) = prepare(dark)
         render(settings) { ReviewScreen(vm, onOpenCourse = {}) }
-        awaitCondition("复习假数据回流") {
+        awaitCondition("澶嶄範鍋囨暟鎹洖娴?) {
             vm.attempts.value.isNotEmpty() && vm.courses.value.isNotEmpty() &&
                 vm.docs.value.isNotEmpty()
         }
-        warnIfMissing("错题本", "复习页")
-        warnIfMissing("课后报告", "复习页")
+        warnIfMissing("閿欓鏈?, "澶嶄範椤?)
+        warnIfMissing("璇惧悗鎶ュ憡", "澶嶄範椤?)
         capture("review", dark)
     }
 
@@ -160,7 +160,8 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
     private fun settingsPage(dark: Boolean) {
         val (vm, settings) = prepare(dark)
         render(settings) { SettingsScreen(vm) }
-        warnIfMissing("我的", "设置页")
+        warnIfMissing("鎴戠殑", "璁剧疆椤?)
         capture("settings", dark)
     }
 }
+
