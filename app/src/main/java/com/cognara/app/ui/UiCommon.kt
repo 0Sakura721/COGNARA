@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -98,7 +97,7 @@ fun ChatBubble(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     name,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = AtelierTheme.text.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = if (mine) t.softInk else t.accent,
                 )
@@ -124,7 +123,7 @@ fun ChatBubble(
             ) {
                 Text(
                     text,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = AtelierTheme.text.bodyLarge,
                     color = if (mine) t.onBubbleOut else t.onBubbleIn,
                 )
             }
@@ -145,7 +144,7 @@ fun SectionHeader(title: String, icon: String, trailing: @Composable (() -> Unit
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         CognaraIcon(icon, size = 18.dp, tint = t.accent)
-        Text(title, style = MaterialTheme.typography.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
+        Text(title, style = AtelierTheme.text.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
         trailing?.invoke()
     }
 }
@@ -165,10 +164,10 @@ fun EmptyHint(icon: String, title: String, body: String) {
             ) {
                 CognaraIcon(icon, size = 26.dp, tint = t.accent)
             }
-            Text(title, style = MaterialTheme.typography.titleMedium, color = t.ink)
+            Text(title, style = AtelierTheme.text.titleMedium, color = t.ink)
             Text(
                 body,
-                style = MaterialTheme.typography.bodyMedium,
+                style = AtelierTheme.text.bodyMedium,
                 color = t.softInk,
             )
         }
@@ -199,7 +198,7 @@ fun ProfileAvatar(name: String, colorSeed: Int, size: Dp = 44.dp) {
             name.trim().take(1).ifBlank { "档" },
             color = Color.White,
             fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.titleMedium,
+            style = AtelierTheme.text.titleMedium,
         )
     }
 }

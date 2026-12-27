@@ -76,12 +76,15 @@ app/src/main/java/com/cognara/app/
 - 键盘不反复开关：输入框本地 state，IME insets 只在底栏一处消费。
 - 扁平非 3D、真实图标（Canvas 自绘）不用单字 chip、中文全界面。
 - 亮/暗主题纯净不串色，状态栏图标随顶栏颜色亮度。
-- 主题系统（v0.6.0）：5 套预设（COGNARA 青/经典蓝/薄荷/晚霞/墨黑）
-  × 明暗两版，Material3 角色 + 聊天 tokens（气泡/顶底栏/输入/发送/
-  hero）经 CompositionLocal 下发；「我的 → 外观」色卡选择器点选
-  即时生效并持久化（theme_preset，未知回退默认），明暗开关决定
-  用哪一版。界面优化同版：chip 不换行、大纲标题整行、课程卡简化、
-  扁平卡片（无阴影 + 1dp 描边）、圆角/间距阶梯统一。
+- 主题系统（v0.8.0）：5 套预设（学术蓝/克莱因蓝/薄荷青瓷/落日赤陶/
+  墨白）× 明暗两版；Atelier 自有 AtelierColors / AtelierType /
+  AtelierSpace 语义层（不再直接读 MaterialTheme 的颜色与字体），
+  Material3 仅作为内部控件实现细节。页面/组件经 CompositionLocal
+  取色取字；工作台全屏重排、自绘输入框与开关、衬线标题、留白阶梯。
+- 模型思考强度（v0.8.0）：6 档（默认/关闭/轻度/均衡/深入/极限），
+  自动识别 DeepSeek、OpenRouter、阿里百炼、智谱、火山方舟、
+  硅基流动、Kimi、OpenAI 兼容字段，可手动指定方言；设置持久化
+  并随 WebDAV 同步，默认档不下发任何思考参数。
 - 无 Key 诚实兜底：本地模板明说，不冒充模型生成；未做功能界面明说。
 - versionCode 每版递增（v0.6.0 为 6）；直下 APK（rolling latest Release），不用 zip。
 

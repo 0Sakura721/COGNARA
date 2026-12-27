@@ -26,8 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -195,16 +195,16 @@ fun VoiceInputButton(
         else onError("没有麦克风权限，无法语音提问；可以打字提问，或到系统设置里开启权限")
     }
 
+    val tokens = cognaraTokens()
     Box(
-        modifier.size(44.dp).clip(CircleShape)
+        modifier.size(40.dp).clip(CircleShape)
             .semantics {
                 contentDescription = if (listening) "停止录音" else "语音输入"
                 role = Role.Button
                 selected = listening
             }
             .background(
-                if (listening) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.surfaceVariant,
+                if (listening) AtelierTheme.colors.error.copy(alpha = 0.16f) else tokens.paper,
             )
             .clickable {
                 when {
@@ -222,9 +222,9 @@ fun VoiceInputButton(
             if (listening) "stop" else "mic",
             size = 22.dp,
             tint = if (listening) {
-                MaterialTheme.colorScheme.error
+                AtelierTheme.colors.error
             } else {
-                MaterialTheme.colorScheme.primary
+                tokens.accent
             },
         )
     }
@@ -390,24 +390,24 @@ fun TranscriptionPanel(
         Text(
             "对着手机说话，识别会一段一段接下去；停下后可修改再保存为知识库资料。" +
                 "识别由系统语音服务完成（部分设备需要网络），准确率以系统服务为准。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = AtelierTheme.text.bodySmall,
+            color = AtelierTheme.colors.onSurfaceVariant,
         )
         if (active || listening) {
             Box(
                 Modifier.fillMaxWidth()
                     .heightIn(min = 96.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .background(AtelierTheme.colors.surfaceVariant.copy(alpha = 0.6f))
                     .padding(12.dp),
             ) {
                 Text(
                     displayText.ifBlank { "正在听…开始说话吧" },
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = AtelierTheme.text.bodyLarge,
                     color = if (displayText.isBlank()) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        AtelierTheme.colors.onSurfaceVariant
                     } else {
-                        MaterialTheme.colorScheme.onSurface
+                        AtelierTheme.colors.onSurface
                     },
                 )
             }
@@ -428,7 +428,7 @@ fun TranscriptionPanel(
         ) {
             if (active) {
                 Button(onClick = { stopTranscribing() }) {
-                    CognaraIcon("stop", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                    CognaraIcon("stop", size = 16.dp, tint = AtelierTheme.colors.onPrimary)
                     Spacer(Modifier.width(6.dp))
                     Text("停止转写")
                 }
@@ -444,7 +444,7 @@ fun TranscriptionPanel(
                         permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }) {
-                    CognaraIcon("mic", size = 16.dp, tint = MaterialTheme.colorScheme.onPrimary)
+                    CognaraIcon("mic", size = 16.dp, tint = AtelierTheme.colors.onPrimary)
                     Spacer(Modifier.width(6.dp))
                     Text(if (segments.isEmpty()) "开始转写" else "继续转写")
                 }

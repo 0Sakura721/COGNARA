@@ -171,6 +171,8 @@ object SyncCodec {
         .put("immersive", settings.immersive)
         .put("ttsVoicePreset", settings.ttsVoicePreset)
         .put("transcribeModel", settings.transcribeModel)
+        .put("reasoningEffort", settings.reasoningEffort)
+        .put("reasoningDialect", settings.reasoningDialect)
 
     fun decodeSettingsData(data: JSONObject): AppSettings {
         val defaults = AppSettings()
@@ -209,6 +211,10 @@ object SyncCodec {
                 .ifBlank { defaults.ttsVoicePreset },
             transcribeModel = data.optString("transcribeModel")
                 .ifBlank { defaults.transcribeModel },
+            reasoningEffort = data.optString("reasoningEffort")
+                .ifBlank { defaults.reasoningEffort },
+            reasoningDialect = data.optString("reasoningDialect")
+                .ifBlank { defaults.reasoningDialect },
         )
     }
 

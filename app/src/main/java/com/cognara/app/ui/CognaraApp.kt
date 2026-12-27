@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -197,7 +196,7 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                             CircularProgressIndicator(Modifier.size(20.dp), color = t.accent)
                             Text(
                                 progress,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = AtelierTheme.text.bodyMedium,
                                 color = t.ink,
                                 modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                             )
@@ -227,7 +226,7 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                             Text(
                                 text,
                                 color = t.paper,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = AtelierTheme.text.bodyMedium,
                             )
                         }
                     }

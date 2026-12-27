@@ -27,7 +27,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -135,7 +134,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 ) {
                     Text(
                         cat,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = AtelierTheme.text.labelLarge,
                         color = if (selected) t.onAccent else t.ink,
                     )
                 }
@@ -159,12 +158,12 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 activeProfile?.name ?: "默认档案",
-                                style = MaterialTheme.typography.headlineSmall,
+                                style = AtelierTheme.text.headlineSmall,
                                 color = t.onAccentSoft,
                             )
                             Text(
                                 "本地加密存储 · 可开启 WebDAV 多端同步",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AtelierTheme.text.bodySmall,
                                 color = t.onAccentSoft.copy(alpha = 0.8f),
                             )
                         }
@@ -172,7 +171,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 }
 
                 SettingsSection("外观", "settings") {
-                    Text("明暗模式", style = MaterialTheme.typography.titleSmall, color = t.ink)
+                    Text("明暗模式", style = AtelierTheme.text.titleSmall, color = t.ink)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("SYSTEM" to "跟随系统", "LIGHT" to "浅色", "DARK" to "深色").forEach { (mode, label) ->
                             AtelierSecondaryButton(
@@ -189,7 +188,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         "DARK" -> true
                         else -> systemDark
                     }
-                    Text("主题配色（含浅色与深色双版）", style = MaterialTheme.typography.titleSmall, color = t.ink)
+                    Text("主题配色（含浅色与深色双版）", style = AtelierTheme.text.titleSmall, color = t.ink)
                     ThemePresets.all.chunked(2).forEach { rowPresets ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             rowPresets.forEach { preset ->
@@ -221,11 +220,11 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 }
 
                 SettingsSection("关于 COGNARA", "compass") {
-                    Text("COGNARA v0.7.0 · Atelier 新界面", style = MaterialTheme.typography.titleMedium, color = t.ink)
+                    Text("COGNARA v0.8.0 · Atelier 新界面", style = AtelierTheme.text.titleMedium, color = t.ink)
                     Text(
                         "Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent。" +
                             "把一句话或一份材料变成互动课堂：幻灯片、仿真、白板、配对游戏与同学讨论全部由 Jetpack Compose 原生渲染。",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = AtelierTheme.text.bodyMedium,
                         color = t.softInk,
                     )
                 }
@@ -265,7 +264,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             preset.name.substringBefore("（"),
-                                            style = MaterialTheme.typography.titleSmall,
+                                            style = AtelierTheme.text.titleSmall,
                                             color = t.ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -277,7 +276,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                                     }
                                     Text(
                                         preset.defaultModel.ifBlank { "自定义模型" },
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = AtelierTheme.text.bodySmall,
                                         color = t.softInk,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -298,7 +297,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         isError = baseUrlError != null && (showValidation || baseUrl.isNotBlank()),
                     )
                     if (baseUrlError != null && (showValidation || baseUrl.isNotBlank())) {
-                        Text(baseUrlError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Text(baseUrlError, style = AtelierTheme.text.bodySmall, color = AtelierTheme.colors.error)
                     }
                     AtelierTextField(
                         value = model,
@@ -339,8 +338,8 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     connectionTest.result?.let { result ->
                         Text(
                             result.message,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (result.ok) t.accent else MaterialTheme.colorScheme.error,
+                            style = AtelierTheme.text.bodyMedium,
+                            color = if (result.ok) t.accent else AtelierTheme.colors.error,
                         )
                     }
                     androidx.compose.material3.OutlinedTextField(
@@ -385,8 +384,12 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     }
                 }
 
+                ReasoningSettingsSection(settings) { transform ->
+                    viewModel.updateSettings(transform)
+                }
+
                 SettingsSection("模型按步骤路由", "target") {
-                    Text("大纲、场景、讨论可各指定模型，留空则用主模型。", style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                    Text("大纲、场景、讨论可各指定模型，留空则用主模型。", style = AtelierTheme.text.bodySmall, color = t.softInk)
                     AtelierTextField(outlineModel, { outlineModel = it }, settings.model, label = "大纲模型")
                     AtelierTextField(sceneModel, { sceneModel = it }, settings.model, label = "场景生成模型")
                     AtelierTextField(discussionModel, { discussionModel = it }, settings.model, label = "讨论模型")
@@ -412,7 +415,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         StatCard("输入 token", "${usage.inputTokens}", Modifier.weight(1f))
                         StatCard("输出 token", "${usage.outputTokens}", Modifier.weight(1f))
                     }
-                    Text("合计约 ${usage.totalTokens} token（按字符粗估，仅供参考）", style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                    Text("合计约 ${usage.totalTokens} token（按字符粗估，仅供参考）", style = AtelierTheme.text.bodySmall, color = t.softInk)
                     AtelierSecondaryButton(
                         text = "清零用量统计",
                         onClick = { viewModel.clearUsage() },
@@ -451,7 +454,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     SwitchRow("自动播放", "讲解完自动进入下一场景", settings.autoPlay) { value ->
                         viewModel.updateSettings { it.copy(autoPlay = value) }
                     }
-                    Text("默认播放倍速", style = MaterialTheme.typography.titleSmall, color = t.ink)
+                    Text("默认播放倍速", style = AtelierTheme.text.titleSmall, color = t.ink)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
                             AtelierSecondaryButton(
@@ -468,7 +471,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     SwitchRow("老师朗读（TTS）", "播放时朗读讲解稿", settings.ttsEnabled) { value ->
                         viewModel.updateSettings { it.copy(ttsEnabled = value) }
                     }
-                    Text("音色预设", style = MaterialTheme.typography.titleSmall, color = t.ink)
+                    Text("音色预设", style = AtelierTheme.text.titleSmall, color = t.ink)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -490,7 +493,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                             )
                         }
                     }
-                    Text("语速 ${"%.1f".format(ttsRate)}x", style = MaterialTheme.typography.bodyMedium, color = t.ink)
+                    Text("语速 ${"%.1f".format(ttsRate)}x", style = AtelierTheme.text.bodyMedium, color = t.ink)
                     Slider(
                         value = ttsRate,
                         onValueChange = { ttsRate = it },
@@ -502,7 +505,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         valueRange = 0.6f..1.6f,
                         steps = 9,
                     )
-                    Text("音高 ${"%.1f".format(ttsPitch)}", style = MaterialTheme.typography.bodyMedium, color = t.ink)
+                    Text("音高 ${"%.1f".format(ttsPitch)}", style = AtelierTheme.text.bodyMedium, color = t.ink)
                     Slider(
                         value = ttsPitch,
                         onValueChange = { ttsPitch = it },
@@ -526,7 +529,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 SettingsSection("数据导入与备份", "download") {
                     Text(
                         "数据保存在本机当前档案。离线 HTML 可在浏览器打开，MP4 带语音讲解，课堂 ZIP 含材料与作答记录。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AtelierTheme.text.bodySmall,
                         color = t.softInk,
                     )
                     AtelierSecondaryButton(
@@ -538,7 +541,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     courses.forEach { course ->
                         PaperCard(containerColor = t.paper) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(course.title, style = MaterialTheme.typography.titleSmall, color = t.ink, maxLines = 1)
+                                Text(course.title, style = AtelierTheme.text.titleSmall, color = t.ink, maxLines = 1)
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(onClick = { exportCourseZip(context, scope, viewModel, course) }) { Text("ZIP") }
                                     TextButton(onClick = { exportCoursePptx(context, scope, viewModel, course) }) { Text("PPTX") }
@@ -637,7 +640,7 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(profile.name, style = MaterialTheme.typography.titleSmall, color = t.ink)
+                                    Text(profile.name, style = AtelierTheme.text.titleSmall, color = t.ink)
                                     if (isActive) {
                                         Spacer(Modifier.width(8.dp))
                                         SourceTag("当前档案")
@@ -646,7 +649,7 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
                                 val pc = counts[profile.id]
                                 Text(
                                     "${pc?.courses ?: 0} 门课 · ${pc?.attempts ?: 0} 次作答 · ${pc?.docs ?: 0} 份资料",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AtelierTheme.text.bodySmall,
                                     color = t.softInk,
                                 )
                             }
@@ -664,7 +667,7 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
                                 enabled = ProfileLogic.canDelete(profiles, profile.id),
                             ) {
                                 Text("删除", color = if (ProfileLogic.canDelete(profiles, profile.id)) {
-                                    MaterialTheme.colorScheme.error
+                                    AtelierTheme.colors.error
                                 } else t.softInk)
                             }
                         }
@@ -798,10 +801,10 @@ internal fun SettingsSection(
                         CognaraIcon(icon, size = 18.dp, tint = t.accent)
                     }
                     Spacer(Modifier.width(10.dp))
-                    Text(title, style = MaterialTheme.typography.titleLarge, color = t.ink)
+                    Text(title, style = AtelierTheme.text.titleLarge, color = t.ink)
                 }
                 if (subtitle.isNotBlank()) {
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = t.softInk, modifier = Modifier.padding(top = 6.dp))
+                    Text(subtitle, style = AtelierTheme.text.bodySmall, color = t.softInk, modifier = Modifier.padding(top = 6.dp))
                 }
             }
             content()
@@ -865,7 +868,7 @@ internal fun ThemePresetCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     preset.label,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = AtelierTheme.text.titleSmall,
                     color = palette.scheme.onSurface,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
@@ -876,7 +879,7 @@ internal fun ThemePresetCard(
             }
             Text(
                 preset.description,
-                style = MaterialTheme.typography.bodySmall,
+                style = AtelierTheme.text.bodySmall,
                 color = palette.scheme.onSurfaceVariant,
                 maxLines = 2,
             )

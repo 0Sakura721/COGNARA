@@ -8,6 +8,7 @@ import com.cognara.app.data.Scene
 import com.cognara.app.data.WorkbenchMessage
 import com.cognara.app.net.ChatClient
 import com.cognara.app.net.ChatTurn
+import com.cognara.app.net.ReasoningParams
 
 /**
  * Two-stage generation: outline first (editable),
@@ -32,6 +33,11 @@ object Generation {
 
     private fun discussionModelOf(settings: AppSettings): String =
         settings.discussionModel.ifBlank { settings.model }
+
+    private fun reasoningFor(settings: AppSettings, model: String): Map<String, Any> =
+        ReasoningParams.fields(
+            settings.reasoningEffort, settings.reasoningDialect, settings.baseUrl, model,
+        )
 
     fun outlinePrompt(topic: String, material: String, steer: String = ""): String = """
         为主题「$topic」规划一节互动课堂大纲。
@@ -117,13 +123,15 @@ object Generation {
         onDelta: (String) -> Unit = {},
         steer: String = "",
     ): CourseOutline {
+        val model = outlineModelOf(settings)
         val text = client.stream(
-            settings.baseUrl, apiKey, outlineModelOf(settings),
+            settings.baseUrl, apiKey, model,
             listOf(
                 ChatTurn("system", systemPrompt),
                 ChatTurn("user", outlinePrompt(topic, material, steer)),
             ),
             onDelta,
+            reasoning = reasoningFor(settings, model),
         )
         return CourseJson.decodeOutline(text, topic)
             ?: throw IllegalStateException("模型返回的大纲无法解析，请重试或换一个模型")
@@ -139,13 +147,15 @@ object Generation {
         onDelta: (String) -> Unit = {},
         steer: String = "",
     ): Course {
+        val model = sceneModelOf(settings)
         val text = client.stream(
-            settings.baseUrl, apiKey, sceneModelOf(settings),
+            settings.baseUrl, apiKey, model,
             listOf(
                 ChatTurn("system", systemPrompt),
                 ChatTurn("user", coursePrompt(topic, material, outline, steer)),
             ),
             onDelta,
+            reasoning = reasoningFor(settings, model),
         )
         val parsed = CourseJson.decodeCourse(text)
             ?: throw IllegalStateException("模型返回的课堂内容无法解析，请重试或换一个模型")
@@ -199,10 +209,12 @@ object Generation {
             CODE 场景写可在 App 内真运行的 Python 子集（if/for/while/def/列表/字典/print）；
             GAME 场景 gamePairs 每组「左=右」；全部简体中文。
         """.trimIndent()
+        val model = sceneModelOf(settings)
         val text = client.stream(
-            settings.baseUrl, apiKey, sceneModelOf(settings),
+            settings.baseUrl, apiKey, model,
             listOf(ChatTurn("system", systemPrompt), ChatTurn("user", prompt)),
             onDelta,
+            reasoning = reasoningFor(settings, model),
         )
         val parsed = CourseJson.decodeSceneJson(text)
             ?: throw IllegalStateException("模型返回的改写场景无法解析")
@@ -249,10 +261,12 @@ object Generation {
             包含至少一个 SIM、一个 QUIZ、一个 GAME、一个 PBL（goal 写清讨论→计划→动手→复盘）、一个 MINDMAP；
             若用户只是闲聊或信息不足，items 可为空数组，reply 里引导补充主题与学段。
         """.trimIndent()
+        val model = outlineModelOf(settings)
         val text = client.stream(
-            settings.baseUrl, apiKey, outlineModelOf(settings),
+            settings.baseUrl, apiKey, model,
             listOf(ChatTurn("system", systemPrompt), ChatTurn("user", prompt)),
             onDelta,
+            reasoning = reasoningFor(settings, model),
         )
         val reply = CourseJson.extractJson(text)?.let { json ->
             runCatching { org.json.JSONObject(json).optString("reply") }.getOrDefault("")
@@ -281,10 +295,12 @@ object Generation {
             学生举手提问：$question
             请用老师口吻简洁回答（150字以内），先肯定问题，再讲清关键，最后用一句话把课堂带回正题。
         """.trimIndent()
+        val model = discussionModelOf(settings)
         return client.stream(
-            settings.baseUrl, apiKey, discussionModelOf(settings),
+            settings.baseUrl, apiKey, model,
             listOf(ChatTurn("user", prompt)),
             onDelta,
+            reasoning = reasoningFor(settings, model),
         )
     }
 
@@ -301,9 +317,11 @@ object Generation {
             只输出 JSON 数组：[{"name":"小满","text":"..."},{"name":"阿澈","text":"..."},{"name":"团团","text":"..."}]
             每句不超过 40 字。
         """.trimIndent()
+        val model = discussionModelOf(settings)
         val text = client.complete(
-            settings.baseUrl, apiKey, discussionModelOf(settings),
+            settings.baseUrl, apiKey, model,
             listOf(ChatTurn("user", prompt)),
+            reasoning = reasoningFor(settings, model),
         )
         return parseDiscussion(text).ifEmpty { LocalCourse.localDiscussion(scene) }
     }

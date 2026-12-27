@@ -545,7 +545,13 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 val apiKey = apiKeyOverride.trim().ifBlank {
                     withContext(Dispatchers.IO) { settingsStore.apiKey() }
                 }
-                val result = client.testConnection(baseUrl.trim(), apiKey, model.trim())
+                val current = settings.value
+                val reasoning = com.cognara.app.net.ReasoningParams.fields(
+                    current.reasoningEffort, current.reasoningDialect, baseUrl.trim(), model.trim(),
+                )
+                val result = client.testConnection(
+                    baseUrl.trim(), apiKey, model.trim(), reasoning,
+                )
                 _connectionTest.value = ConnectionTestState(result = result)
             } catch (e: CancellationException) {
                 _connectionTest.value = ConnectionTestState(

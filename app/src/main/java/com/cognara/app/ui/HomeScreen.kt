@@ -25,7 +25,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -119,12 +118,12 @@ fun CoursesScreen(
                     Column(Modifier.weight(1f)) {
                         Text(
                             "COGNARA · ATELIER",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = AtelierTheme.text.labelSmall,
                             color = t.accent,
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text("今日", style = MaterialTheme.typography.displaySmall, color = t.ink)
-                        Text(todayLabel, style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                        Text("今日", style = AtelierTheme.text.displaySmall, color = t.ink)
+                        Text(todayLabel, style = AtelierTheme.text.bodySmall, color = t.softInk)
                     }
                     Row(
                         modifier = Modifier
@@ -147,7 +146,7 @@ fun CoursesScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             activeProfile?.name ?: "默认档案",
-                            style = MaterialTheme.typography.labelLarge,
+                            style = AtelierTheme.text.labelLarge,
                             color = t.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -167,13 +166,13 @@ fun CoursesScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 if (courses.isEmpty()) "第一节课，从一个问题开始" else "${courses.size} 门课在你的书房",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = AtelierTheme.text.labelMedium,
                                 color = t.softInk,
                             )
                         }
                         Text(
                             "今天想弄懂\n什么？",
-                            style = MaterialTheme.typography.displaySmall,
+                            style = AtelierTheme.text.displaySmall,
                             color = t.ink,
                         )
                         AtelierTextField(
@@ -219,7 +218,7 @@ fun CoursesScreen(
                                         .clickable { onCreateWithTopic(idea) }
                                         .padding(horizontal = 12.dp, vertical = 7.dp),
                                 ) {
-                                    Text(idea, style = MaterialTheme.typography.labelMedium, color = t.softInk)
+                                    Text(idea, style = AtelierTheme.text.labelMedium, color = t.softInk)
                                 }
                             }
                         }
@@ -249,7 +248,7 @@ fun CoursesScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             CognaraIcon(icon, size = 20.dp, tint = t.accent)
-                            Text(label, style = MaterialTheme.typography.labelMedium, color = t.ink)
+                            Text(label, style = AtelierTheme.text.labelMedium, color = t.ink)
                         }
                     }
                 }
@@ -277,9 +276,9 @@ fun CoursesScreen(
                 ) {
                     CognaraIcon("folder", size = 18.dp, tint = t.accent)
                     Spacer(Modifier.width(10.dp))
-                    Text("知识库资料", style = MaterialTheme.typography.titleSmall, color = t.onAccentSoft)
+                    Text("知识库资料", style = AtelierTheme.text.titleSmall, color = t.onAccentSoft)
                     Spacer(Modifier.width(6.dp))
-                    Text("${docs.size} 份素材可随时 @引用", style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                    Text("${docs.size} 份素材可随时 @引用", style = AtelierTheme.text.bodySmall, color = t.softInk)
                     Spacer(Modifier.weight(1f))
                     CognaraIcon("chevron_right", size = 16.dp, tint = t.accent)
                 }
@@ -291,11 +290,11 @@ fun CoursesScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("我的课程", style = MaterialTheme.typography.titleLarge, color = t.ink)
+                Text("我的课程", style = AtelierTheme.text.titleLarge, color = t.ink)
                 Spacer(Modifier.width(8.dp))
-                Text("${visible.size}", style = MaterialTheme.typography.labelLarge, color = t.softInk)
+                Text("${visible.size}", style = AtelierTheme.text.labelLarge, color = t.softInk)
                 Spacer(Modifier.weight(1f))
-                Text("按最近学习排序", style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                Text("按最近学习排序", style = AtelierTheme.text.bodySmall, color = t.softInk)
             }
         }
 
@@ -425,7 +424,7 @@ fun CourseCard(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             course.title,
-                            style = MaterialTheme.typography.titleLarge,
+                            style = AtelierTheme.text.titleLarge,
                             color = t.ink,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -433,7 +432,7 @@ fun CourseCard(
                         if (course.summary.isNotBlank()) {
                             Text(
                                 course.summary,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AtelierTheme.text.bodySmall,
                                 color = t.softInk,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -474,14 +473,14 @@ fun CourseCard(
                             course.progressScene > 0 -> "进度 ${course.progressScene + 1}/${course.scenes.size}"
                             else -> "未开始"
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AtelierTheme.text.bodySmall,
                         color = t.softInk,
                     )
                     if (course.mastery > 0) {
                         Spacer(Modifier.weight(1f))
                         Text(
                             "掌握 ${course.mastery}%",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = AtelierTheme.text.labelMedium,
                             color = t.accent,
                         )
                     }

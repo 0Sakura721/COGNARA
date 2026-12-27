@@ -24,7 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +41,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.cognara.app.data.Course
 import com.cognara.app.data.OutlineItem
 import com.cognara.app.data.SceneType
+import com.cognara.app.net.ReasoningEffort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,6 +79,7 @@ fun CreateScreen(
     val docs by viewModel.docs.collectAsState()
     val researchNote by viewModel.researchNote.collectAsState()
     val generationSteps by viewModel.generationSteps.collectAsState()
+    val settings by viewModel.settings.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -93,6 +96,7 @@ fun CreateScreen(
     var showKnowledgeScreen by remember { mutableStateOf(false) }
     var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val materialFocus = remember { FocusRequester() }
+    var showReasoning by rememberSaveable { mutableStateOf(false) }
 
     val effectiveMaterial = remember(material, docs, selectedDocIds) {
         materialWithDocs(material, docs, selectedDocIds)
@@ -139,9 +143,31 @@ fun CreateScreen(
         return
     }
 
+    // Agent 共创是完整的对话工作区：不再塞进首页卡片里和表单抢高度，
+    // 只留顶部模式切换，其余空间全给消息流与固定输入台。
+    if (mode == 1) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.padding(horizontal = AtelierSpace.gutter).padding(top = 12.dp)) {
+                StudioModeToggle(mode = mode, onSelect = { mode = it })
+            }
+            Spacer(Modifier.height(10.dp))
+            WorkbenchPanel(
+                viewModel = viewModel,
+                materialProvider = { effectiveMaterial },
+                onUseTopic = { text ->
+                    if (text.isNotBlank()) topic = text.take(120)
+                    mode = 0
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        return
+    }
+
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = AtelierSpace.gutter),
+        verticalArrangement = Arrangement.spacedBy(AtelierSpace.section),
     ) {
         AtelierHeader(
             eyebrow = "STUDIO · 课堂工坊",
@@ -151,41 +177,9 @@ fun CreateScreen(
 
         // 双模式胶囊切换
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(t.card)
-                .border(1.dp, t.hairline, RoundedCornerShape(16.dp))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            listOf(0 to ("wand" to "经典一键"), 1 to ("sparkles" to "Agent 共创")).forEach { (value, pair) ->
-                val selected = mode == value
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) t.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable { mode = value }
-                        .padding(vertical = 11.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CognaraIcon(
-                        pair.first,
-                        size = 16.dp,
-                        tint = if (selected) t.onAccentSoft else t.softInk,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        pair.second,
-                        maxLines = 1,
-                        softWrap = false,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) t.onAccentSoft else t.softInk,
-                    )
-                }
-            }
+            StudioModeToggle(mode = mode, onSelect = { mode = it })
         }
 
         if (!hasKey) {
@@ -195,10 +189,10 @@ fun CreateScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("当前为本地模板模式", style = MaterialTheme.typography.titleSmall, color = t.onAccentSoft)
+                        Text("当前为本地模板模式", style = AtelierTheme.text.titleSmall, color = t.onAccentSoft)
                         Text(
                             "未配置 API Key，先生成结构完整的示例课堂；配好模型 Key 后由 AI 实时创作内容。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = AtelierTheme.text.bodySmall,
                             color = t.onAccentSoft,
                         )
                     }
@@ -208,28 +202,13 @@ fun CreateScreen(
             }
         }
 
-        if (mode == 1) {
-            PaperCard {
-                Box(Modifier.padding(14.dp)) {
-                    WorkbenchPanel(
-                        viewModel = viewModel,
-                        materialProvider = { effectiveMaterial },
-                        onUseTopic = { text ->
-                            if (text.isNotBlank()) topic = text.take(120)
-                            mode = 0
-                        },
-                    )
-                }
-            }
-        }
-
         // 第一幕：主题与材料
         PaperCard {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.padding(AtelierSpace.card), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TintPill("第一幕", icon = "compass")
                     Spacer(Modifier.width(8.dp))
-                    Text("定主题与素材", style = MaterialTheme.typography.titleMedium, color = t.ink)
+                    Text("定主题与素材", style = AtelierTheme.text.titleMedium, color = t.ink)
                 }
 
                 AtelierTextField(
@@ -255,7 +234,7 @@ fun CreateScreen(
                         ) {
                             Text(
                                 example,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = AtelierTheme.text.labelMedium,
                                 color = if (topic == example) t.onAccentSoft else t.softInk,
                             )
                         }
@@ -356,11 +335,27 @@ fun CreateScreen(
                     checked = useResearch,
                     onChange = { useResearch = it },
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("模型思考强度", style = AtelierTheme.text.titleSmall, color = t.ink)
+                        Text(
+                            "调高更稳、更慢；默认跟随服务商",
+                            style = AtelierTheme.text.bodySmall,
+                            color = t.softInk,
+                        )
+                    }
+                    ReasoningPill(settings = settings, onClick = { showReasoning = true })
+                }
                 if (useResearch && topic.isBlank()) {
-                    Text("先填主题，联网调研才会启动。", style = MaterialTheme.typography.bodySmall, color = t.warm)
+                    Text("先填主题，联网调研才会启动。", style = AtelierTheme.text.bodySmall, color = t.warm)
                 }
                 researchNote?.let { note ->
-                    Text(note, style = MaterialTheme.typography.bodySmall, color = t.accent)
+                    Text(note, style = AtelierTheme.text.bodySmall, color = t.accent)
                 }
 
                 AtelierPrimaryButton(
@@ -390,11 +385,11 @@ fun CreateScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CognaraIcon("wand", size = 16.dp, tint = t.accent)
                         Spacer(Modifier.width(8.dp))
-                        Text("模型正在书写…", style = MaterialTheme.typography.labelLarge, color = t.accent)
+                        Text("模型正在书写…", style = AtelierTheme.text.labelLarge, color = t.accent)
                     }
                     Text(
                         streamPreview,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AtelierTheme.text.bodySmall,
                         color = t.softInk,
                         maxLines = 6,
                     )
@@ -412,13 +407,13 @@ fun CreateScreen(
                             Spacer(Modifier.width(8.dp))
                             SourceTag(if (outlineFromModel) "模型大纲" else "本地模板大纲")
                         }
-                        Text(current.title, style = MaterialTheme.typography.headlineSmall, color = t.ink)
+                        Text(current.title, style = AtelierTheme.text.headlineSmall, color = t.ink)
                         if (current.summary.isNotBlank()) {
-                            Text(current.summary, style = MaterialTheme.typography.bodyMedium, color = t.softInk)
+                            Text(current.summary, style = AtelierTheme.text.bodyMedium, color = t.softInk)
                         }
                         Text(
                             "点类型徽标换场景类型，可改标题、调顺序、增删场景。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = AtelierTheme.text.bodySmall,
                             color = t.softInk,
                         )
                     }
@@ -487,7 +482,7 @@ fun CreateScreen(
                         }
                     }
 
-                    Text("插入新场景", style = MaterialTheme.typography.labelLarge, color = t.softInk)
+                    Text("插入新场景", style = AtelierTheme.text.labelLarge, color = t.softInk)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -523,7 +518,67 @@ fun CreateScreen(
                 }
             }
         }
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(40.dp))
+    }
+
+    if (showReasoning) {
+        ReasoningEffortDialog(
+            settings = settings,
+            onPick = { id ->
+                viewModel.updateSettings { it.copy(reasoningEffort = id) }
+                viewModel.showMessage("思考强度已切到「${ReasoningEffort.byId(id).label}」，下一轮生效")
+            },
+            onDismiss = { showReasoning = false },
+        )
+    }
+}
+
+/** 经典一键 / Agent 共创 的共用顶部切换。 */
+@Composable
+private fun StudioModeToggle(mode: Int, onSelect: (Int) -> Unit) {
+    val t = cognaraTokens()
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(t.card)
+            .border(1.dp, t.hairline, shape)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        listOf(0 to ("wand" to "经典一键"), 1 to ("sparkles" to "Agent 共创")).forEach { (value, pair) ->
+            val selected = mode == value
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected) t.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable { onSelect(value) }
+                    .semantics {
+                        contentDescription = pair.second
+                        role = Role.Button
+                        this.selected = selected
+                    }
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CognaraIcon(
+                    pair.first,
+                    size = 16.dp,
+                    tint = if (selected) t.onAccentSoft else t.softInk,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    pair.second,
+                    maxLines = 1,
+                    softWrap = false,
+                    style = AtelierTheme.text.labelLarge,
+                    color = if (selected) t.onAccentSoft else t.softInk,
+                )
+            }
+        }
     }
 }
 
@@ -555,7 +610,7 @@ internal fun OutlineRow(
                     Spacer(Modifier.width(4.dp))
                     Text(
                         item.type.label,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = AtelierTheme.text.labelMedium,
                         color = t.onAccentSoft,
                         maxLines = 1,
                         softWrap = false,
@@ -591,7 +646,7 @@ internal fun OutlineRow(
         if (item.goal.isNotBlank()) {
             Text(
                 item.goal,
-                style = MaterialTheme.typography.bodySmall,
+                style = AtelierTheme.text.bodySmall,
                 color = t.softInk,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

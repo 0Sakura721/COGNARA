@@ -144,6 +144,8 @@ class SettingsStore(private val context: Context) {
         val usageOutputTokens = longPreferencesKey("usage_output_tokens")
         val sampleSeeded = booleanPreferencesKey("sample_seeded")
         val transcribeModel = stringPreferencesKey("transcribe_model")
+        val reasoningEffort = stringPreferencesKey("reasoning_effort")
+        val reasoningDialect = stringPreferencesKey("reasoning_dialect")
         // WebDAV sync (v0.7.0): config + encrypted password + status/log.
         // The password and the API key never enter the synced payload.
         val settingsUpdatedAt = longPreferencesKey("settings_updated_at")
@@ -185,6 +187,10 @@ class SettingsStore(private val context: Context) {
             ttsVoicePreset = prefs[Keys.ttsVoicePreset] ?: defaults.ttsVoicePreset,
             transcribeModel = prefs[Keys.transcribeModel]?.takeIf { it.isNotBlank() }
                 ?: defaults.transcribeModel,
+            reasoningEffort = prefs[Keys.reasoningEffort]?.takeIf { it.isNotBlank() }
+                ?: defaults.reasoningEffort,
+            reasoningDialect = prefs[Keys.reasoningDialect]?.takeIf { it.isNotBlank() }
+                ?: defaults.reasoningDialect,
         )
     }
 
@@ -237,6 +243,8 @@ class SettingsStore(private val context: Context) {
         prefs[Keys.activeProfileId] = ProfileLogic.normalizeId(next.activeProfileId)
         prefs[Keys.ttsVoicePreset] = next.ttsVoicePreset
         prefs[Keys.transcribeModel] = next.transcribeModel
+        prefs[Keys.reasoningEffort] = next.reasoningEffort
+        prefs[Keys.reasoningDialect] = next.reasoningDialect
     }
 
     /** Settings entity timestamp for WebDAV sync (0 = never edited). */

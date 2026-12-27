@@ -13,7 +13,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,7 +36,7 @@ fun TranscribeProgressCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = AtelierTheme.colors.surface,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -49,18 +48,18 @@ fun TranscribeProgressCard(
                 CognaraIcon(
                     "wave",
                     size = 20.dp,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = AtelierTheme.colors.primary,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "音视频转写",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = AtelierTheme.text.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     "${(progress.fraction.coerceIn(0f, 1f) * 100).toInt()}%",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = AtelierTheme.text.bodyMedium,
+                    color = AtelierTheme.colors.onSurfaceVariant,
                 )
             }
             LinearProgressIndicator(
@@ -69,8 +68,8 @@ fun TranscribeProgressCard(
             )
             Text(
                 progress.stage,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = AtelierTheme.text.bodySmall,
+                color = AtelierTheme.colors.onSurfaceVariant,
             )
             OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
                 Text("取消转写")
@@ -90,7 +89,7 @@ fun TranscribeOutcomeCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = AtelierTheme.colors.surface,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -103,32 +102,32 @@ fun TranscribeOutcomeCard(
                     if (transcribed) "check" else "clock",
                     size = 20.dp,
                     tint = if (transcribed) {
-                        MaterialTheme.colorScheme.primary
+                        AtelierTheme.colors.primary
                     } else {
-                        MaterialTheme.colorScheme.error
+                        AtelierTheme.colors.error
                     },
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (transcribed) "转写完成" else "未转写 · 笔记骨架",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = AtelierTheme.text.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
             }
             Text(
                 outcome.docTitle,
-                style = MaterialTheme.typography.bodyMedium,
+                style = AtelierTheme.text.bodyMedium,
             )
             Text(
                 outcome.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = AtelierTheme.text.bodySmall,
+                color = AtelierTheme.colors.onSurfaceVariant,
             )
             // Preview of the first lines (segments or skeleton anchors).
             Text(
                 outcome.docContent.lineSequence().take(6).joinToString("\n"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = AtelierTheme.text.bodySmall,
+                color = AtelierTheme.colors.onSurfaceVariant,
             )
             Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                 Text("知道了")

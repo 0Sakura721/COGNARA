@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -122,11 +121,11 @@ fun ReviewScreen(
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("知识库", style = MaterialTheme.typography.titleMedium, color = t.ink)
+                            Text("知识库", style = AtelierTheme.text.titleMedium, color = t.ink)
                             Text(
                                 if (docs.isEmpty()) "导入课文、笔记、链接，生成时 @引用"
                                 else "${docs.size} 份资料 · ${docs.map { it.folder }.distinct().size} 个文件夹",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AtelierTheme.text.bodySmall,
                                 color = t.softInk,
                             )
                         }
@@ -151,7 +150,7 @@ fun ReviewScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         reportCourse.title,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = AtelierTheme.text.titleMedium,
                                         color = t.ink,
                                         modifier = Modifier.weight(1f),
                                         maxLines = 1,
@@ -161,13 +160,13 @@ fun ReviewScreen(
                                 Text(
                                     "共 ${reportCourse.scenes.size} 个场景 · 学习 ${formatStudyDuration(reportCourse.studySeconds)}" +
                                         if (reportCourse.mastery > 0) " · 掌握度 ${reportCourse.mastery}%" else "",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AtelierTheme.text.bodySmall,
                                     color = t.softInk,
                                 )
                                 if (latestAttempt != null) {
                                     Text(
                                         "最近测验：「${latestAttempt.sceneTitle}」${latestAttempt.correct}/${latestAttempt.total}",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = AtelierTheme.text.bodySmall,
                                         color = t.softInk,
                                     )
                                 }
@@ -209,7 +208,7 @@ fun ReviewScreen(
                             } else {
                                 "太棒了，暂时没有错题，保持这个状态！"
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = AtelierTheme.text.bodyMedium,
                             color = t.softInk,
                             modifier = Modifier.padding(18.dp),
                         )
@@ -235,18 +234,18 @@ fun ReviewScreen(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 attempt.sceneTitle,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = AtelierTheme.text.titleSmall,
                                 color = t.ink,
                                 maxLines = 1,
                             )
                             Text(
                                 "${attempt.courseTitle} · 对 ${attempt.correct}/${attempt.total} · ${dateFormat.format(Date(attempt.at))}",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AtelierTheme.text.bodySmall,
                                 color = t.softInk,
                             )
                         }
                         if (course != null) {
-                            Text("去重练", style = MaterialTheme.typography.labelLarge, color = t.accent)
+                            Text("去重练", style = AtelierTheme.text.labelLarge, color = t.accent)
                         }
                     }
                 }
@@ -256,7 +255,7 @@ fun ReviewScreen(
         if (courses.isNotEmpty()) {
             item {
                 Box(Modifier.padding(horizontal = 20.dp)) {
-                    Text("课程掌握度", style = MaterialTheme.typography.titleLarge, color = t.ink)
+                    Text("课程掌握度", style = AtelierTheme.text.titleLarge, color = t.ink)
                 }
             }
             items(courses, key = { "mastery-" + it.id }) { course ->
@@ -268,7 +267,7 @@ fun ReviewScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     course.title,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = AtelierTheme.text.titleSmall,
                                     color = t.ink,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,
@@ -289,7 +288,7 @@ fun ReviewScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     "学习时长 ${formatStudyDuration(course.studySeconds)}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AtelierTheme.text.bodySmall,
                                     color = t.softInk,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -308,7 +307,7 @@ fun ReviewScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("作答记录", style = MaterialTheme.typography.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
+                Text("作答记录", style = AtelierTheme.text.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
                 if (attempts.isNotEmpty()) {
                     TextButton(onClick = { viewModel.clearAttempts() }) { Text("清空") }
                 }
@@ -317,7 +316,7 @@ fun ReviewScreen(
         if (attempts.isEmpty()) {
             item {
                 Box(Modifier.padding(horizontal = 20.dp)) {
-                    Text("完成任意课堂的测验后，这里会记录每一次成绩。", style = MaterialTheme.typography.bodyMedium, color = t.softInk)
+                    Text("完成任意课堂的测验后，这里会记录每一次成绩。", style = AtelierTheme.text.bodyMedium, color = t.softInk)
                 }
             }
         }
@@ -337,16 +336,16 @@ fun ReviewScreen(
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(attempt.courseTitle, style = MaterialTheme.typography.titleSmall, color = t.ink, maxLines = 1)
+                            Text(attempt.courseTitle, style = AtelierTheme.text.titleSmall, color = t.ink, maxLines = 1)
                             Text(
                                 "${attempt.sceneTitle} · ${dateFormat.format(Date(attempt.at))}",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AtelierTheme.text.bodySmall,
                                 color = t.softInk,
                             )
                         }
                         Text(
                             "${attempt.correct}/${attempt.total}",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = AtelierTheme.text.titleMedium,
                             color = t.accent,
                         )
                     }
@@ -378,11 +377,11 @@ internal fun StatCard(label: String, value: String, modifier: Modifier = Modifie
         ) {
             Text(
                 value,
-                style = MaterialTheme.typography.headlineSmall,
+                style = AtelierTheme.text.headlineSmall,
                 color = t.accent,
                 maxLines = 1,
             )
-            Text(label, style = MaterialTheme.typography.bodySmall, color = t.softInk, maxLines = 1)
+            Text(label, style = AtelierTheme.text.bodySmall, color = t.softInk, maxLines = 1)
         }
     }
 }

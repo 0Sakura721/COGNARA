@@ -6,54 +6,59 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cognara.app.agent.WorkbenchCommands
+import com.cognara.app.agent.WorkbenchEditCommand
+import com.cognara.app.agent.WorkbenchEditKind
+import com.cognara.app.data.Course
 import com.cognara.app.data.GenStepState
 import com.cognara.app.data.GenerationStep
 import com.cognara.app.data.WorkbenchContext
-import com.cognara.app.agent.WorkbenchEditCommand
-import com.cognara.app.agent.WorkbenchEditKind
+import com.cognara.app.data.WorkbenchMessage
+import com.cognara.app.net.ReasoningEffort
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,22 +67,19 @@ import java.util.Locale
 private data class PlanStep(val label: String, val done: Boolean, val active: Boolean = false)
 
 /**
- * Agent workbench: chat with the planning agent to shape a course outline
- * conversationally before generating, and edit an existing course in
- * multiple turns ("把第 3 页改简单点" / "给第二场景加个例子" /
- * "把最后一页换成测验"). Rewrite-like edits reuse the ViewModel's
- * rewriteScene (model when a key is configured, honest local structural
- * rewrite otherwise); type conversions and insertions are local structural
- * edits saved through updateScene / saveCourse. A plan checklist and a
- * tool-call style step log show progress as it happens.
+ * Agent 工作台（编辑器式对话）：
+ * 与规划智能体聊出大纲，也能多轮改已有课程。整页不再套卡片：
+ * 上方是对话流，底部固定一个宽输入台（语音 / 思考强度 / 发送），
+ * 操作记录与计划复选框按需展开，给内容留出呼吸空间。
  */
 @Composable
 fun WorkbenchPanel(
     viewModel: CognaraViewModel,
     materialProvider: () -> String,
     onUseTopic: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val tokens = cognaraTokens()
+    val t = cognaraTokens()
     val messages by viewModel.workbench.collectAsState()
     val busy by viewModel.workbenchBusy.collectAsState()
     val generating by viewModel.generating.collectAsState()
@@ -89,20 +91,23 @@ fun WorkbenchPanel(
     val hasKey by viewModel.hasKey.collectAsState()
     val docs by viewModel.docs.collectAsState()
     val vmSteps by viewModel.generationSteps.collectAsState()
-    var input by rememberSaveable { mutableStateOf("") }
-    // Knowledge docs picked via @mention for the next message.
-    var referencedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val scrollState = rememberScrollState()
+    val settings by viewModel.settings.collectAsState()
 
+    var input by rememberSaveable { mutableStateOf("") }
+    var referencedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedCourseId by rememberSaveable { mutableStateOf<String?>(null) }
-    val editCourse = remember(courses, selectedCourseId) {
-        courses.firstOrNull { it.id == selectedCourseId }
-            ?: courses.maxByOrNull { it.updatedAt }
-    }
     var editSteps by remember { mutableStateOf<List<PlanStep>>(emptyList()) }
     var toolLog by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingEdit by remember { mutableStateOf<String?>(null) }
     var pendingStarted by remember { mutableStateOf(false) }
+    var showLog by rememberSaveable { mutableStateOf(false) }
+    var showReasoning by rememberSaveable { mutableStateOf(false) }
+
+    val editCourse = remember(courses, selectedCourseId) {
+        courses.firstOrNull { it.id == selectedCourseId }
+            ?: courses.maxByOrNull { it.updatedAt }
+    }
+    val listState = rememberLazyListState()
 
     fun log(tool: String, text: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
@@ -112,7 +117,6 @@ fun WorkbenchPanel(
         }
     }
 
-    // Generation observability: log state transitions from the ViewModel.
     LaunchedEffect(outline?.title, outline?.items?.size) {
         outline?.let {
             log(
@@ -245,461 +249,684 @@ fun WorkbenchPanel(
         }
     }
 
-    LaunchedEffect(messages.size, busy) {
-        scrollState.animateScrollTo(scrollState.maxValue)
+    // 新消息进来时滚到末尾；不等动画完成，也不阻塞任何点击。
+    LaunchedEffect(messages.size, busy, editSteps.size, vmSteps.size, toolLog.size) {
+        // 等新条目完成一次布局再滚到底，否则拿到的是上一帧的条目总数。
+        withFrameNanos { }
+        val last = listState.layoutInfo.totalItemsCount - 1
+        if (last >= 0) listState.animateScrollToItem(last)
     }
 
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AvatarBadge("规划智能体", 36.dp, icon = "spark")
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Agent 工作台", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "聊出大纲再生成；也能多轮改已有课程，如「把第 3 页改简单点」",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (messages.isNotEmpty()) {
-                    TextButton(onClick = { viewModel.clearWorkbench() }) {
-                        Text("清空对话")
-                    }
-                }
+    val referencedDocs = remember(input, docs, referencedDocIds) {
+        WorkbenchContext.referencedDocs(input, docs, referencedDocIds)
+    }
+    val contextTokens = remember(messages, input, referencedDocs) {
+        WorkbenchContext.estimateTokens(messages) +
+            WorkbenchContext.estimateTokens(input) +
+            referencedDocs.sumOf {
+                WorkbenchContext.estimateTokens(it.content.take(3000))
             }
+    }
+    val contextTooLong = WorkbenchContext.needsCompression(contextTokens)
+    val mentionQuery = remember(input) { WorkbenchContext.mentionQuery(input) }
+    val effort = ReasoningEffort.byId(settings.reasoningEffort)
+    val activeModel = settings.outlineModel.ifBlank { settings.model }
 
+    Column(modifier = modifier.fillMaxSize()) {
+        // —— 简短状态条，不再用大标题占满上半屏 ——
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = AtelierSpace.gutter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    "Agent 工作台",
+                    style = AtelierTheme.text.titleMedium,
+                    color = t.ink,
+                )
+                Text(
+                    if (hasKey) {
+                        "$activeModel · 思考 ${effort.label} · 可直接说「把第 3 页改简单点」"
+                    } else {
+                        "本地脚本规划 · 填入 API Key 后由模型实时共创"
+                    },
+                    style = AtelierTheme.text.bodySmall,
+                    color = t.softInk,
+                    maxLines = 2,
+                )
+            }
+            if (messages.isNotEmpty()) {
+                AtelierSecondaryButton(
+                    text = "清空",
+                    icon = "trash",
+                    onClick = { viewModel.clearWorkbench() },
+                    shape = AtelierButtonShape.Plain,
+                    compact = true,
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = listState,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = AtelierSpace.gutter,
+                end = AtelierSpace.gutter,
+                top = 20.dp,
+                bottom = 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
             if (courses.isNotEmpty()) {
-                Text(
-                    "要修改的课程（点选后用对话改页）",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    courses.sortedByDescending { it.updatedAt }.take(8).forEach { course ->
-                        FilterChip(
-                            selected = editCourse?.id == course.id,
-                            onClick = { selectedCourseId = course.id },
-                            label = { Text("${course.title} · ${course.scenes.size} 页", maxLines = 1) },
-                        )
-                    }
-                }
-            }
-
-            Column(
-                Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 420.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(tokens.chatBackground)
-                    .border(1.dp, tokens.divider, RoundedCornerShape(16.dp))
-                    .verticalScroll(scrollState)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (messages.isEmpty()) {
-                    ChatBubble(
-                        name = "规划智能体",
-                        text = "告诉我想学什么、学到什么程度，我来帮你规划一节互动课堂的大纲。" +
-                            "例如：「给初中生讲光合作用，要有实验仿真和测验，控制在 8 个场景」。" +
-                            "已有课程也可以直接改：「把第 3 页改简单点」「给第二场景加个例子」「把最后一页换成测验」。",
-                        mine = false,
-                        icon = "spark",
-                    )
-                }
-                messages.forEach { message ->
-                    key(message.id) {
-                        val mine = message.role.equals("user", ignoreCase = true)
-                        ChatBubble(
-                            name = if (mine) "我" else "规划智能体",
-                            text = message.content,
-                            mine = mine,
-                            icon = if (mine) "me" else "spark",
-                            timeLabel = formatChatTime(message.at),
-                        )
-                    }
-                }
-                if (busy) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
+                item(key = "course-picker") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "规划智能体正在思考…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            "要改的课程",
+                            style = AtelierTheme.text.labelMedium,
+                            color = t.softInk,
                         )
-                    }
-                }
-            }
-
-            // Context size estimate + one-click local compression.
-            val referencedDocs = remember(input, docs, referencedDocIds) {
-                WorkbenchContext.referencedDocs(input, docs, referencedDocIds)
-            }
-            val contextTokens = remember(messages, input, referencedDocs) {
-                WorkbenchContext.estimateTokens(messages) +
-                    WorkbenchContext.estimateTokens(input) +
-                    referencedDocs.sumOf {
-                        WorkbenchContext.estimateTokens(it.content.take(3000))
-                    }
-            }
-            val contextTooLong = WorkbenchContext.needsCompression(contextTokens)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CognaraIcon(
-                    if (contextTooLong) "clock" else "list",
-                    size = 16.dp,
-                    tint = if (contextTooLong) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                Text(
-                    "对话上下文约 $contextTokens token（估算）" +
-                        if (contextTooLong) {
-                            "，已超过 ${WorkbenchContext.COMPRESSION_THRESHOLD_TOKENS}，建议压缩"
-                        } else {
-                            ""
-                        },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (contextTooLong) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                if (contextTooLong ||
-                    messages.size > WorkbenchContext.KEEP_RECENT_MESSAGES + 1
-                ) {
-                    TextButton(
-                        onClick = { viewModel.compressWorkbenchContext() },
-                        enabled = !busy,
-                    ) { Text("一键摘要压缩") }
-                }
-            }
-            if (referencedDocs.isNotEmpty()) {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "已引用：",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    referencedDocs.forEach { doc ->
-                        FilterChip(
-                            selected = true,
-                            onClick = {
-                                referencedDocIds = referencedDocIds - doc.id
-                                // Also drop the @《标题》 mention, or the
-                                // title match would re-reference the doc.
-                                input = input.replace("@《${doc.title}》", "")
-                                    .replace(Regex(" {2,}"), " ")
-                            },
-                            label = { Text("@${doc.title} ✕", maxLines = 1) },
-                        )
-                    }
-                }
-            }
-            val mentionQuery = remember(input) { WorkbenchContext.mentionQuery(input) }
-            if (mentionQuery != null) {
-                val candidates = remember(docs, mentionQuery) { docs.filter { doc ->
-                    mentionQuery.isBlank() ||
-                        doc.title.contains(mentionQuery, ignoreCase = true) ||
-                        doc.folder.contains(mentionQuery, ignoreCase = true)
-                }.take(6) }
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        "引用知识库资料（当前档案）",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (candidates.isEmpty()) {
-                        Text(
-                            if (docs.isEmpty()) {
-                                "当前档案的知识库还没有资料，先到「复习 → 知识库」导入"
-                            } else {
-                                "没有匹配「$mentionQuery」的资料"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    candidates.forEach { doc ->
-                        key(doc.id) {
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .semantics {
-                                        contentDescription = "引用资料 ${doc.title}"
-                                        role = Role.Button
-                                    }
-                                    .clickable {
-                                        input = WorkbenchContext.insertMention(input, doc.title)
-                                        referencedDocIds = referencedDocIds + doc.id
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                CognaraIcon(
-                                    "file", size = 18.dp,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        doc.title,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        maxLines = 1,
-                                    )
-                                    Text(
-                                        listOf(doc.folder, doc.source)
-                                            .filter { it.isNotBlank() }.joinToString(" · "),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            courses.sortedByDescending { it.updatedAt }.take(8).forEach { course ->
+                                key(course.id) {
+                                    AtelierSecondaryButton(
+                                        text = "${course.title} · ${course.scenes.size} 页",
+                                        onClick = { selectedCourseId = course.id },
+                                        active = editCourse?.id == course.id,
+                                        compact = true,
+                                        shape = AtelierButtonShape.Pill,
                                     )
                                 }
-                                CognaraIcon(
-                                    "at", size = 16.dp,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
                             }
                         }
                     }
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                VoiceInputButton(
-                    onText = { input = if (input.isBlank()) it else "$input $it" },
-                    onError = { viewModel.showMessage(it) },
-                )
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = { Text("描述课堂；输入 @ 引用知识库资料…") },
-                    minLines = 1,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = tokens.inputContainer,
-                        unfocusedContainerColor = tokens.inputContainer,
-                        disabledContainerColor = tokens.inputContainer,
-                        focusedTextColor = tokens.onInputContainer,
-                        unfocusedTextColor = tokens.onInputContainer,
-                        disabledTextColor = tokens.onInputContainer,
-                        focusedPlaceholderColor = tokens.inputPlaceholder,
-                        unfocusedPlaceholderColor = tokens.inputPlaceholder,
-                        disabledPlaceholderColor = tokens.inputPlaceholder,
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = tokens.divider,
-                        disabledBorderColor = tokens.divider,
-                        cursorColor = tokens.sendButton,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                val sendEnabled = input.isNotBlank() && !busy
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape)
-                        .background(
-                            if (sendEnabled) {
-                                tokens.sendButton
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                        )
-                        .semantics {
-                            contentDescription = "发送"
-                            role = Role.Button
-                        }
-                        .clickable {
-                            if (sendEnabled) {
-                                send(input)
-                                input = ""
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CognaraIcon(
-                        "send",
-                        size = 24.dp,
-                        tint = if (sendEnabled) {
-                            tokens.onSendButton
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+            if (messages.isEmpty()) {
+                item(key = "welcome") {
+                    WorkbenchWelcome(onPick = { if (!busy) send(it) })
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    "把第 2 页改简单点",
-                    "给第 3 页加个例子",
-                    "把最后一页换成测验",
-                ).forEach { suggestion ->
-                    OutlinedButton(
-                        onClick = { if (!busy) send(suggestion) },
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f),
+            items(messages, key = { it.id }) { message ->
+                val mine = message.role.equals("user", ignoreCase = true)
+                WorkbenchMessageItem(message = message, mine = mine)
+            }
+
+            if (busy) {
+                item(key = "thinking") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(suggestion, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                        AgentMark(size = 28.dp)
+                        CircularProgressIndicator(
+                            Modifier.size(14.dp),
+                            color = t.accent,
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            if (effort == ReasoningEffort.AUTO) "规划智能体正在思考…" else
+                                "规划智能体正在思考（${effort.label}）…",
+                            style = AtelierTheme.text.bodyMedium,
+                            color = t.softInk,
+                        )
+                    }
+                }
+            }
+
+            if (editSteps.isNotEmpty() || vmSteps.isNotEmpty()) {
+                item(key = "plan") {
+                    WorkbenchPlan(editSteps = editSteps, vmSteps = vmSteps)
+                }
+            }
+
+            if (toolLog.isNotEmpty()) {
+                item(key = "log") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { showLog = !showLog },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CognaraIcon("list", size = 15.dp, tint = t.softInk)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (showLog) "收起工作记录" else "工作记录（${toolLog.size}）",
+                                style = AtelierTheme.text.labelMedium,
+                                color = t.softInk,
+                                modifier = Modifier.weight(1f),
+                            )
+                            CognaraIcon(if (showLog) "up" else "down", size = 15.dp, tint = t.softInk)
+                        }
+                        if (showLog) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(t.card)
+                                    .border(1.dp, t.hairline, RoundedCornerShape(14.dp))
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                toolLog.forEach { line ->
+                                    Text(
+                                        line,
+                                        style = AtelierTheme.text.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            lineHeight = 19.sp,
+                                        ),
+                                        color = t.softInk,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             if (messages.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = {
-                        val lastUser = messages.lastOrNull {
-                            it.role.equals("user", ignoreCase = true)
-                        }?.content.orEmpty()
-                        onUseTopic(lastUser)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    CognaraIcon("wand", size = 17.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("用上面的需求去经典模式生成大纲")
-                }
-            }
-            val savedCourse = outline?.let { current ->
-                courses.firstOrNull { it.title == current.title }
-            }
-            if (editSteps.isEmpty() && vmSteps.isNotEmpty()) {
-                GenerationChecklistCard(vmSteps)
-                if (toolLog.isNotEmpty()) {
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                val lastUser = messages.lastOrNull {
+                    it.role.equals("user", ignoreCase = true)
+                }?.content.orEmpty()
+                item(key = "use-topic") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(50))
+                            .background(t.card)
+                            .border(1.dp, t.hairline, RoundedCornerShape(50))
+                            .clickable(enabled = !busy) { onUseTopic(lastUser) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
                     ) {
-                        Text(
-                            "工具日志",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        toolLog.forEach { line ->
-                            key(line) {
-                                Text(
-                                    line,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            GenerationFailureCard(viewModel)
-            val generationSteps = listOf(
-                PlanStep(
-                    "规划大纲" + (outline?.let { "「${it.title}」${it.items.size} 个场景" } ?: ""),
-                    done = outline != null,
-                    active = busy,
-                ),
-                PlanStep(
-                    "逐场景生成内容",
-                    done = savedCourse != null && !generating,
-                    active = generating,
-                ),
-                PlanStep(
-                    "校验并保存课程",
-                    done = savedCourse != null && !generating,
-                ),
-            )
-            val planSteps = editSteps.ifEmpty { generationSteps }
-            if (editSteps.isNotEmpty() ||
-                (vmSteps.isEmpty() && (outline != null || generating || busy))
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon("list", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+                        CognaraIcon("wand", size = 17.dp, tint = t.accent)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (editSteps.isNotEmpty()) "改课计划" else "生成计划",
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            "${planSteps.count { it.done }} / ${planSteps.size}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            "用上面的需求去经典模式生成大纲",
+                            style = AtelierTheme.text.labelLarge,
+                            color = t.ink,
                         )
                     }
-                    planSteps.forEach { step ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (step.active && !step.done) {
-                                CircularProgressIndicator(Modifier.size(16.dp))
-                            } else {
-                                CognaraIcon(
-                                    if (step.done) "check" else "clock",
-                                    size = 16.dp,
-                                    tint = if (step.done) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
+                }
+            }
+        }
+
+        // —— 对话历史超过阈值时的提示条 ——
+        if (contextTooLong) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AtelierSpace.gutter)
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CognaraIcon("clock", size = 15.dp, tint = t.warm)
+                Text(
+                    "上下文约 $contextTokens token，偏长了，建议压缩",
+                    style = AtelierTheme.text.bodySmall,
+                    color = t.warm,
+                    modifier = Modifier.weight(1f),
+                )
+                AtelierSecondaryButton(
+                    text = "摘要压缩",
+                    icon = "compress",
+                    onClick = { viewModel.compressWorkbenchContext() },
+                    enabled = !busy,
+                    compact = true,
+                    shape = AtelierButtonShape.Pill,
+                )
+            }
+        }
+
+        // —— 底部固定输入台 ——
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = AtelierSpace.gutter),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // 已引用资料 / 正在 @ 选资料
+            if (referencedDocs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    referencedDocs.forEach { doc ->
+                        val shape = RoundedCornerShape(50)
+                        Row(
+                            modifier = Modifier
+                                .clip(shape)
+                                .background(t.accentSoft)
+                                .clickable {
+                                    referencedDocIds = referencedDocIds - doc.id
+                                    input = input.replace("@《${doc.title}》", "")
+                                        .replace(Regex(" {2,}"), " ")
+                                }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CognaraIcon("file", size = 13.dp, tint = t.onAccentSoft)
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                step.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (step.done) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                doc.title,
+                                style = AtelierTheme.text.labelMedium,
+                                color = t.onAccentSoft,
+                                maxLines = 1,
                             )
-                        }
-                    }
-                    if (toolLog.isNotEmpty()) {
-                        Text(
-                            "工具日志",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        toolLog.forEach { line ->
-                            Text(
-                                line,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Spacer(Modifier.width(6.dp))
+                            CognaraIcon("close", size = 12.dp, tint = t.onAccentSoft)
                         }
                     }
                 }
             }
-            if (generating) {
-                GenerationControls(viewModel)
+            if (mentionQuery != null) {
+                MentionPicker(
+                    query = mentionQuery,
+                    docs = docs,
+                    onPick = { doc ->
+                        input = WorkbenchContext.insertMention(input, doc.title)
+                        referencedDocIds = referencedDocIds + doc.id
+                    },
+                )
+            }
+
+            // 输入台上方的小工具行：上下文估算 + 思考强度
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CognaraIcon(
+                    "list",
+                    size = 14.dp,
+                    tint = if (contextTooLong) t.warm else t.softInk,
+                )
+                Text(
+                    "上下文约 $contextTokens token",
+                    style = AtelierTheme.text.bodySmall,
+                    color = if (contextTooLong) t.warm else t.softInk,
+                    modifier = Modifier.weight(1f),
+                )
+                if (messages.size > WorkbenchContext.KEEP_RECENT_MESSAGES + 1) {
+                    Text(
+                        "压缩",
+                        style = AtelierTheme.text.labelMedium,
+                        color = t.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = !busy) { viewModel.compressWorkbenchContext() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+                ReasoningPill(settings = settings, onClick = { showReasoning = true })
+            }
+
+            // 宽输入台：整行输入，不再被拆成窄窄一条
+            val composerShape = RoundedCornerShape(22.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(composerShape)
+                    .background(t.card)
+                    .border(1.dp, t.hairline, composerShape)
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                    if (input.isEmpty()) {
+                        Text(
+                            "想学什么、想怎么改？\n输入 @ 可引用知识库资料…",
+                            style = AtelierTheme.text.bodyLarge.copy(color = t.softInk),
+                        )
+                    }
+                    BasicTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "工作台对话输入"
+                        },
+                        textStyle = AtelierTheme.text.bodyLarge.copy(color = t.ink),
+                        cursorBrush = SolidColor(t.accent),
+                        maxLines = 6,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    VoiceInputButton(
+                        onText = { input = if (input.isBlank()) it else "$input $it" },
+                        onError = { viewModel.showMessage(it) },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (busy) "这一轮结束前不能发送" else "换行自由，想好再发",
+                        style = AtelierTheme.text.bodySmall,
+                        color = t.softInk,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val sendEnabled = input.isNotBlank() && !busy
+                    AtelierIconButton(
+                        icon = "send",
+                        label = "发送",
+                        onClick = {
+                            if (sendEnabled) {
+                                send(input)
+                                input = ""
+                            }
+                        },
+                        enabled = sendEnabled,
+                        containerColor = if (sendEnabled) t.accent else t.paper,
+                        contentColor = if (sendEnabled) t.onAccent else t.softInk,
+                    )
+                }
+            }
+
+            // 快捷指令：三条短句各占一列，字号与留白足够，不折行不截断。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "第2页改简单点" to "把第 2 页改简单点",
+                    "第3页加个例子" to "给第 3 页加个例子",
+                    "末页换成测验" to "把最后一页换成测验",
+                ).forEach { (label, suggestion) ->
+                    AtelierSecondaryButton(
+                        text = label,
+                        onClick = { if (!busy) send(suggestion) },
+                        enabled = !busy,
+                        compact = true,
+                        shape = AtelierButtonShape.Pill,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        GenerationFailureCard(viewModel)
+        Spacer(Modifier.height(10.dp))
+    }
+
+    if (showReasoning) {
+        ReasoningEffortDialog(
+            settings = settings,
+            onPick = { id ->
+                viewModel.updateSettings { it.copy(reasoningEffort = id) }
+                viewModel.showMessage("思考强度已切到「${ReasoningEffort.byId(id).label}」，下一轮生效")
+            },
+            onDismiss = { showReasoning = false },
+        )
+    }
+}
+
+/** 智能体头像：墨蓝底 + 四芒星，矢量绘制。 */
+@Composable
+private fun AgentMark(size: androidx.compose.ui.unit.Dp) {
+    val t = cognaraTokens()
+    Box(
+        Modifier.size(size).clip(CircleShape).background(t.accent),
+        contentAlignment = Alignment.Center,
+    ) {
+        CognaraIcon("spark", size = size * 0.56f, tint = t.onAccent)
+    }
+}
+
+@Composable
+private fun WorkbenchWelcome(onPick: (String) -> Unit) {
+    val t = cognaraTokens()
+    val examples = listOf(
+        "给初中生讲光合作用，要有实验仿真和测验，控制在 8 个场景",
+        "给高中生讲导数与单调性：从生活例子引入，配一个滑块仿真",
+        "把《陋室铭》讲成一节互动课，加入配对游戏和讨论",
+        "零基础学 Python 递归，要有能直接运行的代码演示",
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AgentMark(size = 30.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("规划智能体", style = AtelierTheme.text.titleSmall, color = t.accent)
+        }
+        Text(
+            "想学什么，\n从一句话开始。",
+            style = AtelierTheme.text.displaySmall,
+            color = t.ink,
+        )
+        Text(
+            "我会先和你把大纲聊清楚，再交给课堂工坊生成逐页内容。" +
+                "已有课程也能直接说改哪一页——改完就自动保存。",
+            style = AtelierTheme.text.bodyMedium,
+            color = t.softInk,
+        )
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                "试着这样说",
+                style = AtelierTheme.text.labelMedium,
+                color = t.softInk,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            examples.forEach { example ->
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(example) }
+                            .padding(vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            example,
+                            style = AtelierTheme.text.bodyLarge,
+                            color = t.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        CognaraIcon("arrow_up_right", size = 18.dp, tint = t.accent)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkbenchMessageItem(message: WorkbenchMessage, mine: Boolean) {
+    val t = cognaraTokens()
+    val time = remember(message.at) {
+        SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(message.at))
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val maxBubbleWidth = maxWidth * 0.86f
+        if (mine) {
+            Column(
+                modifier = Modifier.align(Alignment.CenterEnd).widthIn(max = maxBubbleWidth),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(
+                            RoundedCornerShape(
+                                topStart = 20.dp, topEnd = 20.dp,
+                                bottomStart = 20.dp, bottomEnd = 6.dp,
+                            ),
+                        )
+                        .background(t.accent)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        message.content,
+                        style = AtelierTheme.text.bodyLarge,
+                        color = t.onAccent,
+                    )
+                }
+                Text(time, style = AtelierTheme.text.labelSmall, color = t.softInk)
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                AgentMark(size = 28.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "规划智能体",
+                            style = AtelierTheme.text.labelLarge,
+                            color = t.accent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(time, style = AtelierTheme.text.labelSmall, color = t.softInk)
+                    }
+                    Text(
+                        message.content,
+                        style = AtelierTheme.text.bodyLarge,
+                        color = t.ink,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkbenchPlan(editSteps: List<PlanStep>, vmSteps: List<GenerationStep>) {
+    val t = cognaraTokens()
+    val steps: List<PlanStep> = if (editSteps.isNotEmpty()) {
+        editSteps
+    } else {
+        vmSteps.map { step ->
+            PlanStep(
+                label = step.label,
+                done = step.state == GenStepState.DONE,
+                active = step.state == GenStepState.ACTIVE,
+            )
+        }
+    }
+    val failed = editSteps.isEmpty() && vmSteps.any { it.state == GenStepState.FAILED }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(t.card)
+            .border(1.dp, t.hairline, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (editSteps.isNotEmpty()) "改课计划" else "生成计划",
+                style = AtelierTheme.text.labelLarge,
+                color = t.ink,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${steps.count { it.done }} / ${steps.size}",
+                style = AtelierTheme.text.labelMedium,
+                color = t.softInk,
+            )
+        }
+        steps.forEach { step ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    step.active && !step.done -> CircularProgressIndicator(
+                        Modifier.size(14.dp), color = t.accent, strokeWidth = 2.dp,
+                    )
+                    failed && !step.done -> CognaraIcon("close", size = 15.dp, tint = t.warm)
+                    step.done -> CognaraIcon("check", size = 15.dp, tint = t.accent)
+                    else -> CognaraIcon("clock", size = 15.dp, tint = t.softInk)
+                }
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    step.label,
+                    style = AtelierTheme.text.bodyMedium,
+                    color = if (step.done || step.active) t.ink else t.softInk,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MentionPicker(
+    query: String,
+    docs: List<com.cognara.app.data.KnowledgeDoc>,
+    onPick: (com.cognara.app.data.KnowledgeDoc) -> Unit,
+) {
+    val t = cognaraTokens()
+    val candidates = remember(docs, query) {
+        docs.filter { doc ->
+            query.isBlank() ||
+                doc.title.contains(query, ignoreCase = true) ||
+                doc.folder.contains(query, ignoreCase = true)
+        }.take(6)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(t.card)
+            .border(1.dp, t.hairline, RoundedCornerShape(16.dp))
+            .padding(vertical = 6.dp),
+    ) {
+        Text(
+            "引用知识库资料",
+            style = AtelierTheme.text.labelMedium,
+            color = t.softInk,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        )
+        if (candidates.isEmpty()) {
+            Text(
+                if (docs.isEmpty()) {
+                    "当前档案还没有资料，可到「资料」页导入"
+                } else {
+                    "没有匹配「$query」的资料"
+                },
+                style = AtelierTheme.text.bodySmall,
+                color = t.softInk,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+        candidates.forEach { doc ->
+            key(doc.id) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPick(doc) }
+                        .semantics {
+                            contentDescription = "引用资料 ${doc.title}"
+                            role = Role.Button
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CognaraIcon("file", size = 17.dp, tint = t.accent)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            doc.title,
+                            style = AtelierTheme.text.titleSmall,
+                            color = t.ink,
+                            maxLines = 1,
+                        )
+                        Text(
+                            listOf(doc.folder, doc.source)
+                                .filter { it.isNotBlank() }.joinToString(" · "),
+                            style = AtelierTheme.text.bodySmall,
+                            color = t.softInk,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -711,21 +938,23 @@ fun WorkbenchPanel(
  */
 @Composable
 fun GenerationControls(viewModel: CognaraViewModel) {
+    val t = cognaraTokens()
     var steerText by remember { mutableStateOf("") }
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .clip(RoundedCornerShape(18.dp))
+            .background(t.card)
+            .border(1.dp, t.hairline, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(16.dp))
-            Spacer(Modifier.width(8.dp))
+            CircularProgressIndicator(Modifier.size(15.dp), color = t.accent, strokeWidth = 2.dp)
+            Spacer(Modifier.width(9.dp))
             Text(
                 "正在生成，可以追加指令调整方向，或取消重来",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                style = AtelierTheme.text.bodyMedium,
+                color = t.ink,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -733,14 +962,14 @@ fun GenerationControls(viewModel: CognaraViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedTextField(
+            AtelierTextField(
                 value = steerText,
                 onValueChange = { steerText = it },
-                placeholder = { Text("追加指令，如：多加生活例子") },
-                singleLine = true,
+                placeholder = "追加指令，如：多加生活例子",
                 modifier = Modifier.weight(1f),
             )
-            Button(
+            AtelierSecondaryButton(
+                text = "追加",
                 onClick = {
                     if (steerText.isNotBlank()) {
                         viewModel.steerGeneration(steerText.trim())
@@ -748,48 +977,49 @@ fun GenerationControls(viewModel: CognaraViewModel) {
                     }
                 },
                 enabled = steerText.isNotBlank(),
-            ) { Text("追加") }
+            )
         }
-        OutlinedButton(
+        AtelierSecondaryButton(
+            text = "取消生成",
+            icon = "stop",
             onClick = { viewModel.cancelGeneration() },
             modifier = Modifier.fillMaxWidth(),
-        ) {
-            CognaraIcon("stop", size = 16.dp, tint = MaterialTheme.colorScheme.error)
-            Spacer(Modifier.width(8.dp))
-            Text("取消生成", color = MaterialTheme.colorScheme.error)
-        }
+        )
     }
 }
 
 /**
  * 规划 → 大纲 → 逐场景生成 → 完成 checklist with live step states.
- * Shared by the workbench and the classic create flow.
+ * Shared by the classic create flow.
  */
 @Composable
 fun GenerationChecklistCard(
     steps: List<GenerationStep>,
     title: String = "生成进度",
 ) {
+    val t = cognaraTokens()
     if (steps.isEmpty()) return
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .clip(RoundedCornerShape(18.dp))
+            .background(t.card)
+            .border(1.dp, t.hairline, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CognaraIcon("list", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+            CognaraIcon("list", size = 17.dp, tint = t.accent)
             Spacer(Modifier.width(8.dp))
             Text(
                 title,
-                style = MaterialTheme.typography.titleSmall,
+                style = AtelierTheme.text.titleSmall,
+                color = t.ink,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 "${steps.count { it.state == GenStepState.DONE }} / ${steps.size}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = AtelierTheme.text.labelMedium,
+                color = t.softInk,
             )
         }
         steps.forEach { step ->
@@ -807,33 +1037,28 @@ fun GenerationChecklistCard(
                     },
                 ) {
                     when (step.state) {
-                        GenStepState.ACTIVE -> CircularProgressIndicator(Modifier.size(16.dp))
-                        GenStepState.DONE -> CognaraIcon(
-                            "check", size = 16.dp, tint = MaterialTheme.colorScheme.primary,
+                        GenStepState.ACTIVE -> CircularProgressIndicator(
+                            Modifier.size(14.dp), color = t.accent, strokeWidth = 2.dp,
                         )
-                        GenStepState.FAILED -> CognaraIcon(
-                            "close", size = 16.dp, tint = MaterialTheme.colorScheme.error,
-                        )
-                        GenStepState.PENDING -> CognaraIcon(
-                            "clock", size = 16.dp,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        GenStepState.DONE -> CognaraIcon("check", size = 15.dp, tint = t.accent)
+                        GenStepState.FAILED -> CognaraIcon("close", size = 15.dp, tint = AtelierTheme.colors.error)
+                        GenStepState.PENDING -> CognaraIcon("clock", size = 15.dp, tint = t.softInk)
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(9.dp))
                     Text(
                         step.label,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = AtelierTheme.text.bodyMedium,
                         color = when (step.state) {
-                            GenStepState.FAILED -> MaterialTheme.colorScheme.error
-                            GenStepState.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> MaterialTheme.colorScheme.onSurface
+                            GenStepState.FAILED -> AtelierTheme.colors.error
+                            GenStepState.PENDING -> t.softInk
+                            else -> t.ink
                         },
                         modifier = Modifier.weight(1f),
                     )
                     Text(
                         stateLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = AtelierTheme.text.labelSmall,
+                        color = t.softInk,
                     )
                 }
             }
@@ -848,6 +1073,7 @@ fun GenerationChecklistCard(
  */
 @Composable
 fun GenerationFailureCard(viewModel: CognaraViewModel) {
+    val t = cognaraTokens()
     val failure by viewModel.generationFailure.collectAsState()
     val generating by viewModel.generating.collectAsState()
     val workbenchBusy by viewModel.workbenchBusy.collectAsState()
@@ -856,52 +1082,55 @@ fun GenerationFailureCard(viewModel: CognaraViewModel) {
     val busyNow = generating || workbenchBusy
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
-            .padding(12.dp),
+            .clip(RoundedCornerShape(18.dp))
+            .background(t.card)
+            .border(1.dp, AtelierTheme.colors.error.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CognaraIcon("close", size = 18.dp, tint = MaterialTheme.colorScheme.error)
+            CognaraIcon("close", size = 16.dp, tint = AtelierTheme.colors.error)
             Spacer(Modifier.width(8.dp))
             Text(
                 "${current.label}失败（已自动重试一次）",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = AtelierTheme.text.titleSmall,
+                color = AtelierTheme.colors.error,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { viewModel.dismissGenerationFailure() }) {
-                Text("忽略")
-            }
+            AtelierSecondaryButton(
+                text = "忽略",
+                onClick = { viewModel.dismissGenerationFailure() },
+                shape = AtelierButtonShape.Plain,
+                compact = true,
+            )
         }
         Text(
             "模型「${current.modelUsed}」返回：${current.message}。当前结果是本地模板兜底，未冒充模型生成。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onErrorContainer,
+            style = AtelierTheme.text.bodySmall,
+            color = t.softInk,
         )
-        OutlinedTextField(
+        AtelierTextField(
             value = alternateModel,
             onValueChange = { alternateModel = it },
-            label = { Text("换个模型重试（仅本次，不改设置）") },
-            placeholder = { Text("填模型名，如 deepseek-chat") },
+            label = "换个模型重试（仅本次，不改设置）",
+            placeholder = "填模型名，如 deepseek-chat",
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
+            AtelierSecondaryButton(
+                text = "原模型重试",
+                icon = "refresh",
                 onClick = { viewModel.retryGeneration(null) },
                 enabled = !busyNow,
                 modifier = Modifier.weight(1f),
-            ) {
-                CognaraIcon("refresh", size = 16.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("用原模型重试")
-            }
-            Button(
+            )
+            AtelierPrimaryButton(
+                text = "换模型重试",
                 onClick = { viewModel.retryGeneration(alternateModel.trim()) },
                 enabled = !busyNow && alternateModel.isNotBlank(),
                 modifier = Modifier.weight(1f),
-            ) { Text("换模型重试") }
+            )
         }
     }
 }

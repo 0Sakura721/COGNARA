@@ -71,6 +71,20 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
         capture("workbench", dark)
     }
 
+    @Test fun workbench_chat_dark() {
+        val (vm, settings) = prepare(true)
+        vm.sendWorkbench(
+            "\u7ed9\u521d\u4e2d\u751f\u8bb2\u5149\u5408\u4f5c\u7528\uff0c\u8981\u6709\u5b9e\u9a8c\u4eff\u771f\u548c\u6d4b\u9a8c\uff0c\u63a7\u5236\u5728 8 \u4e2a\u573a\u666f",
+            "",
+        )
+        awaitCondition("\u5de5\u4f5c\u53f0\u672c\u5730\u56de\u590d") { vm.workbench.value.size >= 2 }
+        render(settings) {
+            CreateScreen(vm, onOpenCourse = {}, onGoSettings = {}, initialEntry = "workbench")
+        }
+        warnIfMissing("\u89c4\u5212\u667a\u80fd\u4f53", "assistant bubble")
+        capture("workbench_chat", true)
+    }
+
     @Test fun knowledge_light() = knowledge(dark = false)
     @Test fun knowledge_dark() = knowledge(dark = true)
 
@@ -156,6 +170,17 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
         render(settings) { SettingsScreen(vm) }
         warnIfMissing("\u5916\u89c2", "overview appearance card")
         capture("settings", dark)
+    }
+
+    @Test fun settings_model_light() = settingsModel(dark = false)
+    @Test fun settings_model_dark() = settingsModel(dark = true)
+
+    private fun settingsModel(dark: Boolean) {
+        val (vm, settings) = prepare(dark)
+        render(settings) { SettingsScreen(vm) }
+        clickText("\u6a21\u578b")
+        scrollToText("\u63a5\u53e3\u53c2\u6570\u65b9\u8a00")
+        capture("settings_model", dark)
     }
 
     @Test fun shell_home_light() = shellHome(dark = false)

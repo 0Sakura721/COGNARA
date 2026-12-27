@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -109,15 +108,15 @@ fun SyncSettingsContent(
                     "填好你自己的 WebDAV 服务器（坚果云、Nextcloud、群晖等均可）后，" +
                     "可在多台设备间增量同步课程、档案、知识库文档与设置；" +
                     "冲突时较新版本生效，落败版本保留为冲突副本，不会静默丢数据。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = AtelierTheme.text.bodySmall,
+                color = AtelierTheme.colors.onSurfaceVariant,
             )
         } else {
             Text(
                 "已开启同步：只传变化的课程、档案、知识库文档与设置。" +
                     "API Key 与同步密码不进入同步内容，作答记录与音视频原文件不同步。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = AtelierTheme.text.bodySmall,
+                color = AtelierTheme.colors.onSurfaceVariant,
             )
         }
         OutlinedTextField(
@@ -191,11 +190,11 @@ fun SyncSettingsContent(
         testResult?.let { result ->
             Text(
                 result.message,
-                style = MaterialTheme.typography.bodyMedium,
+                style = AtelierTheme.text.bodyMedium,
                 color = if (result.ok) {
-                    MaterialTheme.colorScheme.primary
+                    AtelierTheme.colors.primary
                 } else {
-                    MaterialTheme.colorScheme.error
+                    AtelierTheme.colors.error
                 },
             )
         }
@@ -209,7 +208,7 @@ fun SyncSettingsContent(
                     if (syncing) {
                         CircularProgressIndicator(
                             Modifier.size(16.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = AtelierTheme.colors.onPrimary,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(syncProgress ?: "同步中…", maxLines = 1)
@@ -217,7 +216,7 @@ fun SyncSettingsContent(
                         CognaraIcon(
                             "refresh",
                             size = 16.dp,
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = AtelierTheme.colors.onPrimary,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text("立即同步")
@@ -240,32 +239,32 @@ fun SyncSettingsContent(
             Text(
                 "上次同步 ${dateFormat.format(Date(status.lastSyncAt))}：" +
                     status.lastResult,
-                style = MaterialTheme.typography.bodyMedium,
+                style = AtelierTheme.text.bodyMedium,
                 color = if (status.lastSuccess) {
-                    MaterialTheme.colorScheme.onSurface
+                    AtelierTheme.colors.onSurface
                 } else {
-                    MaterialTheme.colorScheme.error
+                    AtelierTheme.colors.error
                 },
             )
         }
         if (log.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("同步日志", style = MaterialTheme.typography.titleMedium)
+                Text("同步日志", style = AtelierTheme.text.titleMedium)
                 log.take(8).forEach { entry ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CognaraIcon(
                             if (entry.success) "check" else "close",
                             size = 16.dp,
                             tint = if (entry.success) {
-                                MaterialTheme.colorScheme.primary
+                                AtelierTheme.colors.primary
                             } else {
-                                MaterialTheme.colorScheme.error
+                                AtelierTheme.colors.error
                             },
                         )
                         Text(
                             "${dateFormat.format(Date(entry.at))} ${entry.message}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = AtelierTheme.text.bodySmall,
+                            color = AtelierTheme.colors.onSurfaceVariant,
                         )
                     }
                 }
@@ -279,8 +278,8 @@ fun SyncSettingsContent(
                 "调用 Whisper 兼容转写接口（/audio/transcriptions），转写稿带时间戳分段" +
                 "存入知识库。没有 Key、文件超过 25MB 或接口不支持时，只生成带音轨信息" +
                 "与时间戳锚点的笔记骨架，并明说未转写原因。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = AtelierTheme.text.bodySmall,
+            color = AtelierTheme.colors.onSurfaceVariant,
         )
         OutlinedTextField(
             value = transcribeModelInput,

@@ -271,6 +271,10 @@ data class AppSettings(
     val ttsVoicePreset: String = TtsVoicePresets.CUSTOM_ID,
     /** Whisper-compatible transcription model name (audio file transcription). */
     val transcribeModel: String = "whisper-1",
+    /** 思考强度档位（ReasoningEffort id）；AUTO 不发思考参数。 */
+    val reasoningEffort: String = "AUTO",
+    /** 思考参数方言（ReasoningDialect id）；AUTO 按接口地址自动识别。 */
+    val reasoningDialect: String = "AUTO",
 )
 
 /** One TTS voice preset: a pitch/rate combination applied via settings. */

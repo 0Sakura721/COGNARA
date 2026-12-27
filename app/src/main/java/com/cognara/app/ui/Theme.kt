@@ -11,6 +11,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,6 +74,120 @@ private fun secondaryFallback(card: Color): Color =
     if (card.luminance() < 0.5f) Color(0xFFE8A87C) else Color(0xFFC65D3B)
 
 data class ThemePalette(val scheme: ColorScheme, val tokens: CognaraTokens)
+
+/**
+ * Atelier 自有颜色语义层：页面代码只读这里，不再直接引用 Material 的
+ * ColorScheme。Material 组件（输入框、对话框等）所需的 scheme 由
+ * [CognaraTheme] 单独构造并注入，两套主题互不绑死。
+ */
+data class AtelierColors(
+    val tokens: CognaraTokens,
+    val fallback: ColorScheme,
+) {
+    val primary: Color get() = tokens.accent
+    val onPrimary: Color get() = tokens.onAccent
+    val primaryContainer: Color get() = tokens.accentSoft
+    val onPrimaryContainer: Color get() = tokens.onAccentSoft
+    val secondary: Color get() = tokens.warm
+    val onSecondary: Color get() = tokens.onAccent
+    val secondaryContainer: Color get() =
+        tokens.warm.copy(alpha = if (tokens.dark) 0.22f else 0.14f)
+    val onSecondaryContainer: Color get() = if (tokens.dark) tokens.warm else tokens.ink
+    val tertiary: Color get() = tokens.warm
+    val tertiaryContainer: Color get() = tokens.accentSoft
+    val onTertiaryContainer: Color get() = tokens.onAccentSoft
+    val background: Color get() = tokens.paper
+    val onBackground: Color get() = tokens.ink
+    val surface: Color get() = tokens.card
+    val onSurface: Color get() = tokens.ink
+    val surfaceVariant: Color get() = tokens.paper
+    val onSurfaceVariant: Color get() = tokens.softInk
+    val outline: Color get() = tokens.softInk.copy(alpha = 0.6f)
+    val outlineVariant: Color get() = tokens.hairline
+    val error: Color get() = fallback.error
+    val onError: Color get() = fallback.onError
+    val errorContainer: Color get() = fallback.errorContainer
+    val onErrorContainer: Color get() = fallback.onErrorContainer
+    val scrim: Color get() = Color.Black
+}
+
+/** Atelier 自有排版阶梯：标题用衬线体建立编辑感，正文保持无衬线易读。 */
+object AtelierType {
+    private val serif = FontFamily.Serif
+    private val sans = FontFamily.SansSerif
+
+    val displaySmall = TextStyle(
+        fontFamily = serif, fontSize = 34.sp, lineHeight = 42.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp,
+    )
+    val headlineLarge = TextStyle(
+        fontFamily = serif, fontSize = 30.sp, lineHeight = 38.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
+    )
+    val headlineMedium = TextStyle(
+        fontFamily = serif, fontSize = 27.sp, lineHeight = 36.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp,
+    )
+    val headlineSmall = TextStyle(
+        fontFamily = serif, fontSize = 22.sp, lineHeight = 30.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp,
+    )
+    val titleLarge = TextStyle(
+        fontFamily = serif, fontSize = 20.sp, lineHeight = 28.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp,
+    )
+    val titleMedium = TextStyle(
+        fontFamily = sans, fontSize = 16.sp, lineHeight = 24.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp,
+    )
+    val titleSmall = TextStyle(
+        fontFamily = sans, fontSize = 14.sp, lineHeight = 21.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
+    val bodyLarge = TextStyle(
+        fontFamily = sans, fontSize = 16.sp, lineHeight = 27.sp, letterSpacing = 0.1.sp,
+    )
+    val bodyMedium = TextStyle(
+        fontFamily = sans, fontSize = 14.sp, lineHeight = 23.sp, letterSpacing = 0.1.sp,
+    )
+    val bodySmall = TextStyle(
+        fontFamily = sans, fontSize = 12.sp, lineHeight = 19.sp, letterSpacing = 0.15.sp,
+    )
+    val labelLarge = TextStyle(
+        fontFamily = sans, fontSize = 14.sp, lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp,
+    )
+    val labelMedium = TextStyle(
+        fontFamily = sans, fontSize = 12.sp, lineHeight = 17.sp,
+        fontWeight = FontWeight.Medium, letterSpacing = 0.15.sp,
+    )
+    val labelSmall = TextStyle(
+        fontFamily = sans, fontSize = 10.sp, lineHeight = 14.sp,
+        fontWeight = FontWeight.Medium, letterSpacing = 0.7.sp,
+    )
+}
+
+/** Atelier 间距阶梯：页面留白、区块节奏与卡片内边距。 */
+object AtelierSpace {
+    val gutter = 22.dp
+    val section = 26.dp
+    val card = 22.dp
+    val stack = 12.dp
+    val hair = 8.dp
+}
+
+private val LocalAtelierColors = staticCompositionLocalOf {
+    val base = ThemePresets.byId(ThemePresets.DEFAULT_ID).light
+    AtelierColors(base.tokens, base.scheme)
+}
+
+/** Atelier 主题入口：页面与组件通过它取色与取字，不直接依赖 MaterialTheme。 */
+object AtelierTheme {
+    val colors: AtelierColors
+        @Composable @ReadOnlyComposable get() = LocalAtelierColors.current
+    val text: AtelierType get() = AtelierType
+    val space: AtelierSpace get() = AtelierSpace
+}
 
 data class ThemePreset(
     val id: String,
@@ -436,18 +552,19 @@ fun cognaraHeroBrush(): Brush {
 }
 
 private val AtelierTypography = Typography(
-    displaySmall = TextStyle(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
-    headlineMedium = TextStyle(fontSize = 28.sp, lineHeight = 35.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp),
-    titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
-    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 25.sp),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
-    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp),
+    displaySmall = AtelierType.displaySmall,
+    headlineLarge = AtelierType.headlineLarge,
+    headlineMedium = AtelierType.headlineMedium,
+    headlineSmall = AtelierType.headlineSmall,
+    titleLarge = AtelierType.titleLarge,
+    titleMedium = AtelierType.titleMedium,
+    titleSmall = AtelierType.titleSmall,
+    bodyLarge = AtelierType.bodyLarge,
+    bodyMedium = AtelierType.bodyMedium,
+    bodySmall = AtelierType.bodySmall,
+    labelLarge = AtelierType.labelLarge,
+    labelMedium = AtelierType.labelMedium,
+    labelSmall = AtelierType.labelSmall,
 )
 
 private val AtelierShapes = Shapes(
@@ -471,6 +588,7 @@ fun CognaraTheme(
     }
     val preset = ThemePresets.byId(themePresetId)
     val palette = if (dark) preset.dark else preset.light
+    val atelierColors = AtelierColors(palette.tokens, palette.scheme)
     val view = LocalView.current
     val lightBars = palette.tokens.topBar.luminance() > 0.5f
     SideEffect {
@@ -479,7 +597,10 @@ fun CognaraTheme(
         controller.isAppearanceLightStatusBars = lightBars
         controller.isAppearanceLightNavigationBars = lightBars
     }
-    CompositionLocalProvider(LocalCognaraTokens provides palette.tokens) {
+    CompositionLocalProvider(
+        LocalCognaraTokens provides palette.tokens,
+        LocalAtelierColors provides atelierColors,
+    ) {
         MaterialTheme(
             colorScheme = palette.scheme,
             typography = AtelierTypography,

@@ -156,7 +156,12 @@ class ChatClient {
         }
     }
 
-    private fun requestBody(model: String, turns: List<ChatTurn>, stream: Boolean): JSONObject {
+    private fun requestBody(
+        model: String,
+        turns: List<ChatTurn>,
+        stream: Boolean,
+        reasoning: Map<String, Any> = emptyMap(),
+    ): JSONObject {
         val messages = JSONArray()
         turns.forEach { turn ->
             val obj = JSONObject()
@@ -168,8 +173,21 @@ class ChatClient {
         body.put("model", model)
         body.put("messages", messages)
         body.put("stream", stream)
-        body.put("temperature", 0.7)
+        // 开了思考参数的请求不带 temperature：部分推理模型固定采样值，
+        // 显式传 0.7 会直接 400；默认档仍保持原有 0.7 行为。
+        if (reasoning.isEmpty()) body.put("temperature", 0.7)
+        reasoning.forEach { (key, value) ->
+            body.put(key, toJsonValue(value))
+        }
         return body
+    }
+
+    private fun toJsonValue(value: Any?): Any = when (value) {
+        is Map<*, *> -> JSONObject().apply {
+            value.forEach { (k, v) -> put(k.toString(), toJsonValue(v)) }
+        }
+        is Iterable<*> -> JSONArray().apply { value.forEach { put(toJsonValue(it)) } }
+        else -> value ?: JSONObject.NULL
     }
 
     private fun buildRequest(baseUrl: String, apiKey: String, body: JSONObject): Request =
@@ -191,12 +209,17 @@ class ChatClient {
         model: String,
         turns: List<ChatTurn>,
         onDelta: (String) -> Unit = {},
+        reasoning: Map<String, Any> = emptyMap(),
     ): String = withContext(Dispatchers.IO) {
         ModelConfigValidator.validate(baseUrl, model)?.let { throw IOException(it) }
-        val request = buildRequest(baseUrl, apiKey, requestBody(model, turns, stream = true))
+        val request = buildRequest(
+            baseUrl, apiKey,
+            requestBody(model, turns, stream = true, reasoning = reasoning),
+        )
         val call = http.newCall(request)
         activeCalls.add(call)
         val full = StringBuilder()
+        val thinking = StringBuilder()
         try {
             call.execute().use { response ->
                 val responseBody = response.body ?: throw IOException("模型接口没有返回内容")
@@ -216,13 +239,26 @@ class ChatClient {
                         val choices = json.optJSONArray("choices") ?: return@runCatching ""
                         if (choices.length() == 0) return@runCatching ""
                         val first = choices.optJSONObject(0) ?: return@runCatching ""
-                        val deltaObj = first.optJSONObject("delta")
-                        val messageObj = first.optJSONObject("message")
-                        when {
-                            deltaObj != null -> deltaObj.optString("content")
-                            messageObj != null -> messageObj.optString("content")
-                            else -> ""
+                        val payload = first.optJSONObject("delta")
+                            ?: first.optJSONObject("message")
+                            ?: return@runCatching ""
+                        val reasoningChunk = (
+                            if (payload.isNull("reasoning_content")) "" else {
+                                payload.optString("reasoning_content")
+                            }
+                            ).ifEmpty { (payload.opt("reasoning") as? String).orEmpty() }
+                            .ifEmpty {
+                                val nested = payload.optJSONObject("reasoning")
+                                if (nested == null || nested.isNull("content")) "" else {
+                                    nested.optString("content")
+                                }
+                            }
+                        if (reasoningChunk.isNotEmpty()) {
+                            thinking.append(reasoningChunk)
+                            return@runCatching ""
                         }
+                        if (payload.isNull("content")) return@runCatching ""
+                        payload.optString("content")
                     }.getOrDefault("")
                     if (delta.isNotEmpty()) {
                         full.append(delta)
@@ -237,7 +273,8 @@ class ChatClient {
             activeCalls.remove(call)
             reportUsage(
                 UsageEstimator.estimateInputTokens(turns),
-                UsageEstimator.estimateTokens(full.toString()),
+                UsageEstimator.estimateTokens(full.toString()) +
+                    UsageEstimator.estimateTokens(thinking.toString()),
             )
         }
     }
@@ -247,7 +284,8 @@ class ChatClient {
         apiKey: String,
         model: String,
         turns: List<ChatTurn>,
-    ): String = stream(baseUrl, apiKey, model, turns)
+        reasoning: Map<String, Any> = emptyMap(),
+    ): String = stream(baseUrl, apiKey, model, turns, reasoning = reasoning)
 
     /**
      * Minimal availability probe with the current preset + key: one tiny
@@ -261,6 +299,7 @@ class ChatClient {
         baseUrl: String,
         apiKey: String,
         model: String,
+        reasoning: Map<String, Any> = emptyMap(),
     ): ConnectionTestResult = withContext(Dispatchers.IO) {
         ModelConfigValidator.validate(baseUrl, model)?.let {
             return@withContext ConnectionTestResult(false, it)
@@ -269,9 +308,9 @@ class ChatClient {
             return@withContext ConnectionTestResult(false, "还没有填 API Key，先填 Key 再测试")
         }
         val turns = listOf(ChatTurn("user", "ping"))
-        val body = requestBody(model.trim(), turns, stream = false)
+        val body = requestBody(model.trim(), turns, stream = false, reasoning = reasoning)
         body.put("max_tokens", 1)
-        body.put("temperature", 0)
+        if (reasoning.isEmpty()) body.put("temperature", 0)
         val probeHttp = http.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
@@ -290,8 +329,9 @@ class ChatClient {
                 }
                 val content = runCatching {
                     val choices = JSONObject(text).optJSONArray("choices")
-                    choices?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-                        .orEmpty()
+                    choices?.optJSONObject(0)?.optJSONObject("message")?.let { message ->
+                        if (message.isNull("content")) "" else message.optString("content").orEmpty()
+                    }.orEmpty()
                 }.getOrDefault("")
                 outputTokens = UsageEstimator.estimateTokens(content)
                 ConnectionTestResult(

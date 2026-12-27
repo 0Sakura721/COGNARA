@@ -45,7 +45,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
@@ -447,11 +446,11 @@ fun ClassroomScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon("list", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
+                        CognaraIcon("list", size = 20.dp, tint = AtelierTheme.colors.primary)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "课堂目录",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = AtelierTheme.text.titleLarge,
                             modifier = Modifier.weight(1f),
                         )
                         IconAction("close", "关闭目录") {
@@ -460,8 +459,8 @@ fun ClassroomScreen(
                     }
                     Text(
                         currentCourse.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = AtelierTheme.text.bodyMedium,
+                        color = AtelierTheme.colors.onSurfaceVariant,
                     )
                     currentCourse.scenes.forEachIndexed { index, s ->
                         val isCurrent = index == playback.sceneIndex && !playback.finished
@@ -470,9 +469,9 @@ fun ClassroomScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
                                     if (isCurrent) {
-                                        MaterialTheme.colorScheme.primaryContainer
+                                        AtelierTheme.colors.primaryContainer
                                     } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        AtelierTheme.colors.surfaceVariant.copy(alpha = 0.45f)
                                     },
                                 )
                                 .semantics {
@@ -491,22 +490,22 @@ fun ClassroomScreen(
                         ) {
                             Text(
                                 "${index + 1}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
+                                style = AtelierTheme.text.labelLarge,
+                                color = AtelierTheme.colors.primary,
                             )
                             Spacer(Modifier.width(8.dp))
                             CognaraIcon(sceneTypeIcon(s.type), size = 18.dp)
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(s.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                                Text(s.title, style = AtelierTheme.text.bodyLarge, maxLines = 1)
                                 Text(
                                     s.type.label,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = AtelierTheme.text.bodySmall,
+                                    color = AtelierTheme.colors.onSurfaceVariant,
                                 )
                             }
                             if (isCurrent) {
-                                CognaraIcon("play", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
+                                CognaraIcon("play", size = 16.dp, tint = AtelierTheme.colors.primary)
                             }
                         }
                         Row(
@@ -541,7 +540,7 @@ fun ClassroomScreen(
                             }
                         }
                     }
-                    Text("添加场景", style = MaterialTheme.typography.titleMedium)
+                    Text("添加场景", style = AtelierTheme.text.titleMedium)
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -571,12 +570,12 @@ fun ClassroomScreen(
                     onBack()
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(currentCourse.title, style = MaterialTheme.typography.titleMedium, color = cognaraTokens().ink, maxLines = 1)
+                    Text(currentCourse.title, style = AtelierTheme.text.titleMedium, color = cognaraTokens().ink, maxLines = 1)
                     Text(
                         "场景 ${playback.sceneIndex + 1} / ${currentCourse.scenes.size} · ${currentCourse.source}" +
                             if (currentCourse.completed) " · 已完成" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = AtelierTheme.text.bodySmall,
+                        color = AtelierTheme.colors.onSurfaceVariant,
                     )
                 }
                 IconAction("edit", "编辑当前场景") { if (scene != null) showEditor = true }
@@ -854,7 +853,7 @@ fun ClassroomScreen(
                             Text(
                                 question,
                                 modifier = Modifier.padding(14.dp),
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = AtelierTheme.text.bodyLarge,
                                 color = tokens.onBubbleOut,
                             )
                         }
@@ -862,15 +861,15 @@ fun ClassroomScreen(
                     if (resumeAfterAsk) {
                         Text(
                             "课堂已暂停，老师回答完点「回到课堂」会从刚才的地方继续播放。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = AtelierTheme.text.bodySmall,
+                            color = AtelierTheme.colors.onSurfaceVariant,
                         )
                     }
                     if (voiceAskHint) {
                         Text(
                             "点右侧麦克风说话，说完会自动向${settings.teacherName}提问。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            style = AtelierTheme.text.bodySmall,
+                            color = AtelierTheme.colors.primary,
                         )
                     }
                     Row(
@@ -984,8 +983,8 @@ internal fun SubtitleBar(teacherName: String, text: String, modifier: Modifier =
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(teacherName, style = MaterialTheme.typography.labelSmall, color = t.accent, fontWeight = FontWeight.Bold)
-            Text(text, style = MaterialTheme.typography.bodyMedium, color = t.onAccentSoft, maxLines = 3)
+            Text(teacherName, style = AtelierTheme.text.labelSmall, color = t.accent, fontWeight = FontWeight.Bold)
+            Text(text, style = AtelierTheme.text.bodyMedium, color = t.onAccentSoft, maxLines = 3)
         }
     }
 }
@@ -1001,13 +1000,13 @@ internal fun SceneStageHeader(scene: Scene, courseTitle: String, pageLabel: Stri
         Row(verticalAlignment = Alignment.CenterVertically) {
             SceneTypeTag(scene)
             Spacer(Modifier.width(8.dp))
-            Text(pageLabel, style = MaterialTheme.typography.labelMedium, color = t.softInk)
+            Text(pageLabel, style = AtelierTheme.text.labelMedium, color = t.softInk)
             Spacer(Modifier.weight(1f))
-            Text(courseTitle.take(14), style = MaterialTheme.typography.labelSmall, color = t.softInk, maxLines = 1)
+            Text(courseTitle.take(14), style = AtelierTheme.text.labelSmall, color = t.softInk, maxLines = 1)
         }
         Text(
             scene.title,
-            style = MaterialTheme.typography.headlineMedium,
+            style = AtelierTheme.text.headlineMedium,
             color = t.ink,
             fontWeight = FontWeight.Bold,
         )
@@ -1079,7 +1078,7 @@ internal fun PlaybackBar(
                     .clickable { onSpeed() }.padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("${speed}x", style = MaterialTheme.typography.labelLarge, color = t.ink)
+                Text("${speed}x", style = AtelierTheme.text.labelLarge, color = t.ink)
             }
             Spacer(Modifier.width(6.dp))
             Row(
@@ -1090,7 +1089,7 @@ internal fun PlaybackBar(
             ) {
                 CognaraIcon("hand", size = 17.dp, tint = t.onAccentSoft)
                 Spacer(Modifier.width(4.dp))
-                Text("举手", style = MaterialTheme.typography.labelMedium, color = t.onAccentSoft, maxLines = 1, softWrap = false)
+                Text("举手", style = AtelierTheme.text.labelMedium, color = t.onAccentSoft, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -1115,7 +1114,7 @@ private fun PlaybackToolChip(
     ) {
         CognaraIcon(icon, size = 16.dp, tint = if (active) t.accent else t.softInk)
         Spacer(Modifier.width(6.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge, color = if (active) t.accent else t.ink)
+        Text(label, style = AtelierTheme.text.labelLarge, color = if (active) t.accent else t.ink)
     }
 }
 
@@ -1165,7 +1164,7 @@ private fun StageCard(
                     }
                 }
                 if (arrows.isNotEmpty()) {
-                    val arrowColor = MaterialTheme.colorScheme.error
+                    val arrowColor = AtelierTheme.colors.error
                     Canvas(Modifier.matchParentSize()) {
                         arrows.forEach { arrow ->
                             val from = Offset(size.width * arrow.x1, size.height * arrow.y1)
@@ -1207,8 +1206,8 @@ internal fun ActionCard(icon: String, title: String, text: String) {
         CognaraIcon(icon, size = 18.dp, tint = t.accent)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = t.accent)
-            Text(text, style = MaterialTheme.typography.bodyMedium, color = t.onAccentSoft)
+            Text(title, style = AtelierTheme.text.labelMedium, color = t.accent)
+            Text(text, style = AtelierTheme.text.bodyMedium, color = t.onAccentSoft)
         }
     }
 }
@@ -1217,14 +1216,14 @@ internal fun ActionCard(icon: String, title: String, text: String) {
 @Composable
 internal fun ActionTableCard(table: ClassroomAction.Table) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.surface),
         shape = RoundedCornerShape(16.dp),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CognaraIcon("list", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
+                CognaraIcon("list", size = 18.dp, tint = AtelierTheme.colors.primary)
                 Spacer(Modifier.width(8.dp))
-                Text("老师表格", style = MaterialTheme.typography.labelLarge)
+                Text("老师表格", style = AtelierTheme.text.labelLarge)
             }
             table.rows.forEachIndexed { rowIndex, row ->
                 Row(
@@ -1232,9 +1231,9 @@ internal fun ActionTableCard(table: ClassroomAction.Table) {
                         .clip(RoundedCornerShape(8.dp))
                         .background(
                             if (rowIndex == 0) {
-                                MaterialTheme.colorScheme.primaryContainer
+                                AtelierTheme.colors.primaryContainer
                             } else if (rowIndex % 2 == 0) {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                AtelierTheme.colors.surfaceVariant.copy(alpha = 0.5f)
                             } else {
                                 Color.Transparent
                             },
@@ -1245,12 +1244,12 @@ internal fun ActionTableCard(table: ClassroomAction.Table) {
                     row.forEach { cell ->
                         Text(
                             cell,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = AtelierTheme.text.bodyMedium,
                             fontWeight = if (rowIndex == 0) FontWeight.Bold else FontWeight.Normal,
                             color = if (rowIndex == 0) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                                AtelierTheme.colors.onPrimaryContainer
                             } else {
-                                MaterialTheme.colorScheme.onSurface
+                                AtelierTheme.colors.onSurface
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -1287,12 +1286,12 @@ internal fun TeacherCard(
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(teacherName, style = MaterialTheme.typography.titleSmall, color = t.ink)
-                    Text(if (speaking) "正在讲解" else "讲解稿", style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                    Text(teacherName, style = AtelierTheme.text.titleSmall, color = t.ink)
+                    Text(if (speaking) "正在讲解" else "讲解稿", style = AtelierTheme.text.bodySmall, color = t.softInk)
                 }
                 if (ttsEnabled) IconAction("voice", "朗读讲解") { speakingTap = true; onSpeak() }
             }
-            Text(narration, style = MaterialTheme.typography.bodyLarge, color = t.ink)
+            Text(narration, style = AtelierTheme.text.bodyLarge, color = t.ink)
         }
     }
 }
@@ -1328,10 +1327,10 @@ internal fun Whiteboard(
         ),
         label = "board",
     )
-    val boardBg = MaterialTheme.colorScheme.surfaceVariant
-    val ink = MaterialTheme.colorScheme.onSurface
-    val accent = MaterialTheme.colorScheme.secondary
-    val primary = MaterialTheme.colorScheme.primary
+    val boardBg = AtelierTheme.colors.surfaceVariant
+    val ink = AtelierTheme.colors.onSurface
+    val accent = AtelierTheme.colors.secondary
+    val primary = AtelierTheme.colors.primary
 
     val transition = rememberInfiniteTransition(label = "laser")
     val laserPhase by transition.animateFloat(
@@ -1346,14 +1345,14 @@ internal fun Whiteboard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CognaraIcon("board", size = 18.dp, tint = primary)
                 Spacer(Modifier.width(8.dp))
-                Text("老师白板", style = MaterialTheme.typography.labelLarge)
+                Text("老师白板", style = AtelierTheme.text.labelLarge)
                 if (sequencerDriven) {
                     val total = actions.count { ActionEngine.isBoardAction(it) }
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "${minOf(revealCount, total)} / $total",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = AtelierTheme.text.bodySmall,
+                        color = AtelierTheme.colors.onSurfaceVariant,
                     )
                 }
             }
@@ -1475,7 +1474,7 @@ internal fun Whiteboard(
                             )
                             .size(12.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.error),
+                            .background(AtelierTheme.colors.error),
                     )
                 }
             }
@@ -1515,7 +1514,7 @@ internal fun DiscussionPanel(
     PaperCard {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("AI 同学讨论", style = MaterialTheme.typography.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
+                Text("AI 同学讨论", style = AtelierTheme.text.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
                 AtelierSecondaryButton(if (discussion.isEmpty()) "开始讨论" else "换一轮", "chat", onLoad, enabled = !busy)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -1523,17 +1522,17 @@ internal fun DiscussionPanel(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         AvatarBadge(mate.name, 42.dp)
                         Spacer(Modifier.height(4.dp))
-                        Text(mate.name, style = MaterialTheme.typography.labelMedium, color = t.ink)
+                        Text(mate.name, style = AtelierTheme.text.labelMedium, color = t.ink)
                     }
                 }
             }
             raisedHand?.let { (name, line) -> ChatBubble(name = "$name 举手", text = line, mine = false) }
             AtelierSwitchRow("同学随机举手", "讨论时同学会随机提问互动", handsOn) { handsOn = it }
             if (discussion.isEmpty()) {
-                Text("小满爱追问、阿澈爱举反例、团团爱联系生活。点「开始讨论」听听他们的想法。", style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                Text("小满爱追问、阿澈爱举反例、团团爱联系生活。点「开始讨论」听听他们的想法。", style = AtelierTheme.text.bodySmall, color = t.softInk)
             } else {
                 discussion.forEach { (name, text) -> ChatBubble(name = name, text = text, mine = false) }
-                Text(if (fromModel) "由模型实时生成" else "本地脚本讨论", style = MaterialTheme.typography.labelSmall, color = t.softInk)
+                Text(if (fromModel) "由模型实时生成" else "本地脚本讨论", style = AtelierTheme.text.labelSmall, color = t.softInk)
             }
         }
     }
@@ -1556,34 +1555,34 @@ internal fun FinishedSummary(
                         CognaraIcon("check", size = 24.dp, tint = t.onAccent)
                     }
                     Spacer(Modifier.width(14.dp))
-                    Text("课堂完成", style = MaterialTheme.typography.headlineMedium, color = t.onAccentSoft)
+                    Text("课堂完成", style = AtelierTheme.text.headlineMedium, color = t.onAccentSoft)
                 }
                 Text(
                     "「${course.title}」共 ${course.scenes.size} 个场景。" +
                         (quizSummary?.let { "本次测验 ${it.first} / ${it.second}。" } ?: "") +
                         if (course.mastery > 0) "当前掌握度 ${course.mastery}%。" else "",
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = AtelierTheme.text.bodyLarge,
                     color = t.onAccentSoft,
                 )
                 if (course.studySeconds > 0) {
-                    Text("本课累计学习 ${formatStudyDuration(course.studySeconds)}", style = MaterialTheme.typography.bodySmall, color = t.onAccentSoft)
+                    Text("本课累计学习 ${formatStudyDuration(course.studySeconds)}", style = AtelierTheme.text.bodySmall, color = t.onAccentSoft)
                 }
             }
         }
-        Text("课后小结", style = MaterialTheme.typography.titleLarge, color = t.ink)
+        Text("课后小结", style = AtelierTheme.text.titleLarge, color = t.ink)
         course.scenes.forEachIndexed { index, scene ->
             Row(verticalAlignment = Alignment.Top) {
                 Box(
                     Modifier.size(28.dp).clip(CircleShape).background(t.accentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("${index + 1}", style = MaterialTheme.typography.labelMedium, color = t.onAccentSoft)
+                    Text("${index + 1}", style = AtelierTheme.text.labelMedium, color = t.onAccentSoft)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(scene.title, style = MaterialTheme.typography.titleMedium, color = t.ink)
+                    Text(scene.title, style = AtelierTheme.text.titleMedium, color = t.ink)
                     val point = scene.bullets.firstOrNull() ?: scene.body.take(60)
-                    if (point.isNotBlank()) Text(point, style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                    if (point.isNotBlank()) Text(point, style = AtelierTheme.text.bodySmall, color = t.softInk)
                 }
             }
         }

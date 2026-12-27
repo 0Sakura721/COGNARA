@@ -2,6 +2,7 @@ package com.cognara.app.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -22,16 +23,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.Role
@@ -52,7 +50,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -99,20 +97,20 @@ fun AtelierHeader(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     eyebrow,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = AtelierTheme.text.labelSmall,
                     color = t.accent,
                     letterSpacing = 1.4.sp,
                 )
             }
             Text(
                 title,
-                style = MaterialTheme.typography.headlineMedium,
+                style = AtelierTheme.text.headlineMedium,
                 color = t.ink,
             )
             if (subtitle.isNotBlank()) {
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = AtelierTheme.text.bodyMedium,
                     color = t.softInk,
                 )
             }
@@ -177,7 +175,7 @@ fun TintPill(
         }
         Text(
             text,
-            style = MaterialTheme.typography.labelMedium,
+            style = AtelierTheme.text.labelMedium,
             color = fg,
             maxLines = 1,
         )
@@ -193,14 +191,22 @@ fun AtelierIconButton(
     modifier: Modifier = Modifier,
     active: Boolean = false,
     dark: Boolean = false,
+    enabled: Boolean = true,
+    compact: Boolean = false,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
 ) {
     val t = cognaraTokens()
     val bg = when {
+        !enabled -> t.paper
+        containerColor != null -> containerColor
         dark -> t.accent
         active -> t.accentSoft
         else -> Color.Transparent
     }
     val fg = when {
+        !enabled -> t.softInk.copy(alpha = 0.55f)
+        contentColor != null -> contentColor
         dark -> t.onAccent
         active -> t.onAccentSoft
         else -> t.ink
@@ -210,8 +216,8 @@ fun AtelierIconButton(
     val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .size(48.dp)
-            .pressSpring(interactionSource = interactionSource, pressedScale = 0.9f)
+            .size(if (compact) 38.dp else 48.dp)
+            .pressSpring(interactionSource = interactionSource, enabled = enabled, pressedScale = 0.9f)
             .clip(CircleShape)
             .background(animatedBg)
             .semantics {
@@ -219,7 +225,11 @@ fun AtelierIconButton(
                 role = Role.Button
                 selected = active
             }
-            .clickable(interactionSource = interactionSource, indication = null) { onClick() },
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+            ) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         CognaraIcon(icon, size = 20.dp, tint = animatedFg)
@@ -265,13 +275,15 @@ fun AtelierPrimaryButton(
         }
         Text(
             text,
-            style = MaterialTheme.typography.titleSmall,
+            style = AtelierTheme.text.titleSmall,
             color = animatedFg,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
     }
 }
+
+enum class AtelierButtonShape { Rounded, Pill, Plain }
 
 @Composable
 fun AtelierSecondaryButton(
@@ -282,33 +294,51 @@ fun AtelierSecondaryButton(
     enabled: Boolean = true,
     active: Boolean = false,
     compact: Boolean = false,
+    shape: AtelierButtonShape = AtelierButtonShape.Rounded,
 ) {
     val t = cognaraTokens()
-    val bg = if (active) t.accentSoft else t.card
-    val fg = if (!enabled) t.softInk else if (active) t.onAccentSoft else t.ink
-    val shape = RoundedCornerShape(14.dp)
+    val bg = when {
+        shape == AtelierButtonShape.Plain && !active -> Color.Transparent
+        active -> t.accentSoft
+        else -> t.card
+    }
+    val fg = if (!enabled) t.softInk.copy(alpha = 0.55f) else if (active) t.onAccentSoft else t.ink
+    val corner = when (shape) {
+        AtelierButtonShape.Rounded -> RoundedCornerShape(14.dp)
+        AtelierButtonShape.Pill -> RoundedCornerShape(50)
+        AtelierButtonShape.Plain -> RoundedCornerShape(50)
+    }
     val animatedBg by animateColorAsState(bg, tween(220), label = "secBg")
     val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = if (compact) 38.dp else 48.dp)
             .pressSpring(interactionSource = interactionSource, enabled = enabled)
-            .clip(shape)
+            .clip(corner)
             .background(animatedBg)
-            .border(1.dp, t.hairline, shape)
+            .then(
+                if (shape == AtelierButtonShape.Plain && !active) {
+                    Modifier
+                } else {
+                    Modifier.border(1.dp, if (active) t.accent.copy(alpha = 0.35f) else t.hairline, corner)
+                },
+            )
             .semantics { role = Role.Button }
             .clickable(interactionSource = interactionSource, indication = null, enabled = enabled) { onClick() }
-            .padding(horizontal = if (compact) 6.dp else 14.dp, vertical = 11.dp),
+            .padding(
+                horizontal = if (compact) 8.dp else if (shape == AtelierButtonShape.Pill) 12.dp else 16.dp,
+                vertical = if (compact) 8.dp else 12.dp,
+            ),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
             CognaraIcon(icon, size = if (compact) 15.dp else 16.dp, tint = fg)
-            Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
+            Spacer(Modifier.width(if (compact) 5.dp else 7.dp))
         }
         Text(
             text,
-            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            style = if (compact) AtelierTheme.text.labelMedium else AtelierTheme.text.labelLarge,
             color = fg,
             maxLines = 1,
             softWrap = false,
@@ -330,35 +360,46 @@ fun AtelierTextField(
     isError: Boolean = false,
 ) {
     val t = cognaraTokens()
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = modifier,
-        label = label?.let { { Text(it) } },
-        placeholder = { Text(placeholder) },
-        leadingIcon = leadingIcon?.let {
-            { CognaraIcon(it, size = 20.dp, tint = t.softInk) }
-        },
-        minLines = minLines,
-        maxLines = maxLines,
-        singleLine = singleLine,
-        isError = isError,
-        shape = RoundedCornerShape(16.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = t.card,
-            unfocusedContainerColor = t.card,
-            disabledContainerColor = t.card,
-            focusedTextColor = t.ink,
-            unfocusedTextColor = t.ink,
-            focusedPlaceholderColor = t.softInk,
-            unfocusedPlaceholderColor = t.softInk,
-            focusedBorderColor = t.accent,
-            unfocusedBorderColor = t.hairline,
-            focusedLabelColor = t.accent,
-            unfocusedLabelColor = t.softInk,
-            cursorColor = t.accent,
-        ),
-    )
+    val shape = RoundedCornerShape(14.dp)
+    val textStyle: TextStyle = AtelierTheme.text.bodyLarge.copy(color = t.ink)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (label != null) {
+            Text(label, style = AtelierTheme.text.labelMedium, color = t.softInk)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(t.card)
+                .border(1.dp, if (isError) AtelierTheme.colors.error else t.hairline, shape)
+                .padding(horizontal = 14.dp, vertical = if (singleLine) 12.dp else 11.dp),
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+        ) {
+            if (leadingIcon != null) {
+                CognaraIcon(leadingIcon, size = 20.dp, tint = t.softInk)
+                Spacer(Modifier.width(10.dp))
+            }
+            Box(Modifier.weight(1f)) {
+                if (value.isEmpty()) {
+                    Text(
+                        placeholder,
+                        style = textStyle.copy(color = t.softInk),
+                        maxLines = if (singleLine) 1 else maxLines,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = textStyle,
+                    singleLine = singleLine,
+                    minLines = minLines,
+                    maxLines = maxLines,
+                    cursorBrush = SolidColor(t.accent),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -369,29 +410,59 @@ fun AtelierSwitchRow(
     onChange: (Boolean) -> Unit,
 ) {
     val t = cognaraTokens()
+    val fraction by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+        label = "switchFraction",
+    )
+    val track by animateColorAsState(
+        if (checked) t.accent else t.softInk.copy(alpha = 0.28f),
+        tween(200),
+        label = "switchTrack",
+    )
+    val thumb by animateColorAsState(
+        if (checked) t.onAccent else t.card,
+        tween(200),
+        label = "switchThumb",
+    )
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = t.ink)
+            Text(title, style = AtelierTheme.text.titleSmall, color = t.ink)
             if (subtitle.isNotBlank()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                Text(subtitle, style = AtelierTheme.text.bodySmall, color = t.softInk)
             }
         }
         Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = t.onAccent,
-                checkedTrackColor = t.accent,
-                uncheckedThumbColor = t.softInk,
-                uncheckedTrackColor = t.hairline,
-                uncheckedBorderColor = t.hairline,
-            ),
-            modifier = Modifier.semantics { contentDescription = title },
-        )
+        Box(
+            modifier = Modifier
+                .width(46.dp)
+                .height(28.dp)
+                .clip(RoundedCornerShape(50))
+                .background(track)
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = onChange,
+                )
+                .semantics { contentDescription = title },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            val thumbOffset by animateDpAsState(
+                targetValue = if (checked) 21.dp else 3.dp,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                label = "switchThumbOffset",
+            )
+            Box(
+                Modifier
+                    .padding(start = thumbOffset)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(thumb),
+            )
+        }
     }
 }
 
@@ -502,7 +573,7 @@ fun AtelierCoverArt(
                     .border(1.dp, t.hairline, RoundedCornerShape(6.dp))
                     .padding(horizontal = 7.dp, vertical = 3.dp),
             ) {
-                Text(typeLabel, style = MaterialTheme.typography.labelSmall, color = t.ink)
+                Text(typeLabel, style = AtelierTheme.text.labelSmall, color = t.ink)
             }
         }
     }

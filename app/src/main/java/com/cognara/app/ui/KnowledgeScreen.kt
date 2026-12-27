@@ -35,7 +35,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -382,7 +381,7 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                             }
                             Text(
                                 "支持 PDF / Word / PPT / Excel / EPUB / 文本；图片自动离线 OCR；音视频可用 Whisper 接口转写。",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AtelierTheme.text.bodySmall,
                                 color = t.softInk,
                             )
                         }
@@ -408,7 +407,7 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                                 .clickable { folderFilter = key }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
-                            Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) t.onAccent else t.ink)
+                            Text(label, style = AtelierTheme.text.labelMedium, color = if (active) t.onAccent else t.ink)
                         }
                     }
                 }
@@ -457,13 +456,13 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     doc.title.ifBlank { "未命名资料" },
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = AtelierTheme.text.titleMedium,
                                     color = t.ink,
                                     maxLines = 1,
                                 )
                                 Text(
                                     "${MaterialImport.displaySource(doc.source)} · ${dateFormat.format(Date(doc.updatedAt))}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AtelierTheme.text.bodySmall,
                                     color = t.softInk,
                                     maxLines = 1,
                                 )
@@ -474,7 +473,7 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                         if (doc.content.isNotBlank()) {
                             Text(
                                 doc.content,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = AtelierTheme.text.bodyMedium,
                                 color = t.softInk,
                                 maxLines = 2,
                             )
@@ -590,15 +589,15 @@ private fun DocEditorDialog(
                 if (mediaKind == MaterialImport.MediaKind.IMAGE) {
                     Text(
                         "上方是 OCR 识别或手动转录的图中文字，可直接修正；@引用时这段文本会进入生成材料。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = AtelierTheme.text.bodySmall,
+                        color = AtelierTheme.colors.onSurfaceVariant,
                     )
                 }
                 if (initial != null && initial.source.isNotBlank()) {
                     Text(
                         "来源：${MaterialImport.displaySource(initial.source)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = AtelierTheme.text.bodySmall,
+                        color = AtelierTheme.colors.onSurfaceVariant,
                     )
                 }
             }
@@ -642,14 +641,14 @@ fun KnowledgePicker(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "引用资料（已选 ${selectedIds.size}）",
-                style = MaterialTheme.typography.titleSmall,
+                style = AtelierTheme.text.titleSmall,
                 color = t.ink,
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = onOpenKnowledge) { Text("管理资料室") }
         }
         if (docs.isEmpty()) {
-            Text("资料室还没有资料，先去导入课文或笔记。", style = MaterialTheme.typography.bodySmall, color = t.softInk)
+            Text("资料室还没有资料，先去导入课文或笔记。", style = AtelierTheme.text.bodySmall, color = t.softInk)
         } else {
             docs.take(30).forEach { doc ->
                 val selected = doc.id in selectedIds
@@ -663,8 +662,8 @@ fun KnowledgePicker(
                 ) {
                     Checkbox(checked = selected, onCheckedChange = { onToggle(doc.id) })
                     Column(Modifier.weight(1f)) {
-                        Text(doc.title.ifBlank { "未命名资料" }, style = MaterialTheme.typography.bodyMedium, color = t.ink, maxLines = 1)
-                        Text("${doc.folder.ifBlank { "默认文件夹" }} · ${doc.content.length} 字", style = MaterialTheme.typography.bodySmall, color = t.softInk)
+                        Text(doc.title.ifBlank { "未命名资料" }, style = AtelierTheme.text.bodyMedium, color = t.ink, maxLines = 1)
+                        Text("${doc.folder.ifBlank { "默认文件夹" }} · ${doc.content.length} 字", style = AtelierTheme.text.bodySmall, color = t.softInk)
                     }
                 }
             }
@@ -769,10 +768,10 @@ private fun MediaThumbnail(doc: KnowledgeDoc, height: Int, fit: Boolean = false)
         Box(
             Modifier.fillMaxWidth().height(height.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(AtelierTheme.colors.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            CognaraIcon("image", size = 32.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            CognaraIcon("image", size = 32.dp, tint = AtelierTheme.colors.onSurfaceVariant)
         }
     }
 }
@@ -912,8 +911,8 @@ private fun MediaDocDialog(
                 if (file?.exists() != true) {
                     Text(
                         "存档文件已丢失（可能被清理），转录/笔记仍保留在下方。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
+                        style = AtelierTheme.text.bodyMedium,
+                        color = AtelierTheme.colors.error,
                     )
                 }
                 when (kind) {
@@ -922,8 +921,8 @@ private fun MediaDocDialog(
                         Text(
                             "下方是 OCR 识别或手动转录的图中文字，可直接修正；" +
                                 "@引用这份资料时这段文本会进入生成材料。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = AtelierTheme.text.bodySmall,
+                            color = AtelierTheme.colors.onSurfaceVariant,
                         )
                         OutlinedButton(
                             onClick = {
@@ -957,8 +956,8 @@ private fun MediaDocDialog(
                         ocrNote?.let { noteText ->
                             Text(
                                 noteText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = AtelierTheme.text.bodySmall,
+                                color = AtelierTheme.colors.onSurfaceVariant,
                             )
                         }
                         OutlinedTextField(
@@ -986,7 +985,7 @@ private fun MediaDocDialog(
                                 },
                                 modifier = Modifier.fillMaxWidth().height(210.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    .background(AtelierTheme.colors.surfaceVariant),
                             )
                         }
                         Row(
@@ -997,15 +996,15 @@ private fun MediaDocDialog(
                                 CognaraIcon(
                                     if (playing) "pause" else "play",
                                     size = 16.dp,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    tint = AtelierTheme.colors.onPrimary,
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (playing) "暂停" else "播放")
                             }
                             Text(
                                 "${formatTimestamp(positionMs)} / ${formatTimestamp(durationMs)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = AtelierTheme.text.bodyMedium,
+                                color = AtelierTheme.colors.onSurfaceVariant,
                             )
                             if (kind == MaterialImport.MediaKind.VIDEO && file?.exists() == true) {
                                 TextButton(
@@ -1041,14 +1040,14 @@ private fun MediaDocDialog(
                         Text(
                             "边听边把要点记成带时间戳的笔记；想自动转文字，回到导入区用「音视频转写」。" +
                                 "@引用这份资料时笔记会进入生成材料。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = AtelierTheme.text.bodySmall,
+                            color = AtelierTheme.colors.onSurfaceVariant,
                         )
                         if (content.isNotBlank()) {
                             Text(
                                 content,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = AtelierTheme.text.bodyMedium,
+                                color = AtelierTheme.colors.onSurfaceVariant,
                             )
                         }
                         OutlinedTextField(

@@ -13,7 +13,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -53,7 +52,7 @@ fun SceneEditorDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CognaraIcon("edit", size = 20.dp, tint = MaterialTheme.colorScheme.primary)
+                CognaraIcon("edit", size = 20.dp, tint = AtelierTheme.colors.primary)
                 Spacer(Modifier.width(8.dp))
                 Text("编辑场景 · ${scene.type.label}")
             }
@@ -124,8 +123,8 @@ fun SceneEditorDialog(
                 if (busy != null) {
                     Text(
                         busy ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = AtelierTheme.text.bodySmall,
+                        color = AtelierTheme.colors.onSurfaceVariant,
                         modifier = Modifier.padding(start = 2.dp),
                     )
                 }
