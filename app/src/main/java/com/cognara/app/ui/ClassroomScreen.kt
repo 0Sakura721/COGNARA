@@ -737,6 +737,32 @@ fun ClassroomScreen(
                         }
                         else -> {
                             val activeScene = scene
+                            // Subtitle placement: portrait gets its own strip
+                            // below the stage so it never covers slide content;
+                            // landscape keeps a compact translucent overlay.
+                            val subtitleStrip: @Composable (Modifier, Boolean) -> Unit =
+                                { stripModifier, overlay ->
+                                    if (subtitleOn && subtitleText.isNotBlank()) {
+                                        val spokenRange by tts.spokenRange.collectAsState()
+                                        SubtitleBar(
+                                            teacherName = settings.teacherName,
+                                            text = subtitleText,
+                                            playing = playback.playing,
+                                            speaking = ttsSpeaking,
+                                            overlay = overlay,
+                                            durationMillis = (
+                                                PlaybackRhythm.speakMillis(subtitleText) / speed
+                                                ).toLong().coerceAtLeast(900L),
+                                            spokenFraction = spokenRange
+                                                ?.takeIf { subtitleText.isNotEmpty() }
+                                                ?.let {
+                                                    (it.last.toFloat() / subtitleText.length)
+                                                        .coerceIn(0f, 1f)
+                                                },
+                                            modifier = stripModifier,
+                                        )
+                                    }
+                                }
                             val stage: @Composable (Modifier) -> Unit = { stageModifier ->
                                 Box(stageModifier) {
                                     // Scene transition: direction-aware slide
@@ -791,6 +817,7 @@ fun ClassroomScreen(
                                                     currentCourse, stageScene, correct, total,
                                                 )
                                             },
+                                            subtitleOverlay = landscape,
                                             onToggleMilestone = { milestoneIndex ->
                                                 val updatedScene = stageScene.copy(
                                                     milestones = stageScene.milestones
@@ -807,26 +834,14 @@ fun ClassroomScreen(
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
-                                    // Subtitle sits on the stage bottom edge,
-                                    // like the original classroom.
-                                    if (subtitleOn && subtitleText.isNotBlank()) {
-                                        val spokenRange by tts.spokenRange.collectAsState()
-                                        SubtitleBar(
-                                            teacherName = settings.teacherName,
-                                            text = subtitleText,
-                                            playing = playback.playing,
-                                            speaking = ttsSpeaking,
-                                            durationMillis = (
-                                                PlaybackRhythm.speakMillis(subtitleText) / speed
-                                                ).toLong().coerceAtLeast(900L),
-                                            spokenFraction = spokenRange
-                                                ?.takeIf { subtitleText.isNotEmpty() }
-                                                ?.let {
-                                                    (it.last.toFloat() / subtitleText.length)
-                                                        .coerceIn(0f, 1f)
-                                                },
-                                            modifier = Modifier.align(Alignment.BottomCenter)
+                                    // Landscape only: compact translucent subtitle
+                                    // over the stage bottom edge. Portrait renders
+                                    // subtitleStrip below the stage instead.
+                                    if (landscape) {
+                                        subtitleStrip(
+                                            Modifier.align(Alignment.BottomCenter)
                                                 .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            true,
                                         )
                                     }
                                 }
@@ -942,6 +957,12 @@ fun ClassroomScreen(
                                             )
                                         }
                                     }
+                                    subtitleStrip(
+                                        Modifier.fillMaxWidth()
+                                            .padding(horizontal = 12.dp)
+                                            .padding(bottom = 10.dp),
+                                        false,
+                                    )
                                     discussionPanel(
                                         Modifier.weight(1f).fillMaxWidth(),
                                     )
@@ -1059,7 +1080,7 @@ fun ClassroomScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AtelierSwitchRow("字幕", "舞台底部显示老师字幕", subtitleOn) {
+                    AtelierSwitchRow("字幕", "舞台下方显示老师字幕", subtitleOn) {
                         subtitleOverride = it
                     }
                     AtelierSwitchRow("老师白板", "在舞台上叠加白板板书", showBoard) {
@@ -1942,8 +1963,10 @@ private fun SlimParticipantColumn(
 }
 
 /**
- * Teacher subtitle overlaid on the stage bottom edge, original
- * position: teacher avatar plus a themed bubble with karaoke pacing.
+ * Teacher subtitle: portrait renders it as a standalone strip below
+ * the stage (never covering slide content); landscape passes
+ * [overlay] for a compact translucent bar on the stage bottom edge.
+ * Teacher avatar plus a themed bubble with karaoke pacing.
  * Progress prefers the real TTS word range ([spokenFraction]) and
  * falls back to the rhythm estimate; pausing freezes the fill.
  */
@@ -1956,6 +1979,7 @@ internal fun SubtitleBar(
     speaking: Boolean = false,
     durationMillis: Long = 3_000L,
     spokenFraction: Float? = null,
+    overlay: Boolean = false,
 ) {
     val t = cognaraTokens()
     var progress by remember(text) { mutableStateOf(0f) }
@@ -1990,13 +2014,16 @@ internal fun SubtitleBar(
                 translationY = (1f - enter.value) * 14f
             }
             .clip(RoundedCornerShape(16.dp))
-            .background(t.card.copy(alpha = 0.94f))
+            .background(t.card.copy(alpha = if (overlay) 0.78f else 0.96f))
             .border(1.dp, t.hairline, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(
+                horizontal = if (overlay) 10.dp else 12.dp,
+                vertical = if (overlay) 6.dp else 8.dp,
+            ),
         verticalAlignment = Alignment.Top,
     ) {
         PersonaAvatar(
-            teacherName, 34.dp,
+            teacherName, if (overlay) 26.dp else 34.dp,
             speaking = speaking || playing,
             teacher = true,
         )
@@ -2029,7 +2056,11 @@ internal fun SubtitleBar(
             KaraokeText(
                 text = text,
                 progress = shownProgress,
-                style = AtelierTheme.text.bodyMedium,
+                style = if (overlay) {
+                    AtelierTheme.text.bodySmall
+                } else {
+                    AtelierTheme.text.bodyMedium
+                },
                 spokenColor = t.ink,
                 currentColor = t.accent,
                 upcomingColor = t.softInk,
@@ -2404,6 +2435,7 @@ private fun StageCard(
     quizPrompt: String? = null,
     summaryCard: String? = null,
     discussionTopic: String? = null,
+    subtitleOverlay: Boolean = false,
     onQuizSubmit: (Int, Int) -> Unit,
     onToggleMilestone: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -2471,8 +2503,12 @@ private fun StageCard(
                             ActionCard(icon = "sparkles", title = "本页总结", text = it)
                         }
                     }
-                    // Room for the subtitle overlay at the stage bottom.
-                    Spacer(Modifier.height(52.dp))
+                    // Room for the landscape subtitle overlay only; in
+                    // portrait the subtitle lives below the stage, so the
+                    // slide keeps its full height.
+                    if (subtitleOverlay) {
+                        Spacer(Modifier.height(52.dp))
+                    }
                 }
                 if (arrows.isNotEmpty()) {
                     val arrowColor = AtelierTheme.colors.error
