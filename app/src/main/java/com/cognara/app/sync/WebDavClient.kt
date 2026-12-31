@@ -105,7 +105,9 @@ class WebDavClient {
         val call = http.newCall(request)
         activeCalls.add(call)
         val cancelHandle = currentCoroutineContext()[Job]
-            ?.invokeOnCancellation { runCatching { call.cancel() } }
+            ?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) runCatching { call.cancel() }
+        }
         try {
             call.execute().use { response ->
                 val success = WebDavErrors.isSuccess(response.code)
