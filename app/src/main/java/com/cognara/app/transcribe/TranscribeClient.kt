@@ -8,7 +8,12 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import com.cognara.app.net.readBodyLimited
+import com.cognara.app.net.redactCredentials
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -81,14 +86,15 @@ class TranscribeClient {
     ): TranscriptionResult = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) throw IOException("还没有填 API Key，无法调用转写接口")
         val effectiveModel = model.trim().ifBlank { DEFAULT_TRANSCRIBE_MODEL }
+        val safeFileName = TranscribeFormats.sanitizeFileName(fileName)
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart(
                 "file",
-                fileName,
+                safeFileName,
                 ProgressBody(
                     file,
-                    TranscribeFormats.mimeTypeOf(fileName),
+                    TranscribeFormats.mimeTypeOf(safeFileName),
                     onUploadProgress,
                 ),
             )
@@ -102,15 +108,28 @@ class TranscribeClient {
             .build()
         val call = http.newCall(request)
         activeCalls.add(call)
+        // 协程取消连带取消 OkHttp call，不等读超时。
+        val cancelHandle = currentCoroutineContext()[Job]
+            ?.invokeOnCancellation { runCatching { call.cancel() } }
         try {
             call.execute().use { response ->
-                val text = runCatching { response.body?.string().orEmpty() }
-                    .getOrDefault("")
                 if (!response.isSuccessful) {
-                    throw IOException(describeHttp(response.code, text))
+                    // 错误体只读 4KB detail。
+                    val detail = runCatching {
+                        readBodyLimited(response.body, 4L * 1024)
+                    }.getOrDefault("")
+                    throw IOException(describeHttp(response.code, detail))
                 }
+                // 转写响应限 8MB，超限抛中文异常而不是吃满内存。
+                val text = readBodyLimited(
+                    response.body,
+                    MAX_RESPONSE_BYTES,
+                    overflowMessage = "转写接口返回内容过大（超过 8MB 上限），已中止处理",
+                )
                 parseResult(text)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             if (call.isCanceled()) throw IOException("转写已取消")
             // Already-worded HTTP errors pass through; network ones map.
@@ -121,8 +140,14 @@ class TranscribeClient {
             }
             throw IOException(describeNetwork(e))
         } finally {
+            cancelHandle?.dispose()
             activeCalls.remove(call)
         }
+    }
+
+    companion object {
+        /** 转写响应体上限。 */
+        const val MAX_RESPONSE_BYTES: Long = 8L * 1024 * 1024
     }
 
     private fun parseResult(body: String): TranscriptionResult {
@@ -175,7 +200,7 @@ class TranscribeClient {
             code in 500..599 -> "转写服务商那边出错了（$code），稍后再试"
             else -> "转写接口返回 $code"
         }
-        val trimmed = detail.trim().take(200)
+        val trimmed = redactCredentials(detail).trim().take(200)
         return if (trimmed.isEmpty()) hint else "$hint：$trimmed"
     }
 

@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.cognara.app.net.ModelConfigValidator
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -83,21 +84,33 @@ class TranscribeEngine(
         when (decision) {
             is TranscribeDecision.Degrade -> degraded(fileName, info, decision.reason)
             TranscribeDecision.UseApi -> {
-                try {
-                    transcribeViaApi(
-                        uri, fileName, info, baseUrl, apiKey, model, onProgress,
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: IOException) {
-                    if (e.message == "转写已取消") throw e
+                // 入口先校验接口地址（含明文 http 拦截）：地址不合法
+                // 直接诚实降级，不把 Key 发去可疑地址。
+                val urlError = ModelConfigValidator.validateBaseUrl(baseUrl)
+                if (urlError != null) {
                     degraded(
-                        fileName,
-                        info,
-                        TranscribeDecider.degradeAfterApiFailure(
-                            e.message ?: "未知错误",
-                        ),
+                        fileName, info,
+                        TranscribeDecider.degradeAfterApiFailure(urlError),
                     )
+                } else {
+                    try {
+                        transcribeViaApi(
+                            uri, fileName, info, baseUrl, apiKey, model, onProgress,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // 不只 IOException：解析/拷贝/运行时异常一律降级
+                        // 骨架并保留原因，不让转写入口直接崩掉。
+                        if (e.message == "转写已取消") throw e
+                        degraded(
+                            fileName,
+                            info,
+                            TranscribeDecider.degradeAfterApiFailure(
+                                e.message ?: "未知错误",
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -113,10 +126,13 @@ class TranscribeEngine(
         onProgress: (TranscribeProgress) -> Unit,
     ): TranscribeOutcome {
         val effectiveModel = model.trim().ifBlank { DEFAULT_TRANSCRIBE_MODEL }
-        val tempFile = File(
-            context.cacheDir,
-            "transcribe-${System.currentTimeMillis()}." +
-                TranscribeFormats.extensionOf(fileName).ifBlank { "bin" },
+        // createTempFile 原子建唯一文件，避免同毫秒并发转写互相覆盖
+        // 或被预先放置的同名文件劫持；扩展名只留字母数字。
+        val safeExtension = TranscribeFormats.extensionOf(fileName)
+            .filter { it.isLetterOrDigit() }
+            .ifBlank { "bin" }
+        val tempFile = File.createTempFile(
+            "transcribe-", ".$safeExtension", context.cacheDir,
         )
         try {
             onProgress(TranscribeProgress("正在准备文件…", 0.1f))
@@ -138,7 +154,7 @@ class TranscribeEngine(
                 apiKey = apiKey,
                 model = effectiveModel,
                 file = tempFile,
-                fileName = fileName,
+                fileName = TranscribeFormats.sanitizeFileName(fileName),
                 onUploadProgress = { written, total ->
                     val fraction = if (total > 0) {
                         0.3f + 0.55f * (written.toFloat() / total.toFloat())

@@ -46,6 +46,24 @@ object TranscribeFormats {
 
     fun isVideo(fileName: String): Boolean =
         mimeTypeOf(fileName).startsWith("video/")
+
+    /**
+     * multipart 文件名清洗：去掉引号、换行与控制字符（会破坏
+     * Content-Disposition 头、甚至注入额外表单字段），路径分隔符
+     * 也换掉，只留纯文件名。清洗后为空则用兜底名。
+     */
+    fun sanitizeFileName(fileName: String): String {
+        val cleaned = fileName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .map { c ->
+                if (c == '"' || c == '\'' || c.isISOControl()) '_' else c
+            }
+            .joinToString("")
+            .trim()
+            .trim('.')
+        return cleaned.ifBlank { "audio.bin" }
+    }
 }
 
 /** 抽到的音轨信息（MediaExtractor / MediaMetadataRetriever），降级骨架用。 */
