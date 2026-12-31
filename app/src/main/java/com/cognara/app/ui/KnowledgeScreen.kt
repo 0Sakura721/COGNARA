@@ -50,7 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -123,9 +123,14 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
     // photo is being taken, and the pending id/path must survive or
     // the returned photo has nowhere to land.
     var pendingCamera by rememberSaveable(
-        saver = listSaver<Pair<String, String>?, String>(
-            save = { it?.let { pair -> listOf(pair.first, pair.second) } ?: emptyList() },
-            restore = { if (it.size == 2) it[0] to it[1] else null },
+        saver = Saver<Pair<String, String>?, ArrayList<String>>(
+            save = { value ->
+                value?.let { pair -> arrayListOf(pair.first, pair.second) }
+                    ?: arrayListOf()
+            },
+            restore = { saved ->
+                if (saved.size == 2) saved[0] to saved[1] else null
+            },
         ),
     ) { mutableStateOf<Pair<String, String>?>(null) }
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }

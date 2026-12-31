@@ -195,8 +195,8 @@ class TeacherTts(context: Context) {
             if (file.exists()) file.delete()
         }
         val utteranceId = "cognara-synth-" + UUID.randomUUID().toString()
-        val finished = withTimeoutOrNull(SYNTH_TIMEOUT_MS) {
-            suspendCancellableCoroutine { cont ->
+        val finished = withTimeoutOrNull<Boolean>(SYNTH_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Boolean> { cont ->
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) = Unit
                     override fun onDone(id: String?) {

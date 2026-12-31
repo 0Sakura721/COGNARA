@@ -47,7 +47,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -177,9 +177,11 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
     // not wipe the answers while keeping the submitted state.
     var selected by rememberSaveable(
         scene.id,
-        saver = listSaver<Map<String, Set<Int>>, String>(
+        saver = Saver<Map<String, Set<Int>>, ArrayList<String>>(
             save = { map ->
-                map.entries.map { (id, picks) -> id + "=" + picks.joinToString(",") }
+                ArrayList(
+                    map.entries.map { (id, picks) -> id + "=" + picks.joinToString(",") },
+                )
             },
             restore = { list ->
                 list.associate { entry ->
@@ -193,8 +195,10 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
     ) { mutableStateOf<Map<String, Set<Int>>>(emptyMap()) }
     var fills by rememberSaveable(
         scene.id,
-        saver = listSaver<Map<String, String>, String>(
-            save = { map -> map.entries.map { (id, text) -> id + "\u0001" + text } },
+        saver = Saver<Map<String, String>, ArrayList<String>>(
+            save = { map ->
+                ArrayList(map.entries.map { (id, text) -> id + "\u0001" + text })
+            },
             restore = { list ->
                 list.associate { entry ->
                     entry.substringBefore("\u0001") to entry.substringAfter("\u0001", "")
@@ -995,12 +999,16 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
     // half-finished game neither reshuffles nor double-reports.
     var rightOrder by rememberSaveable(
         scene.id,
-        saver = listSaver<List<Int>, Int>(save = { it }, restore = { it }),
+        saver = Saver<List<Int>, ArrayList<Int>>(
+            save = { ArrayList(it) }, restore = { it.toList() },
+        ),
     ) { mutableStateOf(pairs.indices.shuffled()) }
     var selectedLeft by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
     var matched by rememberSaveable(
         scene.id,
-        saver = listSaver<Set<Int>, Int>(save = { it.toList() }, restore = { it.toSet() }),
+        saver = Saver<Set<Int>, ArrayList<Int>>(
+            save = { ArrayList(it) }, restore = { it.toSet() },
+        ),
     ) { mutableStateOf<Set<Int>>(emptySet()) }
     var mistakes by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     var wrongRight by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
