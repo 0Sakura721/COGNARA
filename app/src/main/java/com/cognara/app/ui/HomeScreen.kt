@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -117,10 +117,12 @@ fun CoursesScreen(
             Column(Modifier.padding(horizontal = 20.dp).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 // 顶部品牌 + 档案切换胶囊
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    CognaraBrandMark(size = 46.dp, onDark = t.dark)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             "COGNARA · ATELIER",
-                            style = AtelierTheme.text.labelSmall,
+                            style = AtelierTheme.text.eyebrow,
                             color = t.accent,
                         )
                         Spacer(Modifier.height(4.dp))
@@ -165,7 +167,7 @@ fun CoursesScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TintPill("AI 互动课堂", icon = "sparkles")
+                            TintPill("AI 互动课堂", icon = "orbit")
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 if (courses.isEmpty()) "第一节课，从一个问题开始" else "${courses.size} 门课在你的书房",
@@ -256,7 +258,7 @@ fun CoursesScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            CognaraIcon(icon, size = 20.dp, tint = t.accent)
+                            AtelierIconTile(icon, size = 40.dp)
                             Text(label, style = AtelierTheme.text.labelMedium, color = t.ink)
                         }
                     }
@@ -283,7 +285,7 @@ fun CoursesScreen(
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CognaraIcon("folder", size = 18.dp, tint = t.accent)
+                    AtelierIconTile("folder", size = 36.dp)
                     Spacer(Modifier.width(10.dp))
                     Text("知识库资料", style = AtelierTheme.text.titleSmall, color = t.onAccentSoft)
                     Spacer(Modifier.width(6.dp))
@@ -318,13 +320,16 @@ fun CoursesScreen(
                         } else {
                             "换个关键词试试，或新建一堂课。"
                         },
+                        actionLabel = "新建一堂课",
+                        actionIcon = "sparkles",
+                        onAction = onCreate,
                     )
                 }
             }
         }
 
-        items(visible, key = { it.id }) { course ->
-            Box(Modifier.padding(horizontal = 20.dp)) {
+        itemsIndexed(visible, key = { _, it -> it.id }) { index, course ->
+            Box(Modifier.padding(horizontal = 20.dp).enterFade(index)) {
                 CourseCard(
                     course = course,
                     onOpen = { onOpenCourse(course) },
@@ -507,12 +512,7 @@ fun CourseCard(
                         )
                     }
                 }
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(50)),
-                    color = t.accent,
-                    trackColor = t.hairline,
-                )
+                AtelierProgressBar(progress = progress, height = 5.dp)
             }
         }
     }

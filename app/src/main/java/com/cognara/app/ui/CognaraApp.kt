@@ -8,7 +8,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedContent
@@ -47,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -153,12 +158,40 @@ fun CognaraApp(
         val systemDark = isSystemInDarkTheme()
         Box(
             Modifier.fillMaxSize()
-                .background(if (systemDark) Color(0xFF0C1320) else Color(0xFFF4F7FC)),
+                .background(
+                    Brush.verticalGradient(
+                        if (systemDark) {
+                            listOf(CognaraBrand.deep, CognaraBrand.deepSoft)
+                        } else {
+                            listOf(Color(0xFFF5F6FC), Color(0xFFE6E8FF))
+                        },
+                    ),
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator(
-                color = if (systemDark) Color(0xFF7DA6FF) else Color(0xFF1B56D6),
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CognaraBrandMark(size = 84.dp, onDark = systemDark)
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    "COGNARA",
+                    color = if (systemDark) Color.White else CognaraBrand.deep,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 4.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "正在点亮星环…",
+                    color = if (systemDark) CognaraBrand.lavender else Color(0xFF5B6284),
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(22.dp))
+                CircularProgressIndicator(
+                    color = if (systemDark) CognaraBrand.star else CognaraBrand.violet,
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
         }
         return
     }
@@ -175,11 +208,18 @@ fun CognaraApp(
                         targetState = route,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         transitionSpec = {
-                            (fadeIn(animationSpec = tween(200)) +
-                                slideInVertically(animationSpec = tween(200)) { it / 16 })
+                            val forward = when {
+                                targetState.courseId != null && initialState.courseId == null -> true
+                                targetState.courseId == null && initialState.courseId != null -> false
+                                else -> targetState.tab.ordinal >= initialState.tab.ordinal
+                            }
+                            val dir = if (forward) 1 else -1
+                            (fadeIn(animationSpec = tween(210)) +
+                                slideInHorizontally(animationSpec = tween(240)) { dir * it / 10 } +
+                                scaleIn(animationSpec = tween(240), initialScale = 0.985f))
                                 .togetherWith(
-                                    fadeOut(animationSpec = tween(140)) +
-                                        slideOutVertically(animationSpec = tween(140)) { -it / 24 },
+                                    fadeOut(animationSpec = tween(150)) +
+                                        slideOutHorizontally(animationSpec = tween(190)) { -dir * it / 14 },
                                 )
                         },
                         label = "routeTransition",
@@ -323,9 +363,32 @@ private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(t.card)
-                .border(1.dp, t.hairline, RoundedCornerShape(28.dp))
+                .shadow(
+                    if (t.dark) 10.dp else 14.dp,
+                    RoundedCornerShape(30.dp),
+                    clip = false,
+                    ambientColor = t.shadowTint,
+                    spotColor = t.shadowTint,
+                )
+                .clip(RoundedCornerShape(30.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            t.card.copy(alpha = if (t.dark) 0.92f else 0.94f),
+                            t.card.copy(alpha = if (t.dark) 0.82f else 0.86f),
+                        ),
+                    ),
+                )
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (t.dark) 0.20f else 0.75f),
+                            t.hairline,
+                        ),
+                    ),
+                    RoundedCornerShape(30.dp),
+                )
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
@@ -336,8 +399,18 @@ private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
                     Box(
                         modifier = Modifier
                             .size(54.dp)
+                            .shadow(8.dp, CircleShape, clip = false, ambientColor = t.shadowTint, spotColor = t.brandViolet.copy(alpha = 0.35f))
                             .clip(CircleShape)
-                            .background(if (selected) t.ink else t.accent)
+                            .background(
+                                Brush.linearGradient(
+                                    if (selected) {
+                                        listOf(t.brandViolet, t.accent)
+                                    } else {
+                                        listOf(CognaraBrand.blue, CognaraBrand.violet)
+                                    },
+                                ),
+                            )
+                            .border(1.5.dp, t.star.copy(alpha = if (selected) 0.9f else 0.45f), CircleShape)
                             .semantics {
                                 contentDescription = item.label
                                 role = Role.Tab
@@ -346,7 +419,7 @@ private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
                             .clickable { onSelect(item) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        CognaraIcon(item.icon, size = 24.dp, tint = t.onAccent)
+                        CognaraIcon(item.icon, size = 24.dp, tint = Color.White)
                     }
                 } else {
                     val pillBg by animateColorAsState(
@@ -366,7 +439,13 @@ private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
                             .weight(1f)
                             .heightIn(min = 54.dp)
                             .clip(RoundedCornerShape(18.dp))
-                            .background(pillBg)
+                            .background(
+                                if (selected) {
+                                    Brush.linearGradient(listOf(t.accentSoft, t.brandViolet.copy(alpha = if (t.dark) 0.34f else 0.16f)))
+                                } else {
+                                    Brush.linearGradient(listOf(pillBg, pillBg))
+                                },
+                            )
                             .semantics {
                                 contentDescription = item.label
                                 role = Role.Tab

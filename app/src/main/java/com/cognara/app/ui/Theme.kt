@@ -32,6 +32,22 @@ import androidx.core.view.WindowCompat
  * 保留 [CognaraTokens] 既有字段以兼容课堂、工作台、同步等深层组件，
  * 新旧字段在同一调色板内成对派生，确保浅色/深色绝不串色。
  */
+/**
+ * COGNARA 品牌星环色：深蓝夜空底、蓝紫渐变与星光点缀。
+ * 仅作品牌层（封面、品牌标记、主按钮渐变、空状态插画）使用，
+ * 五套主题预设各自的纸面/墨色体系保持独立，深浅不串色。
+ */
+object CognaraBrand {
+    val deep = Color(0xFF0A1030)
+    val deepSoft = Color(0xFF141B45)
+    val blue = Color(0xFF2E5BFF)
+    val violet = Color(0xFF7A4DFF)
+    val lavender = Color(0xFFB9A7FF)
+    val star = Color(0xFFFFD98A)
+    val starSoft = Color(0xFFFFEFC4)
+    val gradient: List<Color> get() = listOf(blue, violet)
+}
+
 data class CognaraTokens(
     val chatBackground: Color,
     val bubbleIn: Color,
@@ -65,6 +81,11 @@ data class CognaraTokens(
     val accentSoft: Color = primaryContainerFallback(card),
     val onAccentSoft: Color = sendButton,
     val warm: Color = secondaryFallback(card),
+    val brandDeep: Color = CognaraBrand.deep,
+    val brandViolet: Color = CognaraBrand.violet,
+    val star: Color = CognaraBrand.star,
+    val cardHighlight: Color = if (dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.65f),
+    val shadowTint: Color = if (dark) Color.Black.copy(alpha = 0.45f) else Color(0xFF1B2A5E).copy(alpha = 0.10f),
 )
 
 private fun primaryContainerFallback(card: Color): Color =
@@ -109,6 +130,9 @@ data class AtelierColors(
     val errorContainer: Color get() = fallback.errorContainer
     val onErrorContainer: Color get() = fallback.onErrorContainer
     val scrim: Color get() = Color.Black
+    val brandDeep: Color get() = tokens.brandDeep
+    val brandViolet: Color get() = tokens.brandViolet
+    val star: Color get() = tokens.star
 }
 
 /** Atelier 自有排版阶梯：标题用衬线体建立编辑感，正文保持无衬线易读。 */
@@ -117,7 +141,7 @@ object AtelierType {
     private val sans = FontFamily.SansSerif
 
     val displaySmall = TextStyle(
-        fontFamily = serif, fontSize = 34.sp, lineHeight = 42.sp,
+        fontFamily = serif, fontSize = 36.sp, lineHeight = 44.sp,
         fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp,
     )
     val headlineLarge = TextStyle(
@@ -162,18 +186,36 @@ object AtelierType {
         fontWeight = FontWeight.Medium, letterSpacing = 0.15.sp,
     )
     val labelSmall = TextStyle(
-        fontFamily = sans, fontSize = 10.sp, lineHeight = 14.sp,
-        fontWeight = FontWeight.Medium, letterSpacing = 0.7.sp,
+        fontFamily = sans, fontSize = 10.5.sp, lineHeight = 14.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = 0.9.sp,
+    )
+    val eyebrow = TextStyle(
+        fontFamily = sans, fontSize = 11.sp, lineHeight = 15.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp,
+    )
+    val statValue = TextStyle(
+        fontFamily = serif, fontSize = 24.sp, lineHeight = 30.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp,
     )
 }
 
 /** Atelier 间距阶梯：页面留白、区块节奏与卡片内边距。 */
 object AtelierSpace {
-    val gutter = 22.dp
-    val section = 26.dp
-    val card = 22.dp
+    val gutter = 20.dp
+    val section = 24.dp
+    val card = 20.dp
     val stack = 12.dp
     val hair = 8.dp
+    val tight = 4.dp
+    val loose = 32.dp
+}
+
+/** 全 App 统一圆角阶梯：卡片 20、内嵌块 14、胶囊全圆。 */
+object AtelierRadius {
+    val card = 20.dp
+    val inner = 14.dp
+    val chip = 10.dp
+    val sheet = 28.dp
 }
 
 private val LocalAtelierColors = staticCompositionLocalOf {
@@ -233,7 +275,7 @@ private fun tokensFrom(
     onSendButton = onAccent,
     divider = hairline,
     card = card,
-    heroColors = listOf(accent, warm),
+    heroColors = listOf(accent, CognaraBrand.violet),
     onHero = onAccent,
     dark = dark,
     paper = paper,
@@ -369,34 +411,34 @@ object ThemePresets {
     val all: List<ThemePreset> = listOf(
         ThemePreset(
             id = "COGNARA",
-            label = "学术蓝",
-            description = "雾白蓝纸面与深钴蓝，琥珀微光点缀（默认主题）",
+            label = "星环蓝紫",
+            description = "雾白纸面配蓝紫星环渐变，星光点缀（默认主题）",
             light = Spec(
-                paper = Color(0xFFF4F7FC),
+                paper = Color(0xFFF5F6FC),
                 card = Color(0xFFFFFFFF),
-                ink = Color(0xFF162338),
-                softInk = Color(0xFF5D6B82),
-                hairline = Color(0xFFE1E8F2),
-                accent = Color(0xFF1B56D6),
+                ink = Color(0xFF141A38),
+                softInk = Color(0xFF5B6284),
+                hairline = Color(0xFFE2E4F2),
+                accent = Color(0xFF2E4BE0),
                 onAccent = Color(0xFFF8FAFF),
-                accentSoft = Color(0xFFE3ECFF),
-                onAccentSoft = Color(0xFF123B9C),
-                warm = Color(0xFFD9822B),
-                bubbleOut = Color(0xFF1B56D6),
+                accentSoft = Color(0xFFE6E8FF),
+                onAccentSoft = Color(0xFF24349E),
+                warm = Color(0xFFB7791F),
+                bubbleOut = Color(0xFF2E4BE0),
                 onBubbleOut = Color(0xFFF8FAFF),
             ).palette(),
             dark = Spec(
-                paper = Color(0xFF0C1320),
-                card = Color(0xFF131C2D),
-                ink = Color(0xFFEAEFF8),
-                softInk = Color(0xFF97A6BF),
-                hairline = Color(0xFF22314A),
-                accent = Color(0xFF7DA6FF),
-                onAccent = Color(0xFF0A1D4F),
-                accentSoft = Color(0xFF19315E),
-                onAccentSoft = Color(0xFFD4E2FF),
-                warm = Color(0xFFF0B56B),
-                bubbleOut = Color(0xFF1B56D6),
+                paper = Color(0xFF0A1030),
+                card = Color(0xFF151B42),
+                ink = Color(0xFFEEF0FF),
+                softInk = Color(0xFF9AA3CC),
+                hairline = Color(0xFF272F63),
+                accent = Color(0xFF93A5FF),
+                onAccent = Color(0xFF0A1030),
+                accentSoft = Color(0xFF232B66),
+                onAccentSoft = Color(0xFFDCE2FF),
+                warm = Color(0xFFFFD98A),
+                bubbleOut = Color(0xFF3A55E8),
                 onBubbleOut = Color(0xFFF4F7FF),
             ).palette(),
         ),
@@ -568,9 +610,9 @@ private val AtelierTypography = Typography(
 )
 
 private val AtelierShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )

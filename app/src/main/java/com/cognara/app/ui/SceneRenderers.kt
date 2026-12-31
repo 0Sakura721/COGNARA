@@ -1,6 +1,20 @@
 package com.cognara.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -57,6 +71,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -70,6 +86,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,6 +124,34 @@ fun SceneTypeTag(scene: Scene) {
     TintPill(text = scene.type.label, icon = icon)
 }
 
+/** Slide layout picked from the content shape, OpenMAIC-style variety. */
+private enum class SlideLayout { TITLE, TWO_COLUMN, DATA_CARDS, QUOTE, STANDARD }
+
+private fun slideLayoutFor(scene: Scene): SlideLayout {
+    val body = scene.body.trim()
+    val bullets = scene.bullets.filter { it.isNotBlank() }
+    val quoteLike = body.startsWith("“") || body.startsWith("「") ||
+        body.startsWith("『") || (body.contains("——") && bullets.size <= 1)
+    if (quoteLike && body.isNotBlank()) return SlideLayout.QUOTE
+    val dataLike = bullets.count { bullet ->
+        bullet.length <= 26 && Regex("\\d+(\\.\\d+)?\\s*(%|％|倍|亿|万|个|次|年|秒|米|kg|g|℃)?")
+            .containsMatchIn(bullet)
+    }
+    if (bullets.size >= 2 && dataLike >= 2 && dataLike >= bullets.size - 1) {
+        return SlideLayout.DATA_CARDS
+    }
+    if (bullets.isEmpty() && scene.formula.isBlank() && body.length <= 90) {
+        return SlideLayout.TITLE
+    }
+    if (bullets.size == 1 && body.isBlank() && scene.formula.isBlank()) {
+        return SlideLayout.TITLE
+    }
+    if (bullets.size >= 4 && bullets.all { it.length <= 40 }) {
+        return SlideLayout.TWO_COLUMN
+    }
+    return SlideLayout.STANDARD
+}
+
 @Composable
 fun SlideScene(
     scene: Scene,
@@ -117,54 +162,427 @@ fun SlideScene(
     circleIndices: Set<Int> = emptySet(),
 ) {
     val t = cognaraTokens()
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (scene.body.isNotBlank()) {
-            Text(scene.body, style = AtelierTheme.text.bodyLarge, color = t.softInk)
-        }
-        scene.bullets.forEachIndexed { index, bullet ->
-            val highlighted = spotlightEnabled && index == spotlightIndex
-            val marked = index in highlightIndices
-            val targetBg = when {
-                marked -> t.warm.copy(alpha = 0.14f)
-                highlighted -> t.accentSoft
-                else -> t.paper
+    val layout = remember(scene.id, scene.body, scene.bullets, scene.formula) {
+        slideLayoutFor(scene)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        when (layout) {
+            SlideLayout.TITLE -> SlideTitlePage(scene)
+            SlideLayout.QUOTE -> SlideQuotePage(scene)
+            SlideLayout.DATA_CARDS -> {
+                if (scene.body.isNotBlank()) SlideLeadParagraph(scene.body)
+                SlideDataCards(scene, spotlightIndex, spotlightEnabled)
             }
-            val bulletBg by animateColorAsState(targetBg, tween(280), label = "bulletBg")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(bulletBg)
-                    .then(if (index in circleIndices) Modifier.border(2.dp, t.warm, RoundedCornerShape(14.dp)) else Modifier)
-                    .padding(horizontal = 14.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Box(
-                    Modifier.size(24.dp).clip(CircleShape).background(if (highlighted) t.accent else t.accentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("${index + 1}", color = if (highlighted) t.onAccent else t.onAccentSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(bullet, style = AtelierTheme.text.bodyLarge, color = t.ink)
-                    if (index in underlineIndices) {
-                        Box(Modifier.fillMaxWidth(0.85f).height(3.dp).padding(top = 4.dp).clip(RoundedCornerShape(50)).background(t.warm))
+            SlideLayout.TWO_COLUMN -> {
+                if (scene.body.isNotBlank()) SlideLeadParagraph(scene.body)
+                SlideTwoColumns(
+                    scene, spotlightIndex, spotlightEnabled,
+                    highlightIndices, underlineIndices, circleIndices,
+                )
+            }
+            SlideLayout.STANDARD -> {
+                if (scene.body.isNotBlank()) SlideLeadParagraph(scene.body)
+                scene.bullets.forEachIndexed { index, bullet ->
+                    StageEnter(
+                        key = scene.id to index,
+                        delayMillis = minOf(index * 55, 275),
+                    ) {
+                        SlideBulletRow(
+                            bullet = bullet,
+                            index = index,
+                            spotlighted = spotlightEnabled && index == spotlightIndex,
+                            dimmed = spotlightEnabled && spotlightIndex >= 0 &&
+                                index != spotlightIndex,
+                            marked = index in highlightIndices,
+                            underlined = index in underlineIndices,
+                            circled = index in circleIndices,
+                        )
                     }
                 }
             }
         }
         if (scene.formula.isNotBlank()) {
-            Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.accentSoft).padding(18.dp),
-            ) {
+            StageEnter(key = scene.id to "formula", delayMillis = 120) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(t.accentSoft)
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.width(4.dp).heightIn(min = 34.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(t.accent),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "公式",
+                            style = AtelierTheme.text.labelSmall,
+                            color = t.accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            scene.formula,
+                            style = AtelierTheme.text.titleLarge,
+                            fontFamily = FontFamily.Serif,
+                            color = t.onAccentSoft,
+                        )
+                    }
+                    CognaraIcon("spark", size = 20.dp, tint = t.accent)
+                }
+            }
+        }
+    }
+}
+
+/** Lead paragraph with an accent rule, like a slide's opening line. */
+@Composable
+private fun SlideLeadParagraph(body: String) {
+    val t = cognaraTokens()
+    Row(verticalAlignment = Alignment.Top) {
+        Box(
+            Modifier.width(4.dp).heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(50))
+                .background(t.accent),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            body,
+            style = AtelierTheme.text.bodyLarge,
+            color = t.softInk,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** Title page: big serif statement, accent rule, quiet backdrop rings. */
+@Composable
+private fun SlideTitlePage(scene: Scene) {
+    val t = cognaraTokens()
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(t.accentSoft.copy(alpha = 0.55f)),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            drawCircle(
+                t.accent.copy(alpha = 0.10f), size.minDimension * 0.42f,
+                Offset(size.width * 0.88f, size.height * 0.10f),
+            )
+            drawCircle(
+                t.accent.copy(alpha = 0.14f), size.minDimension * 0.26f,
+                Offset(size.width * 0.88f, size.height * 0.10f),
+                style = Stroke(width = 2f),
+            )
+            drawCircle(
+                t.warm.copy(alpha = 0.12f), size.minDimension * 0.20f,
+                Offset(size.width * 0.06f, size.height * 0.96f),
+            )
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 34.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            CognaraIcon("sparkles", size = 26.dp, tint = t.accent)
+            val statement = scene.body.ifBlank { scene.bullets.firstOrNull().orEmpty() }
+            if (statement.isNotBlank()) {
                 Text(
-                    scene.formula,
-                    style = AtelierTheme.text.titleLarge,
+                    statement,
+                    style = AtelierTheme.text.headlineMedium,
                     fontFamily = FontFamily.Serif,
-                    color = t.onAccentSoft,
+                    fontWeight = FontWeight.Bold,
+                    color = t.ink,
                 )
             }
+            Box(
+                Modifier.width(56.dp).height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(t.accent),
+            )
+            val rest = if (scene.body.isNotBlank()) scene.bullets else scene.bullets.drop(1)
+            rest.forEach { bullet ->
+                Text(
+                    bullet,
+                    style = AtelierTheme.text.bodyLarge,
+                    color = t.softInk,
+                )
+            }
+        }
+    }
+}
+
+/** Quote page: oversized quote mark, serif italic, attribution. */
+@Composable
+private fun SlideQuotePage(scene: Scene) {
+    val t = cognaraTokens()
+    val parts = scene.body.split("——", limit = 2)
+    val quote = parts[0].trim().trim('“', '”', '「', '」', '『', '』')
+    val attribution = parts.getOrNull(1)?.trim().orEmpty()
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(t.paper)
+            .border(1.dp, t.hairline, RoundedCornerShape(18.dp))
+            .padding(horizontal = 24.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            "“",
+            style = AtelierTheme.text.displaySmall,
+            fontFamily = FontFamily.Serif,
+            color = t.accent,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            quote,
+            style = AtelierTheme.text.headlineSmall,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            color = t.ink,
+        )
+        if (attribution.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.width(28.dp).height(2.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(t.warm),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(attribution, style = AtelierTheme.text.bodyMedium, color = t.softInk)
+            }
+        }
+        scene.bullets.forEach { bullet ->
+            Row(verticalAlignment = Alignment.Top) {
+                CognaraIcon("check", size = 16.dp, tint = t.accent)
+                Spacer(Modifier.width(8.dp))
+                Text(bullet, style = AtelierTheme.text.bodyMedium, color = t.softInk, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** Data cards: the number leads, the label explains, percent gets a bar. */
+@Composable
+private fun SlideDataCards(scene: Scene, spotlightIndex: Int, spotlightEnabled: Boolean) {
+    val t = cognaraTokens()
+    val numberRegex = remember {
+        Regex("\\d+(\\.\\d+)?\\s*(%|％|倍|亿|万|个|次|年|秒|米|kg|g|℃)?")
+    }
+    scene.bullets.chunked(2).forEachIndexed { rowIndex, row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            row.forEachIndexed { colIndex, bullet ->
+                val index = rowIndex * 2 + colIndex
+                val match = numberRegex.find(bullet)
+                val number = match?.value?.trim().orEmpty().ifBlank { "${index + 1}" }
+                val label = bullet.replace(number, "")
+                    .trim(' ', '：', ':', '，', ',', '、', '的')
+                    .ifBlank { bullet }
+                val percent = number.removeSuffix("%").removeSuffix("％")
+                    .toFloatOrNull()
+                    ?.takeIf { number.contains('%') || number.contains('％') }
+                val spotlighted = spotlightEnabled && index == spotlightIndex
+                val scale by animateFloatAsState(
+                    if (spotlighted) 1.03f else 1f,
+                    spring(dampingRatio = 0.7f, stiffness = 320f),
+                    label = "dataCardScale",
+                )
+                StageEnter(
+                    key = scene.id to index,
+                    delayMillis = minOf(index * 70, 280),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .graphicsLayer { scaleX = scale; scaleY = scale }
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (spotlighted) t.accentSoft else t.paper)
+                            .border(
+                                if (spotlighted) 2.dp else 1.dp,
+                                if (spotlighted) t.accent else t.hairline,
+                                RoundedCornerShape(16.dp),
+                            )
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            number,
+                            style = AtelierTheme.text.headlineMedium,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Bold,
+                            color = t.accent,
+                        )
+                        Text(label, style = AtelierTheme.text.bodyMedium, color = t.ink)
+                        if (percent != null) {
+                            val barFraction by animateFloatAsState(
+                                (percent / 100f).coerceIn(0f, 1f),
+                                tween(800, easing = FastOutSlowInEasing),
+                                label = "dataBar",
+                            )
+                            Box(
+                                Modifier.fillMaxWidth().height(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(t.hairline.copy(alpha = 0.6f)),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxWidth(barFraction).height(6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(t.accent),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (row.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+/** Two-column comparison / grid for four-plus short bullets. */
+@Composable
+private fun SlideTwoColumns(
+    scene: Scene,
+    spotlightIndex: Int,
+    spotlightEnabled: Boolean,
+    highlightIndices: Set<Int>,
+    underlineIndices: Set<Int>,
+    circleIndices: Set<Int>,
+) {
+    scene.bullets.chunked(2).forEachIndexed { rowIndex, row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            row.forEachIndexed { colIndex, bullet ->
+                val index = rowIndex * 2 + colIndex
+                StageEnter(
+                    key = scene.id to index,
+                    delayMillis = minOf(index * 55, 275),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    SlideBulletRow(
+                        bullet = bullet,
+                        index = index,
+                        spotlighted = spotlightEnabled && index == spotlightIndex,
+                        dimmed = spotlightEnabled && spotlightIndex >= 0 &&
+                            index != spotlightIndex,
+                        marked = index in highlightIndices,
+                        underlined = index in underlineIndices,
+                        circled = index in circleIndices,
+                    )
+                }
+            }
+            if (row.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+/**
+ * One bullet card. Spotlight lifts it (scale + accent border + glow
+ * ring) while siblings dim; highlight / underline / circle marks from
+ * stage actions animate in instead of snapping.
+ */
+@Composable
+private fun SlideBulletRow(
+    bullet: String,
+    index: Int,
+    spotlighted: Boolean,
+    dimmed: Boolean,
+    marked: Boolean,
+    underlined: Boolean,
+    circled: Boolean,
+) {
+    val t = cognaraTokens()
+    val targetBg = when {
+        marked -> t.warm.copy(alpha = 0.16f)
+        spotlighted -> t.accentSoft
+        else -> t.paper
+    }
+    val bulletBg by animateColorAsState(targetBg, tween(300), label = "bulletBg")
+    val rowAlpha by animateFloatAsState(
+        if (dimmed) 0.5f else 1f, tween(320), label = "bulletAlpha",
+    )
+    val rowScale by animateFloatAsState(
+        if (spotlighted) 1.02f else 1f,
+        spring(dampingRatio = 0.72f, stiffness = 340f),
+        label = "bulletScale",
+    )
+    val underlineFraction by animateFloatAsState(
+        if (underlined) 0.85f else 0f,
+        tween(520, easing = FastOutSlowInEasing),
+        label = "bulletUnderline",
+    )
+    // "概念：解释" bullets get a bold head so the card scans like a slide.
+    val headParts = bullet.split("：", ":", limit = 2)
+    val head = if (headParts.size == 2 && headParts[0].length in 2..14) {
+        headParts[0].trim()
+    } else {
+        null
+    }
+    val bodyText = if (head != null) headParts[1].trim() else bullet
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = rowAlpha
+                scaleX = rowScale
+                scaleY = rowScale
+            }
+            .clip(RoundedCornerShape(14.dp))
+            .background(bulletBg)
+            .border(
+                width = when {
+                    circled -> 2.dp
+                    spotlighted -> 2.dp
+                    else -> 1.dp
+                },
+                color = when {
+                    circled -> t.warm
+                    spotlighted -> t.accent
+                    else -> t.hairline.copy(alpha = 0.55f)
+                },
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            Modifier.size(26.dp).clip(CircleShape)
+                .background(if (spotlighted || marked) t.accent else t.accentSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (spotlighted) {
+                CognaraIcon("target", size = 15.dp, tint = t.onAccent)
+            } else {
+                Text(
+                    "${index + 1}",
+                    color = if (marked) t.onAccent else t.onAccentSoft,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (head != null) {
+                Text(
+                    head,
+                    style = AtelierTheme.text.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = t.ink,
+                )
+            }
+            Text(bodyText, style = AtelierTheme.text.bodyLarge, color = t.ink)
+            if (underlineFraction > 0.01f) {
+                Box(
+                    Modifier.fillMaxWidth(underlineFraction).height(3.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(t.warm),
+                )
+            }
+        }
+        if (circled) {
+            CognaraIcon("spark", size = 16.dp, tint = t.warm)
         }
     }
 }
@@ -201,89 +619,266 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
     var scoreCorrect by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     var scoreTotal by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     val score = scoreCorrect to scoreTotal
+    val t = cognaraTokens()
+    val answeredCount = scene.questions.count { q ->
+        if (q.kind.uppercase() == "FILL") {
+            fills[q.id]?.isNotBlank() == true
+        } else {
+            selected[q.id]?.isNotEmpty() == true
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
-        scene.questions.forEachIndexed { qi, question ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = cognaraTokens().card),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                modifier = Modifier.fillMaxWidth().flatCardBorder(),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "第 ${qi + 1} 题 · " + when (question.kind.uppercase()) {
-                            "MULTI" -> "多选"
-                            "JUDGE" -> "判断"
-                            "FILL" -> "填空"
-                            else -> "单选"
-                        },
-                        style = AtelierTheme.text.labelLarge,
-                        color = AtelierTheme.colors.primary,
-                    )
-                    Text(question.prompt, style = AtelierTheme.text.titleMedium)
-                    if (question.kind.uppercase() == "FILL") {
-                        OutlinedTextField(
-                            value = fills[question.id] ?: "",
-                            onValueChange = { fillsEncoded = encodeFills(fills + (question.id to it)) },
-                            label = { Text("你的答案") },
-                            singleLine = true,
-                            enabled = !submitted,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+        if (scene.questions.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CognaraIcon("quiz", size = 18.dp, tint = t.accent)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (submitted) {
+                        "已提交 · 答对 ${score.first} / ${score.second} 题"
                     } else {
-                        question.options.forEachIndexed { oi, option ->
-                            val isSelected = selected[question.id]?.contains(oi) == true
-                            val isAnswer = question.answer.contains(oi)
-                            Row(
-                                modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        when {
-                                            submitted && isAnswer -> AtelierTheme.colors.primaryContainer
-                                            submitted && isSelected && !isAnswer -> AtelierTheme.colors.error.copy(alpha = 0.18f)
-                                            isSelected -> AtelierTheme.colors.surfaceVariant
-                                            else -> Color.Transparent
-                                        },
-                                    )
-                                    .semantics {
-                                        contentDescription =
-                                            "选项 ${'A' + oi}：$option"
-                                        role = Role.RadioButton
-                                        this.selected = isSelected
-                                    }
-                                    .clickable(enabled = !submitted) {
-                                        val current = selected[question.id] ?: emptySet()
-                                        val next = if (question.kind.uppercase() == "MULTI") {
-                                            if (isSelected) current - oi else current + oi
-                                        } else setOf(oi)
-                                        selectedEncoded = encodeSelected(selected + (question.id to next))
-                                    }
-                                    .heightIn(min = 48.dp)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (question.kind.uppercase() == "MULTI") {
-                                    Checkbox(checked = isSelected, onCheckedChange = null, enabled = !submitted)
+                        "已答 $answeredCount / ${scene.questions.size} 题"
+                    },
+                    style = AtelierTheme.text.labelLarge,
+                    color = t.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!submitted && answeredCount == scene.questions.size) {
+                    TintPill("可以提交了", icon = "check")
+                }
+            }
+            LinearProgressCompat(
+                if (submitted && score.second > 0) {
+                    score.first.toFloat() / score.second
+                } else if (scene.questions.isEmpty()) {
+                    0f
+                } else {
+                    answeredCount.toFloat() / scene.questions.size
+                },
+            )
+        }
+        scene.questions.forEachIndexed { qi, question ->
+            val questionCorrect = submitted && QuizGrader.grade(
+                question, selected[question.id] ?: emptySet(), fills[question.id] ?: "",
+            )
+            StageEnter(key = scene.id to qi, delayMillis = minOf(qi * 60, 240)) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = t.card),
+                    shape = RoundedCornerShape(16.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .border(
+                            if (submitted) 2.dp else 1.dp,
+                            when {
+                                submitted && questionCorrect -> t.accent.copy(alpha = 0.55f)
+                                submitted -> AtelierTheme.colors.error.copy(alpha = 0.5f)
+                                else -> t.hairline
+                            },
+                            RoundedCornerShape(16.dp),
+                        ),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "第 ${qi + 1} 题 · " + when (question.kind.uppercase()) {
+                                    "MULTI" -> "多选"
+                                    "JUDGE" -> "判断"
+                                    "FILL" -> "填空"
+                                    else -> "单选"
+                                },
+                                style = AtelierTheme.text.labelLarge,
+                                color = t.accent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (submitted) {
+                                if (questionCorrect) {
+                                    PopCheck(trigger = true, size = 16.dp)
                                 } else {
-                                    RadioButton(selected = isSelected, onClick = null, enabled = !submitted)
+                                    Box(
+                                        Modifier.size(26.dp).clip(CircleShape)
+                                            .background(AtelierTheme.colors.error),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CognaraIcon(
+                                            "close", size = 14.dp,
+                                            tint = AtelierTheme.colors.onError,
+                                        )
+                                    }
                                 }
-                                Text("${'A' + oi}. $option", style = AtelierTheme.text.bodyLarge)
                             }
                         }
-                    }
-                    if (submitted) {
-                        val correct = QuizGrader.grade(
-                            question, selected[question.id] ?: emptySet(), fills[question.id] ?: "",
-                        )
-                        Text(
-                            if (correct) "回答正确" else "回答不正确",
-                            color = if (correct) AtelierTheme.colors.primary else AtelierTheme.colors.error,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        if (question.explanation.isNotBlank()) {
-                            Text("解析：${question.explanation}", style = AtelierTheme.text.bodyMedium)
+                        Text(question.prompt, style = AtelierTheme.text.titleMedium, color = t.ink)
+                        if (question.kind.uppercase() == "FILL") {
+                            OutlinedTextField(
+                                value = fills[question.id] ?: "",
+                                onValueChange = { fillsEncoded = encodeFills(fills + (question.id to it)) },
+                                label = { Text("你的答案") },
+                                singleLine = true,
+                                enabled = !submitted,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (submitted && !questionCorrect && question.fillAnswer.isNotBlank()) {
+                                Text(
+                                    "参考答案：${question.fillAnswer}",
+                                    style = AtelierTheme.text.bodyMedium,
+                                    color = t.accent,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        } else {
+                            question.options.forEachIndexed { oi, option ->
+                                val isSelected = selected[question.id]?.contains(oi) == true
+                                val isAnswer = question.answer.contains(oi)
+                                val wrongPick = submitted && isSelected && !isAnswer
+                                val targetBg = when {
+                                    submitted && isAnswer -> t.accentSoft
+                                    wrongPick -> AtelierTheme.colors.error.copy(alpha = 0.14f)
+                                    isSelected -> t.accentSoft.copy(alpha = 0.6f)
+                                    else -> t.paper
+                                }
+                                val optionBg by animateColorAsState(
+                                    targetBg, tween(300), label = "optionBg",
+                                )
+                                val optionScale by animateFloatAsState(
+                                    if (isSelected && !submitted) 1.015f else 1f,
+                                    spring(dampingRatio = 0.7f, stiffness = 380f),
+                                    label = "optionScale",
+                                )
+                                ShakeBox(trigger = if (wrongPick) 1 else 0) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth()
+                                            .graphicsLayer {
+                                                scaleX = optionScale
+                                                scaleY = optionScale
+                                            }
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(optionBg)
+                                            .border(
+                                                if (isSelected || (submitted && isAnswer)) 2.dp else 1.dp,
+                                                when {
+                                                    submitted && isAnswer -> t.accent
+                                                    wrongPick -> AtelierTheme.colors.error
+                                                    isSelected -> t.accent.copy(alpha = 0.6f)
+                                                    else -> t.hairline.copy(alpha = 0.6f)
+                                                },
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                            .semantics {
+                                                contentDescription =
+                                                    "选项 ${'A' + oi}：$option" + when {
+                                                        submitted && isAnswer -> "，正确答案"
+                                                        wrongPick -> "，你选的，不正确"
+                                                        else -> ""
+                                                    }
+                                                role = Role.RadioButton
+                                                this.selected = isSelected
+                                            }
+                                            .clickable(enabled = !submitted) {
+                                                val current = selected[question.id] ?: emptySet()
+                                                val next = if (question.kind.uppercase() == "MULTI") {
+                                                    if (isSelected) current - oi else current + oi
+                                                } else setOf(oi)
+                                                selectedEncoded = encodeSelected(selected + (question.id to next))
+                                            }
+                                            .heightIn(min = 52.dp)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            Modifier.size(30.dp).clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        submitted && isAnswer -> t.accent
+                                                        wrongPick -> AtelierTheme.colors.error
+                                                        isSelected -> t.accent
+                                                        else -> t.accentSoft
+                                                    },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                "${'A' + oi}",
+                                                color = if (isSelected || (submitted && isAnswer)) {
+                                                    t.onAccent
+                                                } else {
+                                                    t.onAccentSoft
+                                                },
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            option,
+                                            style = AtelierTheme.text.bodyLarge,
+                                            color = t.ink,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (question.kind.uppercase() == "MULTI") {
+                                            Checkbox(checked = isSelected, onCheckedChange = null, enabled = !submitted)
+                                        }
+                                        if (submitted && isAnswer) {
+                                            PopCheck(trigger = true, size = 15.dp)
+                                        } else if (wrongPick) {
+                                            CognaraIcon(
+                                                "close", size = 18.dp,
+                                                tint = AtelierTheme.colors.error,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = submitted,
+                            enter = expandVertically(tween(360, easing = FastOutSlowInEasing)) +
+                                fadeIn(tween(300)),
+                            exit = shrinkVertically(tween(220)) + fadeOut(tween(180)),
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (questionCorrect) {
+                                            t.accentSoft.copy(alpha = 0.65f)
+                                        } else {
+                                            AtelierTheme.colors.error.copy(alpha = 0.09f)
+                                        },
+                                    )
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CognaraIcon(
+                                        if (questionCorrect) "sparkles" else "search",
+                                        size = 16.dp,
+                                        tint = if (questionCorrect) {
+                                            t.accent
+                                        } else {
+                                            AtelierTheme.colors.error
+                                        },
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (questionCorrect) "回答正确，漂亮！" else "这题没答对，看解析",
+                                        color = if (questionCorrect) {
+                                            t.accent
+                                        } else {
+                                            AtelierTheme.colors.error
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                        style = AtelierTheme.text.bodyMedium,
+                                    )
+                                }
+                                if (question.explanation.isNotBlank()) {
+                                    Text(
+                                        "解析：${question.explanation}",
+                                        style = AtelierTheme.text.bodyMedium,
+                                        color = t.ink,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -301,18 +896,80 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                     submitted = true
                     onSubmit(result.first, result.second)
                 },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("提交测验") }
-        } else {
-            Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.secondaryContainer)) {
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                CognaraIcon("send", size = 17.dp, tint = AtelierTheme.colors.onPrimary)
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    "得分 ${score.first} / ${score.second}，已记入复习记录。",
-                    modifier = Modifier.padding(16.dp),
-                    style = AtelierTheme.text.titleMedium,
-                    color = AtelierTheme.colors.onSecondaryContainer,
+                    if (answeredCount < scene.questions.size) {
+                        "提交测验（还有 ${scene.questions.size - answeredCount} 题没答）"
+                    } else {
+                        "提交测验"
+                    },
                 )
             }
-            Button(onClick = { submitted = false }, modifier = Modifier.fillMaxWidth()) { Text("再做一次") }
+        } else {
+            Box {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = t.accentSoft),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        ScoreRing(
+                            fraction = if (score.second > 0) {
+                                score.first.toFloat() / score.second
+                            } else {
+                                0f
+                            },
+                            centerText = "${score.first}/${score.second}",
+                            subText = "答对",
+                            size = 92.dp,
+                        )
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                when {
+                                    score.second > 0 && score.first == score.second ->
+                                        "全对！这一页完全掌握了"
+                                    score.second > 0 && score.first * 2 >= score.second ->
+                                        "不错，错题解析再看一遍"
+                                    else -> "别灰心，回到讲解再学一遍"
+                                },
+                                style = AtelierTheme.text.titleMedium,
+                                color = t.onAccentSoft,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "得分已记入复习记录，错题会进入错题本。",
+                                style = AtelierTheme.text.bodySmall,
+                                color = t.onAccentSoft,
+                            )
+                        }
+                    }
+                }
+                if (score.second > 0 && score.first == score.second) {
+                    ConfettiBurst(
+                        trigger = "quiz-perfect-${scene.id}",
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+            }
+            Button(
+                onClick = { submitted = false },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                CognaraIcon("refresh", size = 17.dp, tint = AtelierTheme.colors.onPrimary)
+                Spacer(Modifier.width(8.dp))
+                Text("再做一次")
+            }
         }
     }
 }
@@ -371,11 +1028,71 @@ private fun SimCard(content: @Composable () -> Unit) {
 
 @Composable
 private fun ParamSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, format: String, onChange: (Float) -> Unit) {
+    val t = cognaraTokens()
+    var dragging by remember { mutableStateOf(false) }
+    val chipScale by animateFloatAsState(
+        if (dragging) 1.12f else 1f,
+        spring(dampingRatio = 0.6f, stiffness = 400f),
+        label = "sliderChip",
+    )
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, modifier = Modifier.width(86.dp), style = AtelierTheme.text.bodyMedium)
-        Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.weight(1f))
-        Text(String.format(format, value), modifier = Modifier.width(52.dp), style = AtelierTheme.text.bodyMedium)
+        Text(label, modifier = Modifier.width(86.dp), style = AtelierTheme.text.bodyMedium, color = t.ink)
+        Slider(
+            value = value,
+            onValueChange = { dragging = true; onChange(it) },
+            onValueChangeFinished = { dragging = false },
+            valueRange = range,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            Modifier.width(58.dp)
+                .graphicsLayer { scaleX = chipScale; scaleY = chipScale }
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (dragging) t.accent else t.accentSoft)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                String.format(format, value),
+                style = AtelierTheme.text.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (dragging) t.onAccent else t.onAccentSoft,
+                maxLines = 1,
+            )
+        }
     }
+}
+
+/**
+ * Display-side smoothing for sim parameters: the slider thumb tracks
+ * the finger 1:1 (zero latency), while the drawn curve eases to the
+ * new value on a stiff spring so parameter changes glide instead of
+ * teleporting.
+ */
+@Composable
+private fun smoothed(value: Float): Float {
+    val animated by animateFloatAsState(
+        value,
+        spring(dampingRatio = 0.92f, stiffness = 420f),
+        label = "simParam",
+    )
+    return animated
+}
+
+/** Looping 0..1 phase for sim motion (ball flight, wave travel...). */
+@Composable
+private fun framePhase(periodMillis: Long): Float {
+    var phase by remember(periodMillis) { mutableFloatStateOf(0f) }
+    LaunchedEffect(periodMillis) {
+        var last = withFrameMillis { it }
+        while (true) {
+            val now = withFrameMillis { it }
+            val dt = (now - last).coerceIn(0L, 64L)
+            last = now
+            phase = (phase + dt.toFloat() / periodMillis.toFloat()) % 1f
+        }
+    }
+    return phase
 }
 
 @Composable
@@ -383,6 +1100,9 @@ private fun FunctionSim() {
     var a by remember { mutableFloatStateOf(1f) }
     var b by remember { mutableFloatStateOf(0f) }
     var c by remember { mutableFloatStateOf(0f) }
+    val sa = smoothed(a)
+    val sb = smoothed(b)
+    val sc = smoothed(c)
     val curve = AtelierTheme.colors.primary
     val axis = AtelierTheme.colors.outline
     val accent = AtelierTheme.colors.secondary
@@ -399,19 +1119,21 @@ private fun FunctionSim() {
             var started = false
             var x = -xRange
             while (x <= xRange) {
-                val y = a * x * x + b * x + c
+                val y = sa * x * x + sb * x + sc
                 if (y in -yRange..yRange) {
                     if (!started) { path.moveTo(px(x), py(y)); started = true }
                     else path.lineTo(px(x), py(y))
                 } else started = false
                 x += 0.05f
             }
-            drawPath(path, curve, style = Stroke(width = 5f))
-            if (a != 0f) {
-                val hx = -b / (2 * a)
-                val hy = a * hx * hx + b * hx + c
+            drawPath(path, curve, style = Stroke(width = 5f, cap = StrokeCap.Round))
+            if (sa != 0f) {
+                val hx = -sb / (2 * sa)
+                val hy = sa * hx * hx + sb * hx + sc
                 if (hx in -xRange..xRange && hy in -yRange..yRange) {
+                    drawCircle(accent.copy(alpha = 0.22f), 20f, Offset(px(hx), py(hy)))
                     drawCircle(accent, 10f, Offset(px(hx), py(hy)))
+                    drawCircle(Color.White, 4f, Offset(px(hx), py(hy)))
                 }
             }
         }
@@ -434,9 +1156,12 @@ private fun ProjectileSim() {
     val axis = AtelierTheme.colors.outline
     val accent = AtelierTheme.colors.secondary
     val g = 9.8f
-    val rad = angle * PI.toFloat() / 180f
-    val range = speed * speed * sin(2 * rad) / g
-    val maxHeight = (speed * sin(rad)).pow(2) / (2 * g)
+    val displaySpeed = smoothed(speed)
+    val displayAngle = smoothed(angle)
+    val rad = displayAngle * PI.toFloat() / 180f
+    val range = displaySpeed * displaySpeed * sin(2 * rad) / g
+    val maxHeight = (displaySpeed * sin(rad)).pow(2) / (2 * g)
+    val flightPhase = framePhase(2600L)
     SimCard {
         Text("抛体运动（g = 9.8 m/s²）", style = AtelierTheme.text.titleMedium)
         Canvas(Modifier.fillMaxWidth().height(220.dp)) {
@@ -446,18 +1171,36 @@ private fun ProjectileSim() {
             fun py(y: Float) = size.height - y / maxY * size.height
             drawLine(axis, Offset(0f, py(0f)), Offset(size.width, py(0f)), 3f)
             val path = Path()
-            val totalTime = 2 * speed * sin(rad) / g
+            val totalTime = 2 * displaySpeed * sin(rad) / g
             var i = 0
             while (i <= 60) {
                 val t = totalTime * i / 60f
-                val x = speed * cos(rad) * t
-                val y = speed * sin(rad) * t - 0.5f * g * t * t
+                val x = displaySpeed * cos(rad) * t
+                val y = displaySpeed * sin(rad) * t - 0.5f * g * t * t
                 if (i == 0) path.moveTo(px(x), py(y.coerceAtLeast(0f)))
                 else path.lineTo(px(x), py(y.coerceAtLeast(0f)))
                 i++
             }
-            drawPath(path, curve, style = Stroke(width = 5f))
+            drawPath(path, curve, style = Stroke(width = 5f, cap = StrokeCap.Round))
             drawCircle(accent, 9f, Offset(px(range), py(0f)))
+            // The ball flies the trajectory on a loop, trail fading behind.
+            val ballT = totalTime * flightPhase
+            for (trail in 5 downTo 0) {
+                val tt = (ballT - trail * totalTime * 0.022f).coerceAtLeast(0f)
+                val bx = displaySpeed * cos(rad) * tt
+                val by = (displaySpeed * sin(rad) * tt - 0.5f * g * tt * tt)
+                    .coerceAtLeast(0f)
+                drawCircle(
+                    accent.copy(alpha = 0.16f + 0.16f * (5 - trail)),
+                    if (trail == 0) 13f else 8f,
+                    Offset(px(bx), py(by)),
+                )
+            }
+            drawCircle(Color.White, 4.5f, Offset(
+                px(displaySpeed * cos(rad) * ballT),
+                py((displaySpeed * sin(rad) * ballT - 0.5f * g * ballT * ballT)
+                    .coerceAtLeast(0f)),
+            ))
         }
         Text("射程 %.1f 米 · 最高点 %.1f 米".format(range, maxHeight), style = AtelierTheme.text.bodyMedium)
         ParamSlider("初速度", speed, 5f..40f, "%.0f") { speed = it }
@@ -471,13 +1214,14 @@ private fun ProbabilitySim() {
     var p by remember { mutableFloatStateOf(0.5f) }
     val bar = AtelierTheme.colors.primary
     val axis = AtelierTheme.colors.outline
+    val displayP = smoothed(p)
     val trials = n.toInt().coerceIn(2, 30)
     fun binom(nn: Int, kk: Int): Double {
         var result = 1.0
         for (i in 1..kk) result = result * (nn - kk + i) / i
         return result
     }
-    val probs = (0..trials).map { k -> binom(trials, k) * p.toDouble().pow(k) * (1 - p).toDouble().pow(trials - k) }
+    val probs = (0..trials).map { k -> binom(trials, k) * displayP.toDouble().pow(k) * (1 - displayP).toDouble().pow(trials - k) }
     val maxProb = probs.maxOrNull() ?: 1.0
     SimCard {
         Text("二项分布 B(n, p)：成功次数的概率", style = AtelierTheme.text.titleMedium)
@@ -486,15 +1230,16 @@ private fun ProbabilitySim() {
             val slot = size.width / (trials + 1)
             probs.forEachIndexed { k, prob ->
                 val barHeight = (prob / maxProb).toFloat() * (size.height - 30f)
-                drawRect(
+                drawRoundRect(
                     bar,
                     topLeft = Offset(k * slot + slot * 0.18f, size.height - 4f - barHeight),
                     size = androidx.compose.ui.geometry.Size(slot * 0.64f, barHeight),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
                 )
             }
         }
         Text(
-            "期望 np = %.2f · 最可能成功 %d 次".format(trials * p, probs.indices.maxByOrNull { probs[it] } ?: 0),
+            "期望 np = %.2f · 最可能成功 %d 次".format(trials * displayP, probs.indices.maxByOrNull { probs[it] } ?: 0),
             style = AtelierTheme.text.bodyMedium,
         )
         ParamSlider("次数 n", n, 2f..30f, "%.0f") { n = it }
@@ -508,16 +1253,40 @@ private fun PendulumSim() {
     var angle by remember { mutableFloatStateOf(30f) }
     val line = AtelierTheme.colors.primary
     val accent = AtelierTheme.colors.secondary
-    val period = 2 * PI * sqrt(length / 9.8f)
+    val displayLength = smoothed(length)
+    val period = 2 * PI * sqrt(displayLength / 9.8f)
+    // The bob actually swings with its real period; the angle slider
+    // sets the amplitude.
+    var swingTime by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var last = withFrameMillis { it }
+        while (true) {
+            val now = withFrameMillis { it }
+            swingTime += (now - last).coerceIn(0L, 64L) / 1000f
+            last = now
+        }
+    }
+    val swingAngle = angle * cos(2f * PI.toFloat() * swingTime / period.toFloat())
     SimCard {
         Text("单摆：周期只与摆长有关", style = AtelierTheme.text.titleMedium)
         Canvas(Modifier.fillMaxWidth().height(220.dp)) {
             val pivot = Offset(size.width / 2, 24f)
-            val lenPx = size.height * 0.72f * (0.5f + length / 4f)
-            val rad = angle * PI.toFloat() / 180f
+            val lenPx = size.height * 0.72f * (0.5f + displayLength / 4f)
+            // faint arc showing the swing path
+            drawArc(
+                accent.copy(alpha = 0.25f),
+                startAngle = 90f - angle, sweepAngle = 2f * angle,
+                useCenter = false,
+                topLeft = Offset(pivot.x - lenPx, pivot.y - lenPx),
+                size = androidx.compose.ui.geometry.Size(lenPx * 2f, lenPx * 2f),
+                style = Stroke(width = 2.5f, cap = StrokeCap.Round),
+            )
+            val rad = swingAngle * PI.toFloat() / 180f
             val bob = Offset(pivot.x + lenPx * sin(rad), pivot.y + lenPx * cos(rad))
-            drawLine(line, pivot, bob, 4f)
+            drawLine(line, pivot, bob, 4f, cap = StrokeCap.Round)
+            drawCircle(accent.copy(alpha = 0.2f), 30f, bob)
             drawCircle(accent, 20f, bob)
+            drawCircle(Color.White.copy(alpha = 0.75f), 6f, Offset(bob.x - 6f, bob.y - 7f))
             drawCircle(line, 7f, pivot)
         }
         Text("周期 T = 2π√(L/g) ≈ %.2f 秒".format(period), style = AtelierTheme.text.bodyMedium)
@@ -528,57 +1297,114 @@ private fun PendulumSim() {
 
 @Composable
 fun MindmapScene(scene: Scene) {
+    val t = cognaraTokens()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
         val nodes = scene.mindNodes.ifEmpty { listOf(scene.title) }
         val center = nodes.first()
         val branches = nodes.drop(1)
-        val lineColor = AtelierTheme.colors.primary
+        val branchColors = listOf(
+            t.accent, t.warm, Color(0xFF4C9A52), Color(0xFF2F5FD0),
+            Color(0xFF9E4C7E), Color(0xFFC08A1E),
+        )
         BoxWithConstraints(
-            Modifier.fillMaxWidth().height(320.dp)
+            Modifier.fillMaxWidth().height(330.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(AtelierTheme.colors.surfaceVariant.copy(alpha = 0.5f)),
+                .background(t.paper)
+                .border(1.dp, t.hairline, RoundedCornerShape(18.dp)),
         ) {
             val widthDp = maxWidth
             val heightDp = maxHeight
             val positions = branches.indices.map { i ->
                 val angle = 2 * PI * i / maxOf(branches.size, 1) - PI / 2
-                (0.5f + 0.36f * cos(angle).toFloat()) to (0.5f + 0.36f * sin(angle).toFloat())
+                (0.5f + 0.37f * cos(angle).toFloat()) to (0.5f + 0.37f * sin(angle).toFloat())
             }
-            Canvas(Modifier.fillMaxWidth().height(320.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(330.dp)) {
+                // soft dotted backdrop
+                var gx = 26f
+                while (gx < size.width) {
+                    var gy = 26f
+                    while (gy < size.height) {
+                        drawCircle(t.hairline.copy(alpha = 0.5f), 2.2f, Offset(gx, gy))
+                        gy += 44f
+                    }
+                    gx += 44f
+                }
                 val centerOffset = Offset(size.width / 2, size.height / 2)
-                positions.forEach { (fx, fy) ->
-                    drawLine(lineColor, centerOffset, Offset(size.width * fx, size.height * fy), 3f)
+                positions.forEachIndexed { i, (fx, fy) ->
+                    val end = Offset(size.width * fx, size.height * fy)
+                    val mid = Offset(
+                        (centerOffset.x + end.x) / 2f,
+                        (centerOffset.y + end.y) / 2f,
+                    )
+                    // gentle S-curve connector in the branch colour
+                    val control = Offset(
+                        mid.x + (end.y - centerOffset.y) * 0.12f,
+                        mid.y - (end.x - centerOffset.x) * 0.12f,
+                    )
+                    val path = Path().apply {
+                        moveTo(centerOffset.x, centerOffset.y)
+                        quadraticBezierTo(control.x, control.y, end.x, end.y)
+                    }
+                    val color = branchColors[i % branchColors.size]
+                    drawPath(
+                        path, color.copy(alpha = 0.75f),
+                        style = Stroke(width = 4f, cap = StrokeCap.Round),
+                    )
+                    drawCircle(color, 6f, end)
+                    drawCircle(Color.White, 2.5f, end)
                 }
             }
-            Box(
-                Modifier.offset(x = widthDp * 0.5f - 52.dp, y = heightDp * 0.5f - 26.dp)
-                    .size(width = 104.dp, height = 52.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(AtelierTheme.colors.primary),
-                contentAlignment = Alignment.Center,
+            StageEnter(
+                key = scene.id to "center",
+                modifier = Modifier.offset(x = widthDp * 0.5f - 58.dp, y = heightDp * 0.5f - 29.dp),
             ) {
-                Text(
-                    center, color = AtelierTheme.colors.onPrimary,
-                    style = AtelierTheme.text.labelLarge,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
-            }
-            branches.forEachIndexed { i, node ->
-                val (fx, fy) = positions[i]
                 Box(
-                    Modifier.offset(x = widthDp * fx - 46.dp, y = heightDp * fy - 22.dp)
-                        .size(width = 92.dp, height = 44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(AtelierTheme.colors.surface),
+                    Modifier.size(width = 116.dp, height = 58.dp)
+                        .clip(RoundedCornerShape(29.dp))
+                        .background(t.accent)
+                        .border(3.dp, t.accentSoft, RoundedCornerShape(29.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        node, style = AtelierTheme.text.bodySmall,
-                        modifier = Modifier.padding(horizontal = 6.dp),
+                        center, color = t.onAccent,
+                        style = AtelierTheme.text.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp),
                     )
                 }
             }
+            branches.forEachIndexed { i, node ->
+                val (fx, fy) = positions[i]
+                val color = branchColors[i % branchColors.size]
+                StageEnter(
+                    key = scene.id to i,
+                    delayMillis = minOf(90 + i * 70, 500),
+                    modifier = Modifier.offset(x = widthDp * fx - 50.dp, y = heightDp * fy - 24.dp),
+                ) {
+                    Box(
+                        Modifier.size(width = 100.dp, height = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(t.card)
+                            .border(2.dp, color.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            node, style = AtelierTheme.text.bodySmall,
+                            color = t.ink,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+        if (branches.isNotEmpty()) {
+            Text(
+                "中心是「$center」，四周 ${branches.size} 个分支是它的组成部分。",
+                style = AtelierTheme.text.bodySmall,
+                color = t.softInk,
+            )
         }
     }
 }
@@ -635,22 +1461,35 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
                     }
                     scene.code.lines().forEachIndexed { lineIndex, line ->
                         val active = lineIndex == highlightLine
+                        val lineBg by animateColorAsState(
+                            if (active) tokens.accentSoft else Color.Transparent,
+                            tween(320),
+                            label = "codeLineBg",
+                        )
                         Row(
                             Modifier.clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (active) {
-                                        AtelierTheme.colors.tertiaryContainer
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                )
+                                .background(lineBg)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Box(
+                                Modifier.width(3.dp).heightIn(min = 18.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (active) tokens.accent else Color.Transparent,
+                                    ),
+                            )
+                            Spacer(Modifier.width(7.dp))
                             Text(
                                 "${lineIndex + 1}",
                                 fontFamily = FontFamily.Monospace,
                                 style = AtelierTheme.text.bodySmall,
-                                color = AtelierTheme.colors.onSurfaceVariant,
+                                color = if (active) {
+                                    tokens.accent
+                                } else {
+                                    AtelierTheme.colors.onSurfaceVariant
+                                },
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier.width(32.dp),
                             )
                             Text(
@@ -658,7 +1497,7 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
                                 fontFamily = FontFamily.Monospace,
                                 style = AtelierTheme.text.bodyMedium,
                                 color = if (active) {
-                                    AtelierTheme.colors.onTertiaryContainer
+                                    tokens.onAccentSoft
                                 } else {
                                     AtelierTheme.colors.onSurface
                                 },
@@ -800,13 +1639,32 @@ fun PblScene(scene: Scene, onToggleMilestone: (Int) -> Unit) {
         }
         if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
         val doneCount = scene.milestones.count { it.done }
-        Text(
-            "里程碑进度 $doneCount / ${scene.milestones.size}",
-            style = AtelierTheme.text.titleMedium,
-            color = AtelierTheme.colors.primary,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "里程碑进度 $doneCount / ${scene.milestones.size}",
+                style = AtelierTheme.text.titleMedium,
+                color = AtelierTheme.colors.primary,
+                modifier = Modifier.weight(1f),
+            )
+            if (scene.milestones.isNotEmpty() && doneCount == scene.milestones.size) {
+                TintPill("全部完成", icon = "sparkles")
+            }
+        }
+        LinearProgressCompat(
+            if (scene.milestones.isEmpty()) 0f
+            else doneCount.toFloat() / scene.milestones.size,
         )
         scene.milestones.forEachIndexed { index, milestone ->
-            Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.surface)) {
+            val milestoneBg by animateColorAsState(
+                if (milestone.done) {
+                    AtelierTheme.colors.primaryContainer.copy(alpha = 0.55f)
+                } else {
+                    AtelierTheme.colors.surface
+                },
+                tween(320),
+                label = "milestoneBg",
+            )
+            Card(colors = CardDefaults.cardColors(containerColor = milestoneBg)) {
                 Row(
                     Modifier.fillMaxWidth().clickable { onToggleMilestone(index) }.padding(14.dp),
                     verticalAlignment = Alignment.Top,
@@ -825,7 +1683,7 @@ fun PblScene(scene: Scene, onToggleMilestone: (Int) -> Unit) {
                         }
                     }
                     if (milestone.done) {
-                        CognaraIcon("check", size = 22.dp, tint = AtelierTheme.colors.primary)
+                        PopCheck(trigger = true, size = 18.dp)
                     }
                 }
             }
@@ -841,6 +1699,9 @@ private fun WaveSim() {
     val curve = AtelierTheme.colors.primary
     val axis = AtelierTheme.colors.outline
     val accent = AtelierTheme.colors.secondary
+    val displayAmplitude = smoothed(amplitude)
+    val displayWavelength = smoothed(wavelength)
+    val wavePhase = framePhase(2400L)
     SimCard {
         Text("波形：振幅决定高低，波长决定疏密", style = AtelierTheme.text.titleMedium)
         Canvas(Modifier.fillMaxWidth().height(220.dp)) {
@@ -848,13 +1709,22 @@ private fun WaveSim() {
             val path = Path()
             var x = 0f
             while (x <= size.width) {
-                val phase = 2 * PI.toFloat() * (x / size.width) * (4f / wavelength)
-                val y = size.height / 2 - sin(phase) * amplitude * size.height * 0.36f
+                val phase = 2 * PI.toFloat() *
+                    ((x / size.width) * (4f / displayWavelength) - wavePhase)
+                val y = size.height / 2 - sin(phase) * displayAmplitude * size.height * 0.36f
                 if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
                 x += 4f
             }
-            drawPath(path, curve, style = Stroke(width = 5f))
-            drawCircle(accent, 9f, Offset(size.width * 0.125f, size.height / 2 - amplitude * size.height * 0.36f))
+            drawPath(path, curve, style = Stroke(width = 5f, cap = StrokeCap.Round))
+            val markerPhase = 2 * PI.toFloat() *
+                (0.125f * (4f / displayWavelength) - wavePhase)
+            drawCircle(
+                accent, 9f,
+                Offset(
+                    size.width * 0.125f,
+                    size.height / 2 - sin(markerPhase) * displayAmplitude * size.height * 0.36f,
+                ),
+            )
         }
         Text(
             "振幅 A = %.1f · 波长 λ = %.1f（相对单位）".format(amplitude, wavelength),
@@ -872,8 +1742,11 @@ private fun CircuitSim() {
     var resistance by remember { mutableFloatStateOf(10f) }
     val wire = AtelierTheme.colors.primary
     val accent = AtelierTheme.colors.secondary
-    val current = voltage / resistance
-    val power = voltage * current
+    val displayVoltage = smoothed(voltage)
+    val displayResistance = smoothed(resistance)
+    val current = displayVoltage / displayResistance
+    val power = displayVoltage * current
+    val chargePhase = framePhase(2200L)
     SimCard {
         Text("欧姆定律：I = U / R", style = AtelierTheme.text.titleMedium)
         Canvas(Modifier.fillMaxWidth().height(200.dp)) {
@@ -905,6 +1778,22 @@ private fun CircuitSim() {
             drawCircle(accent.copy(alpha = 0.25f * glow), 58f * glow + 18f, bulbCenter)
             drawCircle(accent.copy(alpha = 0.35f + 0.65f * glow), 30f, bulbCenter)
             drawCircle(wire, 30f, bulbCenter, style = Stroke(width = 4f))
+            // Charge dots stream around the loop, faster with more current.
+            val loopW = right - left
+            val loopH = bottom - top
+            val perimeter = 2f * (loopW + loopH)
+            repeat(8) { i ->
+                val travelled = ((chargePhase * (0.35f + current * 0.5f) + i / 8f) % 1f) * perimeter
+                val dot = when {
+                    travelled < loopW -> Offset(left + travelled, top)
+                    travelled < loopW + loopH -> Offset(right, top + travelled - loopW)
+                    travelled < 2f * loopW + loopH ->
+                        Offset(right - (travelled - loopW - loopH), bottom)
+                    else -> Offset(left, bottom - (travelled - 2f * loopW - loopH))
+                }
+                drawCircle(accent, 6f, dot)
+                drawCircle(Color.White.copy(alpha = 0.8f), 2.2f, dot)
+            }
         }
         Text(
             "电流 I = %.2f A · 功率 P = U·I = %.1f W".format(current, power),
@@ -923,28 +1812,45 @@ private fun EnergySim() {
     val barPotential = AtelierTheme.colors.tertiary
     val barKinetic = AtelierTheme.colors.secondary
     val axis = AtelierTheme.colors.outline
-    val potential = mass * 9.8f * height
-    val speed = sqrt(2 * 9.8f * height)
+    val displayHeight = smoothed(height)
+    val displayMass = smoothed(mass)
+    val potential = displayMass * 9.8f * displayHeight
+    val speed = sqrt(2 * 9.8f * displayHeight)
+    val fallPhase = framePhase(2400L)
     SimCard {
         Text("重力势能与动能：Ep = mgh，落地速度 v = √(2gh)", style = AtelierTheme.text.titleMedium)
         Canvas(Modifier.fillMaxWidth().height(210.dp)) {
             drawLine(axis, Offset(0f, size.height - 6f), Offset(size.width, size.height - 6f), 3f)
             val maxEnergy = 5f * 9.8f * 20f
-            val epHeight = (potential / maxEnergy) * (size.height - 40f)
-            // potential bar (full at top) and kinetic bar (full at ground)
-            drawRect(
+            val totalBar = (potential / maxEnergy) * (size.height - 40f)
+            // The ball falls on a loop (accelerating); Ep drains into
+            // Ek as it drops, then it resets to the top.
+            val fallen = fallPhase * fallPhase
+            val epHeight = totalBar * (1f - fallen)
+            val ekHeight = totalBar * fallen
+            drawRoundRect(
                 barPotential,
                 topLeft = Offset(size.width * 0.22f, size.height - 6f - epHeight),
                 size = androidx.compose.ui.geometry.Size(size.width * 0.16f, epHeight),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(7f, 7f),
             )
-            drawRect(
+            drawRoundRect(
                 barKinetic,
-                topLeft = Offset(size.width * 0.56f, size.height - 6f - epHeight),
-                size = androidx.compose.ui.geometry.Size(size.width * 0.16f, epHeight),
+                topLeft = Offset(size.width * 0.56f, size.height - 6f - ekHeight),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.16f, ekHeight),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(7f, 7f),
             )
-            // falling ball position mirrors height
-            val ballY = size.height - 30f - (height / 20f) * (size.height - 70f)
+            val topY = size.height - 30f - (displayHeight / 20f) * (size.height - 70f)
+            val ballY = topY + (size.height - 30f - topY) * fallen
+            drawLine(
+                axis.copy(alpha = 0.5f),
+                Offset(size.width * 0.86f, topY),
+                Offset(size.width * 0.86f, size.height - 6f),
+                strokeWidth = 2f,
+            )
+            drawCircle(barKinetic.copy(alpha = 0.2f), 26f, Offset(size.width * 0.86f, ballY))
             drawCircle(barKinetic, 16f, Offset(size.width * 0.86f, ballY))
+            drawCircle(Color.White.copy(alpha = 0.75f), 5f, Offset(size.width * 0.86f - 5f, ballY - 6f))
         }
         Row {
             Text("势能 Ep", modifier = Modifier.weight(1f), style = AtelierTheme.text.bodySmall)
@@ -1068,6 +1974,7 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
                             wrongRight == pairIndex -> 3
                             else -> 0
                         },
+                        shakeTrigger = if (wrongRight == pairIndex) mistakes else 0,
                         onClick = {
                             val left = selectedLeft
                             if (!done && left != null) {
@@ -1091,6 +1998,7 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
             }
         }
         if (matched.size == pairs.size) {
+            Box {
             Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.secondaryContainer)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -1107,6 +2015,11 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
                     }) { Text("再玩一次") }
                 }
             }
+            ConfettiBurst(
+                trigger = "game-done-${scene.id}-$mistakes",
+                modifier = Modifier.matchParentSize(),
+            )
+            }
         } else if (mistakes > 0) {
             Text(
                 "已失误 $mistakes 次，继续加油",
@@ -1119,53 +2032,92 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
 
 @Composable
 private fun LinearProgressCompat(fraction: Float) {
+    val t = cognaraTokens()
+    val animated by animateFloatAsState(
+        fraction.coerceIn(0f, 1f),
+        tween(560, easing = FastOutSlowInEasing),
+        label = "linearProgress",
+    )
     Box(
         Modifier.fillMaxWidth().height(8.dp)
             .clip(RoundedCornerShape(50))
-            .background(AtelierTheme.colors.surfaceVariant),
+            .background(t.hairline.copy(alpha = 0.55f)),
     ) {
-        Box(
-            Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(8.dp)
-                .clip(RoundedCornerShape(50))
-                .background(AtelierTheme.colors.primary),
-        )
+        if (animated > 0f) {
+            Box(
+                Modifier.fillMaxWidth(animated).height(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(t.accent),
+            )
+        }
     }
 }
 
 /** state: 0 idle, 1 selected, 2 matched, 3 wrong flash */
 @Composable
-private fun GameCard(text: String, state: Int, onClick: () -> Unit) {
-    val container = when (state) {
-        1 -> AtelierTheme.colors.primaryContainer
-        2 -> AtelierTheme.colors.primary.copy(alpha = 0.18f)
-        3 -> AtelierTheme.colors.error.copy(alpha = 0.16f)
-        else -> AtelierTheme.colors.surface
+private fun GameCard(text: String, state: Int, shakeTrigger: Int = 0, onClick: () -> Unit) {
+    val t = cognaraTokens()
+    val target = when (state) {
+        1 -> t.accentSoft
+        2 -> t.accent.copy(alpha = 0.16f)
+        3 -> AtelierTheme.colors.error.copy(alpha = 0.14f)
+        else -> t.card
     }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = container),
-        modifier = Modifier.fillMaxWidth()
-            .semantics {
-                contentDescription = text + when (state) {
-                    1 -> "，已选中"
-                    2 -> "，已配对"
-                    3 -> "，配对错误"
-                    else -> ""
+    val container by animateColorAsState(target, tween(280), label = "gameCardBg")
+    val cardScale by animateFloatAsState(
+        when (state) {
+            1 -> 1.035f
+            2 -> 0.985f
+            else -> 1f
+        },
+        spring(dampingRatio = 0.62f, stiffness = 380f),
+        label = "gameCardScale",
+    )
+    ShakeBox(trigger = shakeTrigger) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = container),
+            shape = RoundedCornerShape(14.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            modifier = Modifier.fillMaxWidth()
+                .graphicsLayer { scaleX = cardScale; scaleY = cardScale }
+                .border(
+                    if (state == 0) 1.dp else 2.dp,
+                    when (state) {
+                        1, 2 -> t.accent
+                        3 -> AtelierTheme.colors.error
+                        else -> t.hairline
+                    },
+                    RoundedCornerShape(14.dp),
+                )
+                .semantics {
+                    contentDescription = text + when (state) {
+                        1 -> "，已选中"
+                        2 -> "，已配对"
+                        3 -> "，配对错误"
+                        else -> ""
+                    }
+                    role = Role.Button
+                    selected = state == 1 || state == 2
                 }
-                role = Role.Button
-                selected = state == 1 || state == 2
-            }
-            .clickable { onClick() },
-    ) {
-        Row(
-            Modifier.heightIn(min = 48.dp)
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .clickable { onClick() },
         ) {
-            Text(text, style = AtelierTheme.text.bodyLarge, modifier = Modifier.weight(1f))
-            if (state == 2) {
-                CognaraIcon("check", size = 18.dp, tint = AtelierTheme.colors.primary)
-            } else if (state == 3) {
-                CognaraIcon("close", size = 18.dp, tint = AtelierTheme.colors.error)
+            Row(
+                Modifier.heightIn(min = 52.dp)
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text,
+                    style = AtelierTheme.text.bodyLarge,
+                    color = if (state == 2) t.softInk else t.ink,
+                    fontWeight = if (state == 1) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.weight(1f),
+                )
+                if (state == 2) {
+                    PopCheck(trigger = true, size = 15.dp)
+                } else if (state == 3) {
+                    CognaraIcon("close", size = 18.dp, tint = AtelierTheme.colors.error)
+                }
             }
         }
     }
@@ -1185,6 +2137,30 @@ fun Scene3DSim(simKind: String) {
     var zoom by remember(kind) { mutableFloatStateOf(1f) }
     var autoRotate by remember(kind) { mutableStateOf(true) }
     var solidIndex by remember(kind) { mutableStateOf(0) }
+    // Fling inertia: release a fast drag and the model keeps turning,
+    // easing out. Velocity only applies shortly after the finger lifts
+    // so it never fights an active drag.
+    var velYaw by remember(kind) { mutableFloatStateOf(0f) }
+    var velPitch by remember(kind) { mutableFloatStateOf(0f) }
+    var lastGestureAt by remember(kind) { mutableStateOf(0L) }
+    val displayZoom = smoothed(zoom)
+    LaunchedEffect(kind) {
+        var last = withFrameMillis { it }
+        while (true) {
+            val now = withFrameMillis { it }
+            val dt = (now - last).coerceIn(0L, 64L)
+            last = now
+            if (!autoRotate && now - lastGestureAt > 90L &&
+                (kotlin.math.abs(velYaw) > 0.0004f || kotlin.math.abs(velPitch) > 0.0004f)
+            ) {
+                yaw += velYaw * dt
+                pitch = (pitch + velPitch * dt).coerceIn(-1.35f, 1.35f)
+                val decay = kotlin.math.exp(-dt / 420f)
+                velYaw *= decay
+                velPitch *= decay
+            }
+        }
+    }
 
     LaunchedEffect(autoRotate, kind) {
         if (!autoRotate) return@LaunchedEffect
@@ -1229,8 +2205,13 @@ fun Scene3DSim(simKind: String) {
                 .background(AtelierTheme.colors.surfaceVariant.copy(alpha = 0.45f))
                 .pointerInput(kind) {
                     detectTransformGestures { _, pan, gestureZoom, _ ->
+                        // 1:1 under the finger; velocity is remembered
+                        // for the inertia glide after release.
                         yaw += pan.x * 0.008f
                         pitch = (pitch + pan.y * 0.008f).coerceIn(-1.35f, 1.35f)
+                        velYaw = pan.x * 0.008f / 16f
+                        velPitch = pan.y * 0.008f / 16f
+                        lastGestureAt = System.currentTimeMillis()
                         if (gestureZoom != 1f) {
                             zoom = (zoom * gestureZoom).coerceIn(0.45f, 2.4f)
                         }
@@ -1239,7 +2220,7 @@ fun Scene3DSim(simKind: String) {
         ) {
             val centerX = size.width / 2f
             val centerY = size.height / 2f
-            val scale = minOf(size.width, size.height) * 0.34f * zoom
+            val scale = minOf(size.width, size.height) * 0.34f * displayZoom
             when (kind) {
                 "molecule3d" -> {
                     val atoms = if (solidIndex == 0) {
@@ -1361,6 +2342,8 @@ fun Scene3DSim(simKind: String) {
                 yaw = 0.65f
                 pitch = 0.42f
                 zoom = 1f
+                velYaw = 0f
+                velPitch = 0f
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -1404,7 +2387,11 @@ fun DslSim(spec: SimDslSpec) {
     )
     val axis = AtelierTheme.colors.outline
     val grid = AtelierTheme.colors.outline.copy(alpha = 0.22f)
-    val vars: Map<String, Double> = values.mapValues { it.value.toDouble() }
+    // Drawn curves ease to slider values; readouts keep raw values.
+    val animatedValues = spec.variables.associate { variable ->
+        variable.name to smoothed(values[variable.name] ?: variable.value.toFloat())
+    }
+    val vars: Map<String, Double> = animatedValues.mapValues { it.value.toDouble() }
 
     SimCard {
         Text(spec.title, style = AtelierTheme.text.titleMedium)
@@ -1481,7 +2468,7 @@ fun DslSim(spec: SimDslSpec) {
                         started = false
                     }
                 }
-                drawPath(path, palette[index % palette.size], style = Stroke(width = 5f))
+                drawPath(path, palette[index % palette.size], style = Stroke(width = 5f, cap = StrokeCap.Round))
             }
             // marked points
             compiledPoints.forEach { (_, xExpr, yExpr) ->
@@ -1491,6 +2478,7 @@ fun DslSim(spec: SimDslSpec) {
                 if (x.isFinite() && y.isFinite() &&
                     x in spec.xMin..spec.xMax && y in spec.yMin..spec.yMax
                 ) {
+                    drawCircle(palette[3].copy(alpha = 0.22f), 19f, Offset(px(x), py(y)))
                     drawCircle(palette[3], 10f, Offset(px(x), py(y)))
                     drawCircle(Color.White, 4f, Offset(px(x), py(y)))
                 }
@@ -1551,27 +2539,50 @@ private fun trimNum(v: Double): String =
  */
 @Composable
 fun ActionZoomCard(action: ClassroomAction.Zoom, focusText: String = "") {
-    Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.secondaryContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CognaraIcon("search", size = 18.dp, tint = AtelierTheme.colors.onSecondaryContainer)
-                Spacer(Modifier.width(8.dp))
+    val t = cognaraTokens()
+    val enter = remember(action) { Animatable(0.92f) }
+    LaunchedEffect(action) {
+        enter.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 300f))
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.secondaryContainer),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.graphicsLayer {
+            scaleX = enter.value
+            scaleY = enter.value
+            alpha = ((enter.value - 0.92f) / 0.08f).coerceIn(0f, 1f)
+        },
+    ) {
+        Row(
+            Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                Modifier.size(52.dp).clip(CircleShape)
+                    .background(t.card.copy(alpha = 0.55f))
+                    .border(2.dp, t.warm.copy(alpha = 0.6f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                CognaraIcon("search", size = 24.dp, tint = AtelierTheme.colors.onSecondaryContainer)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     "放大看这里 · %.1f×".format(action.scale),
                     style = AtelierTheme.text.labelLarge,
                     color = AtelierTheme.colors.onSecondaryContainer,
                 )
+                Text(
+                    focusText.ifBlank { action.text }
+                        .ifBlank {
+                            if (action.bulletIndex >= 0) "要点 ${action.bulletIndex + 1}"
+                            else "舞台这个位置"
+                        },
+                    style = AtelierTheme.text.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = AtelierTheme.colors.onSecondaryContainer,
+                )
             }
-            Text(
-                focusText.ifBlank { action.text }
-                    .ifBlank {
-                        if (action.bulletIndex >= 0) "要点 ${action.bulletIndex + 1}"
-                        else "舞台这个位置"
-                    },
-                style = AtelierTheme.text.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = AtelierTheme.colors.onSecondaryContainer,
-            )
         }
     }
 }
@@ -1663,7 +2674,7 @@ fun ActionAnnotateCard(action: ClassroomAction.Annotate) {
                             }
                         }
                     }
-                    drawPath(path, stroke, style = Stroke(width = 4f))
+                    drawPath(path, stroke, style = Stroke(width = 4f, cap = StrokeCap.Round))
                 }
                 if (action.bulletIndex >= 0) {
                     Text(
@@ -1677,13 +2688,33 @@ fun ActionAnnotateCard(action: ClassroomAction.Annotate) {
     }
 }
 
-/** Instant vote card: tap an option, see your choice highlighted. */
+/**
+ * Instant vote card: tap an option, see your choice highlighted and
+ * the AI classmates' leanings as animated distribution bars (a
+ * deterministic示意 split seeded by the question, labelled as such).
+ * Changing your vote re-balances the bars.
+ */
 @Composable
 fun ActionPollCard(action: ClassroomAction.Poll) {
     var voted by rememberSaveable(action.question, action.options) {
         mutableStateOf<Int?>(null)
     }
-    Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.tertiaryContainer)) {
+    val t = cognaraTokens()
+    // Deterministic classmate leanings: same question, same split.
+    val baseWeights = remember(action.question, action.options) {
+        action.options.indices.map { index ->
+            val seed = (action.question.hashCode() * 31 + index * 7919) and 0xFFFF
+            1f + (seed % 100) / 38f
+        }
+    }
+    val weights = baseWeights.mapIndexed { index, weight ->
+        if (voted == index) weight + 1.6f else weight
+    }
+    val totalWeight = weights.sum().coerceAtLeast(0.01f)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.tertiaryContainer),
+        shape = RoundedCornerShape(16.dp),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CognaraIcon("hand", size = 18.dp, tint = AtelierTheme.colors.onTertiaryContainer)
@@ -1692,7 +2723,14 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
                     "举手表决",
                     style = AtelierTheme.text.labelLarge,
                     color = AtelierTheme.colors.onTertiaryContainer,
+                    modifier = Modifier.weight(1f),
                 )
+                // The classmates are in the room too.
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    listOf("小满", "阿澈", "团团").forEach { name ->
+                        PersonaAvatar(name, 26.dp, raisedHand = voted != null)
+                    }
+                }
             }
             Text(
                 action.question,
@@ -1701,38 +2739,94 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
             )
             action.options.forEachIndexed { index, option ->
                 val chosen = voted == index
-                Row(
+                val share = weights[index] / totalWeight
+                val barFraction by animateFloatAsState(
+                    if (voted == null) 0f else share,
+                    tween(650, easing = FastOutSlowInEasing),
+                    label = "pollBar",
+                )
+                val optionBg by animateColorAsState(
+                    if (chosen) AtelierTheme.colors.primary else AtelierTheme.colors.surface,
+                    tween(280),
+                    label = "pollOptionBg",
+                )
+                Column(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (chosen) AtelierTheme.colors.primary
-                            else AtelierTheme.colors.surface,
-                        )
-                        .heightIn(min = 48.dp)
+                        .background(optionBg)
+                        .heightIn(min = 52.dp)
                         .semantics {
-                            contentDescription = "选项 ${'A' + index}：$option"
+                            contentDescription = "选项 ${'A' + index}：$option" +
+                                if (voted != null) "，同学倾向 ${(share * 100).toInt()}%" else ""
                             role = Role.RadioButton
                             selected = chosen
                         }
                         .clickable { voted = index }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        "${'A' + index}. $option",
-                        style = AtelierTheme.text.bodyLarge,
-                        color = if (chosen) AtelierTheme.colors.onPrimary
-                        else AtelierTheme.colors.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (chosen) {
-                        CognaraIcon("check", size = 18.dp, tint = AtelierTheme.colors.onPrimary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${'A' + index}. $option",
+                            style = AtelierTheme.text.bodyLarge,
+                            fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal,
+                            color = if (chosen) AtelierTheme.colors.onPrimary
+                            else AtelierTheme.colors.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (voted != null) {
+                            Text(
+                                "${(share * 100).toInt()}%",
+                                style = AtelierTheme.text.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (chosen) {
+                                    AtelierTheme.colors.onPrimary
+                                } else {
+                                    t.accent
+                                },
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        if (chosen) {
+                            CognaraIcon("check", size = 18.dp, tint = AtelierTheme.colors.onPrimary)
+                        }
+                    }
+                    if (voted != null) {
+                        Box(
+                            Modifier.fillMaxWidth().height(6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (chosen) {
+                                        AtelierTheme.colors.onPrimary.copy(alpha = 0.35f)
+                                    } else {
+                                        t.hairline.copy(alpha = 0.6f)
+                                    },
+                                ),
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth(barFraction.coerceIn(0f, 1f))
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (chosen) {
+                                            AtelierTheme.colors.onPrimary
+                                        } else {
+                                            t.accent
+                                        },
+                                    ),
+                            )
+                        }
                     }
                 }
             }
-            if (voted != null) {
+            AnimatedVisibility(
+                visible = voted != null,
+                enter = expandVertically(tween(320, easing = FastOutSlowInEasing)) +
+                    fadeIn(tween(260)),
+                exit = shrinkVertically(tween(200)) + fadeOut(tween(160)),
+            ) {
                 Text(
-                    "你选了 ${'A' + (voted ?: 0)}，可以改选；想一想为什么选它。",
+                    "你选了 ${'A' + (voted ?: 0)}，可以改选；条形是 AI 同学的倾向（示意）。想一想为什么选它。",
                     style = AtelierTheme.text.bodySmall,
                     color = AtelierTheme.colors.onTertiaryContainer,
                 )
@@ -1742,8 +2836,10 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
 }
 
 /**
- * Thinking countdown card; auto-starts when the action executes so it stays
- * in sync with the classroom sequencer, with pause / reset. No sound.
+ * Thinking countdown card; auto-starts when the action executes so it
+ * stays in sync with the classroom sequencer, with pause / reset.
+ * A ring drains smoothly, turns warm in the last five seconds, and
+ * lands with a check. No sound.
  */
 @Composable
 fun ActionTimerCard(action: ClassroomAction.Timer) {
@@ -1765,32 +2861,129 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
     } else {
         0f
     }
-    Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.primaryContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CognaraIcon("clock", size = 18.dp, tint = AtelierTheme.colors.onPrimaryContainer)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    action.label,
-                    style = AtelierTheme.text.labelLarge,
-                    color = AtelierTheme.colors.onPrimaryContainer,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "%d:%02d".format(remaining / 60, remaining % 60),
-                    style = AtelierTheme.text.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = AtelierTheme.colors.onPrimaryContainer,
-                )
+    val t = cognaraTokens()
+    val urgent = running && remaining in 1..5
+    val ringColor = if (urgent || remaining <= 0) {
+        AtelierTheme.colors.error
+    } else {
+        t.accent
+    }
+    val animatedFraction by animateFloatAsState(
+        fraction,
+        tween(950, easing = LinearEasing),
+        label = "timerRing",
+    )
+    val pulse = if (urgent) {
+        val transition = rememberInfiniteTransition(label = "timerPulse")
+        val value by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(
+                tween(480, easing = FastOutSlowInEasing),
+                RepeatMode.Reverse,
+            ),
+            label = "timerPulseScale",
+        )
+        value
+    } else {
+        1f
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.primaryContainer),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Box(
+                    Modifier.size(96.dp)
+                        .graphicsLayer { scaleX = pulse; scaleY = pulse }
+                        .semantics {
+                            contentDescription = "${action.label}，还剩 $remaining 秒"
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(Modifier.size(96.dp)) {
+                        val stroke = size.minDimension * 0.09f
+                        val inset = stroke / 2f + 2f
+                        val arcSize = androidx.compose.ui.geometry.Size(
+                            size.width - inset * 2f,
+                            size.height - inset * 2f,
+                        )
+                        drawArc(
+                            t.hairline.copy(alpha = 0.8f),
+                            startAngle = -90f, sweepAngle = 360f, useCenter = false,
+                            topLeft = Offset(inset, inset), size = arcSize,
+                            style = Stroke(width = stroke, cap = StrokeCap.Round),
+                        )
+                        if (animatedFraction > 0f) {
+                            drawArc(
+                                ringColor,
+                                startAngle = -90f,
+                                sweepAngle = 360f * animatedFraction,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset), size = arcSize,
+                                style = Stroke(width = stroke, cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+                    if (remaining <= 0) {
+                        PopCheck(trigger = true, size = 26.dp)
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                "%d:%02d".format(remaining / 60, remaining % 60),
+                                style = AtelierTheme.text.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (urgent) {
+                                    AtelierTheme.colors.error
+                                } else {
+                                    AtelierTheme.colors.onPrimaryContainer
+                                },
+                            )
+                            Text(
+                                if (running) "思考中" else "已暂停",
+                                style = AtelierTheme.text.labelSmall,
+                                color = AtelierTheme.colors.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CognaraIcon("clock", size = 18.dp, tint = AtelierTheme.colors.onPrimaryContainer)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            action.label,
+                            style = AtelierTheme.text.titleMedium,
+                            color = AtelierTheme.colors.onPrimaryContainer,
+                        )
+                    }
+                    Text(
+                        when {
+                            remaining <= 0 -> "时间到，把你的想法说出来吧。"
+                            urgent -> "快收尾了，整理一下你的答案。"
+                            running -> "先独立想一想，不用急着出声。"
+                            else -> "计时暂停，准备好再继续。"
+                        },
+                        style = AtelierTheme.text.bodyMedium,
+                        color = AtelierTheme.colors.onPrimaryContainer,
+                    )
+                }
             }
-            LinearProgressCompat(fraction)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = {
                         if (remaining <= 0) remaining = action.seconds
                         running = !running
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
                 ) {
                     Text(
                         when {
@@ -1806,15 +2999,9 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
                         running = false
                         remaining = action.seconds
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
                 ) { Text("重置") }
-            }
-            if (remaining <= 0) {
-                Text(
-                    "时间到，把你的想法说出来吧。",
-                    style = AtelierTheme.text.bodyMedium,
-                    color = AtelierTheme.colors.onPrimaryContainer,
-                )
             }
         }
     }

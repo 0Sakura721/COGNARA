@@ -12,7 +12,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -128,6 +131,27 @@ private val iconSpecs: Map<String, IconSpec> = mapOf(
     "calendar" to IconSpec(strokePaths = listOf("M8 2v4", "M16 2v4", "M3 10h18", "M19 4H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z")),
     "sun" to IconSpec(strokePaths = listOf("M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M12 2v2", "M12 20v2", "M4.93 4.93l1.41 1.41", "M17.66 17.66l1.41 1.41", "M2 12h2", "M20 12h2", "M6.34 17.66l-1.41 1.41", "M19.07 4.93l-1.41 1.41")),
     "moon" to IconSpec(strokePaths = listOf("M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z")),
+    "orbit" to IconSpec(strokePaths = listOf("M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0", "M20.2 6.8a9 9 0 1 0 1.4 4.2", "M19 3v4", "M17 5h4")),
+    "layers" to IconSpec(strokePaths = listOf("M12 2 2 7l10 5 10-5-10-5z", "M2 17l10 5 10-5", "M2 12l10 5 10-5")),
+    "chart" to IconSpec(strokePaths = listOf("M3 3v18h18", "M7 15v3", "M12 10v8", "M17 6v12")),
+    "trophy" to IconSpec(strokePaths = listOf("M8 21h8", "M12 17v4", "M7 4h10v6a5 5 0 0 1-10 0V4z", "M7 6H4a1 1 0 0 0-1 1c0 2.2 1.8 4 4 4", "M17 6h3a1 1 0 0 1 1 1c0 2.2-1.8 4-4 4")),
+    "bookmark" to IconSpec(strokePaths = listOf("M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z")),
+    "bolt" to IconSpec(strokePaths = listOf("M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z")),
+    "globe" to IconSpec(strokePaths = listOf("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z", "M2 12h20", "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z")),
+    "grid" to IconSpec(strokePaths = listOf("M4 4h7v7H4z", "M13 4h7v7h-7z", "M4 13h7v7H4z", "M13 13h7v7h-7z")),
+    "bulb" to IconSpec(strokePaths = listOf("M9 18h6", "M10 22h4", "M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0 0 12 2z")),
+    "route" to IconSpec(strokePaths = listOf("M6 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M18 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M6 16v-1a3 3 0 0 1 3-3h6a3 3 0 0 0 3-3")),
+    "shield" to IconSpec(strokePaths = listOf("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z")),
+    "pen" to IconSpec(strokePaths = listOf("M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z")),
+    "award" to IconSpec(strokePaths = listOf("M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12z", "M8.5 14 7 22l5-3 5 3-1.5-8")),
+    "presentation" to IconSpec(strokePaths = listOf("M2 3h20", "M4 3v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V3", "M12 17v4", "M8 21h8", "M7 8l3 3 3-4 4 5")),
+    "quote" to IconSpec(fillPaths = listOf("M10 8c-3 1-5 3.5-5 7v1h5v-6H7.5C8 9 9 8.5 10 8.2V8z", "M20 8c-3 1-5 3.5-5 7v1h5v-6h-2.5c.5-1 1.5-1.5 2.5-1.8V8z")),
+    "steps" to IconSpec(strokePaths = listOf("M4 20h4v-5h4v-5h4V5h4")),
+    "data" to IconSpec(strokePaths = listOf("M12 3a7 3 0 1 0 0 6 7 3 0 0 0 0-6z", "M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6", "M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3")),
+    "star" to IconSpec(strokePaths = listOf("M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9L12 2.5z")),
+    "heart" to IconSpec(strokePaths = listOf("M19.8 4.6a5 5 0 0 0-7.1 0l-.7.7-.7-.7a5 5 0 1 0-7.1 7.1l7.8 7.8 7.8-7.8a5 5 0 0 0 0-7.1z")),
+    "eye" to IconSpec(strokePaths = listOf("M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z")),
+    "lock" to IconSpec(strokePaths = listOf("M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z", "M8 11V7a4 4 0 0 1 8 0v4")),
 )
 
 private val parsedPathCache = HashMap<String, Path>()
@@ -171,6 +195,60 @@ fun CognaraIcon(
             val strokePx = Stroke(width = 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             paths.first.forEach { drawPath(it, tint, style = strokePx) }
             paths.second.forEach { drawPath(it, tint) }
+        }
+    }
+}
+
+/**
+ * COGNARA 品牌星环标记：深蓝圆底 + 蓝紫倾斜星环 + 星光点。
+ * 纯 Canvas 矢量绘制，任意尺寸清晰；[onDark] 时圆底改为半透明描边版。
+ */
+@Composable
+fun CognaraBrandMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    onDark: Boolean = false,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val r = this.size.minDimension / 2f
+        val c = Offset(this.size.width / 2f, this.size.height / 2f)
+        if (onDark) {
+            drawCircle(Color.White.copy(alpha = 0.10f), r, c)
+            drawCircle(Color.White.copy(alpha = 0.35f), r, c, style = DrawStroke(width = r * 0.045f))
+        } else {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(CognaraBrand.deepSoft, CognaraBrand.deep),
+                    center = Offset(c.x - r * 0.35f, c.y - r * 0.4f),
+                    radius = r * 1.5f,
+                ),
+                radius = r,
+                center = c,
+            )
+        }
+        // 倾斜星环：椭圆描边渐变 + 环上星点
+        rotate(degrees = -22f, pivot = c) {
+            drawOval(
+                brush = Brush.linearGradient(
+                    colors = listOf(CognaraBrand.blue, CognaraBrand.violet, CognaraBrand.lavender),
+                ),
+                topLeft = Offset(c.x - r * 0.82f, c.y - r * 0.34f),
+                size = androidx.compose.ui.geometry.Size(r * 1.64f, r * 0.68f),
+                style = DrawStroke(width = r * 0.10f, cap = StrokeCap.Round),
+            )
+        }
+        // 中央星核与星光
+        drawCircle(CognaraBrand.star, r * 0.16f, c)
+        drawCircle(Color.White, r * 0.07f, c)
+        val sparkles = listOf(
+            Offset(c.x + r * 0.52f, c.y - r * 0.55f) to r * 0.075f,
+            Offset(c.x - r * 0.58f, c.y - r * 0.30f) to r * 0.055f,
+            Offset(c.x + r * 0.30f, c.y + r * 0.62f) to r * 0.05f,
+        )
+        sparkles.forEach { (pos, rad) ->
+            drawCircle(CognaraBrand.starSoft, rad, pos)
+            drawLine(CognaraBrand.star.copy(alpha = 0.8f), Offset(pos.x - rad * 2.2f, pos.y), Offset(pos.x + rad * 2.2f, pos.y), rad * 0.55f, cap = StrokeCap.Round)
+            drawLine(CognaraBrand.star.copy(alpha = 0.8f), Offset(pos.x, pos.y - rad * 2.2f), Offset(pos.x, pos.y + rad * 2.2f), rad * 0.55f, cap = StrokeCap.Round)
         }
     }
 }

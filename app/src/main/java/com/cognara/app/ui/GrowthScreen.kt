@@ -119,12 +119,7 @@ fun ReviewScreen(
                         Modifier.fillMaxWidth().padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier.size(44.dp).clip(CircleShape).background(t.accentSoft),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CognaraIcon("library", size = 22.dp, tint = t.accent)
-                        }
+                        AtelierIconTile("library", size = 46.dp)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text("知识库", style = AtelierTheme.text.titleMedium, color = t.ink)
@@ -207,18 +202,15 @@ fun ReviewScreen(
         if (wrongBook.isEmpty()) {
             item {
                 Box(Modifier.padding(horizontal = 20.dp)) {
-                    PaperCard(containerColor = t.paper) {
-                        Text(
-                            if (attempts.isEmpty()) {
-                                "还没有作答记录。完成课堂测验或游戏后，答错的场景会出现在这里。"
-                            } else {
-                                "太棒了，暂时没有错题，保持这个状态！"
-                            },
-                            style = AtelierTheme.text.bodyMedium,
-                            color = t.softInk,
-                            modifier = Modifier.padding(18.dp),
-                        )
-                    }
+                    AtelierEmptyState(
+                        icon = if (attempts.isEmpty()) "quiz" else "trophy",
+                        title = if (attempts.isEmpty()) "错题本还是空的" else "暂时没有错题",
+                        body = if (attempts.isEmpty()) {
+                            "还没有作答记录。完成课堂测验或游戏后，答错的场景会出现在这里。"
+                        } else {
+                            "太棒了，保持这个状态，继续向星环深处进发！"
+                        },
+                    )
                 }
             }
         }
@@ -306,12 +298,7 @@ fun ReviewScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
-                            LinearProgressIndicator(
-                                progress = { course.mastery / 100f },
-                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)),
-                                color = t.accent,
-                                trackColor = t.hairline,
-                            )
+                            AtelierProgressBar(progress = course.mastery / 100f, height = 6.dp)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     "学习时长 ${formatStudyDuration(course.studySeconds)}",
@@ -343,7 +330,11 @@ fun ReviewScreen(
         if (attempts.isEmpty()) {
             item {
                 Box(Modifier.padding(horizontal = 20.dp)) {
-                    Text("完成任意课堂的测验后，这里会记录每一次成绩。", style = AtelierTheme.text.bodyMedium, color = t.softInk)
+                    AtelierEmptyState(
+                        icon = "chart",
+                        title = "还没有作答记录",
+                        body = "完成任意课堂的测验后，这里会记录每一次成绩与成长曲线。",
+                    )
                 }
             }
         }
@@ -419,18 +410,31 @@ fun ReviewScreen(
 @Composable
 internal fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
     val t = cognaraTokens()
+    val icon = when {
+        label.contains("连续") -> "flame"
+        label.contains("正确") -> "target"
+        label.contains("时长") -> "clock"
+        label.contains("作答") -> "quiz"
+        label.contains("题数") -> "list"
+        label.contains("课程") -> "trophy"
+        else -> "chart"
+    }
     PaperCard(modifier = modifier, containerColor = t.card) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AtelierIconTile(icon, size = 30.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(label, style = AtelierTheme.text.labelMedium, color = t.softInk, maxLines = 1)
+            }
             Text(
                 value,
-                style = AtelierTheme.text.headlineSmall,
-                color = t.accent,
+                style = AtelierTheme.text.statValue,
+                color = t.ink,
                 maxLines = 1,
             )
-            Text(label, style = AtelierTheme.text.bodySmall, color = t.softInk, maxLines = 1)
         }
     }
 }

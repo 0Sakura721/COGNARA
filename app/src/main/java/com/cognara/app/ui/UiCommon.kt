@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -50,9 +51,16 @@ fun AvatarBadge(name: String, size: Dp = 38.dp, icon: String? = null) {
     )
     val pair = palette[((name.hashCode() % palette.size) + palette.size) % palette.size]
     Box(
-        modifier = Modifier.size(size).clip(CircleShape).background(
-            if (t.dark) pair.first.copy(red = (pair.first.red * 1.4f).coerceAtMost(1f)) else pair.first,
-        ),
+        modifier = Modifier.size(size).clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        if (t.dark) pair.first.copy(red = (pair.first.red * 1.4f).coerceAtMost(1f)) else pair.first,
+                        t.brandViolet,
+                    ),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = if (t.dark) 0.22f else 0.45f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null) {
@@ -141,37 +149,40 @@ fun SectionHeader(title: String, icon: String, trailing: @Composable (() -> Unit
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        CognaraIcon(icon, size = 18.dp, tint = t.accent)
-        Text(title, style = AtelierTheme.text.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
+        AtelierIconTile(icon, size = 34.dp)
+        Text(title, style = AtelierTheme.text.titleLarge, color = t.ink)
+        Box(
+            Modifier.weight(1f).height(1.dp)
+                .background(Brush.horizontalGradient(listOf(t.hairline, Color.Transparent))),
+        )
         trailing?.invoke()
     }
 }
 
 @Composable
 fun EmptyHint(icon: String, title: String, body: String) {
-    val t = cognaraTokens()
-    PaperCard(modifier = Modifier) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                Modifier.size(52.dp).clip(CircleShape).background(t.accentSoft),
-                contentAlignment = Alignment.Center,
-            ) {
-                CognaraIcon(icon, size = 26.dp, tint = t.accent)
-            }
-            Text(title, style = AtelierTheme.text.titleMedium, color = t.ink)
-            Text(
-                body,
-                style = AtelierTheme.text.bodyMedium,
-                color = t.softInk,
-            )
-        }
-    }
+    AtelierEmptyState(icon = icon, title = title, body = body)
+}
+
+@Composable
+fun EmptyHint(
+    icon: String,
+    title: String,
+    body: String,
+    actionLabel: String,
+    actionIcon: String? = null,
+    onAction: () -> Unit,
+) {
+    AtelierEmptyState(
+        icon = icon,
+        title = title,
+        body = body,
+        actionLabel = actionLabel,
+        actionIcon = actionIcon,
+        onAction = onAction,
+    )
 }
 
 @Composable
@@ -191,7 +202,8 @@ fun CourseCover(course: Course, height: Dp = 92.dp) {
 fun ProfileAvatar(name: String, colorSeed: Int, size: Dp = 44.dp) {
     val t = cognaraTokens()
     Box(
-        modifier = Modifier.size(size).clip(CircleShape).background(coverBrush(colorSeed)),
+        modifier = Modifier.size(size).clip(CircleShape).background(coverBrush(colorSeed))
+            .border(1.5.dp, t.star.copy(alpha = 0.65f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Text(

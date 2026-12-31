@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -152,6 +153,8 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         Modifier.fillMaxWidth().padding(20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        CognaraBrandMark(size = 52.dp, onDark = t.dark)
+                        Spacer(Modifier.width(14.dp))
                         ProfileAvatar(
                             name = activeProfile?.name ?: "默认档案",
                             colorSeed = activeProfile?.colorSeed ?: 0,
@@ -223,7 +226,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 }
 
                 SettingsSection("关于 COGNARA", "compass") {
-                    Text("COGNARA v0.8.0 · Atelier 新界面", style = AtelierTheme.text.titleMedium, color = t.ink)
+                    Text("COGNARA · 星环 Atelier 界面", style = AtelierTheme.text.titleMedium, color = t.ink)
                     Text(
                         "Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent。" +
                             "把一句话或一份材料变成互动课堂：幻灯片、仿真、白板、配对游戏与同学讨论全部由 Jetpack Compose 原生渲染。",
@@ -821,12 +824,7 @@ internal fun SettingsSection(
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(34.dp).clip(CircleShape).background(t.accentSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CognaraIcon(icon, size = 18.dp, tint = t.accent)
-                    }
+                    AtelierIconTile(icon, size = 36.dp)
                     Spacer(Modifier.width(10.dp))
                     Text(title, style = AtelierTheme.text.titleLarge, color = t.ink)
                 }
@@ -882,7 +880,8 @@ internal fun ThemePresetCard(
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.weight(1f).height(20.dp).clip(RoundedCornerShape(6.dp)).background(tokens.accent),
+                        Modifier.weight(1f).height(20.dp).clip(RoundedCornerShape(6.dp))
+                            .background(Brush.horizontalGradient(listOf(tokens.accent, tokens.brandViolet))),
                     )
                     Spacer(Modifier.width(6.dp))
                     Box(

@@ -11,7 +11,14 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,11 +30,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,7 +52,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
@@ -137,6 +151,10 @@ fun VoiceInputButton(
 ) {
     val context = LocalContext.current
     var listening by remember { mutableStateOf(false) }
+    // Live mic level (-2..10 dB-ish) + partial transcript, so the
+    // learner sees the button actually hearing them.
+    var rms by remember { mutableStateOf(0f) }
+    var partial by remember { mutableStateOf("") }
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     // True after the user taps stop: stopListening() asks the service
     // to finish and still deliver its final result, so the recognizer
@@ -149,6 +167,8 @@ fun VoiceInputButton(
         recognizer = null
         listening = false
         stopping = false
+        rms = 0f
+        partial = ""
     }
 
     fun stop() {
@@ -178,7 +198,7 @@ fun VoiceInputButton(
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { listening = true }
             override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onRmsChanged(rmsdB: Float) { rms = rmsdB }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() {
                 // Not terminal: the final result is still coming.
@@ -202,10 +222,12 @@ fun VoiceInputButton(
                 if (text.isNotBlank()) onText(text) else onError("没听清，再试一次或打字提问")
             }
 
-            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onPartialResults(partialResults: Bundle?) {
+                partial = firstResult(partialResults)
+            }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
-        runCatching { sr.startListening(recognizerIntent(partialResults = false)) }
+        runCatching { sr.startListening(recognizerIntent(partialResults = true)) }
             .onFailure {
                 destroyRecognizer()
                 onError("语音识别启动失败，可以打字提问")
@@ -220,37 +242,126 @@ fun VoiceInputButton(
     }
 
     val tokens = cognaraTokens()
-    Box(
-        modifier.size(48.dp).clip(CircleShape)
-            .semantics {
-                contentDescription = if (listening) "停止录音" else "语音输入"
-                role = Role.Button
-                selected = listening
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(contentAlignment = Alignment.Center) {
+            if (listening) {
+                val transition = rememberInfiniteTransition(label = "micPulse")
+                val pulse by transition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        tween(1200, easing = LinearEasing),
+                        RepeatMode.Restart,
+                    ),
+                    label = "micPulsePhase",
+                )
+                Box(
+                    Modifier.size((48f + 14f * pulse).dp)
+                        .clip(CircleShape)
+                        .background(
+                            AtelierTheme.colors.error.copy(alpha = 0.16f * (1f - pulse)),
+                        ),
+                )
             }
-            .background(
-                if (listening) AtelierTheme.colors.error.copy(alpha = 0.16f) else tokens.paper,
+            Box(
+                modifier.size(48.dp).clip(CircleShape)
+                    .semantics {
+                        contentDescription = when {
+                            listening -> "停止录音"
+                            stopping -> "正在识别"
+                            else -> "语音输入"
+                        }
+                        role = Role.Button
+                        selected = listening
+                    }
+                    .background(
+                        if (listening) AtelierTheme.colors.error.copy(alpha = 0.16f) else tokens.paper,
+                    )
+                    .border(
+                        1.dp,
+                        if (listening) AtelierTheme.colors.error.copy(alpha = 0.45f) else tokens.hairline,
+                        CircleShape,
+                    )
+                    .clickable {
+                        when {
+                            listening -> stop()
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED -> start()
+                            else -> permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                CognaraIcon(
+                    if (listening) "stop" else "mic",
+                    size = 22.dp,
+                    tint = if (listening) {
+                        AtelierTheme.colors.error
+                    } else {
+                        tokens.accent
+                    },
+                )
+            }
+        }
+        if (listening) {
+            Spacer(Modifier.heightIn(min = 6.dp))
+            VoiceWaveform(rms = rms, color = AtelierTheme.colors.error)
+            Text(
+                partial.ifBlank { "正在听…说完点停止" },
+                style = AtelierTheme.text.bodySmall,
+                color = if (partial.isBlank()) tokens.softInk else tokens.ink,
+                modifier = Modifier.widthIn(max = 190.dp).padding(top = 4.dp),
             )
-            .clickable {
-                when {
-                    listening -> stop()
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.RECORD_AUDIO,
-                    ) == PackageManager.PERMISSION_GRANTED -> start()
-                    else -> permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            },
-        contentAlignment = Alignment.Center,
+        } else if (stopping) {
+            Spacer(Modifier.heightIn(min = 6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "识别中",
+                    style = AtelierTheme.text.bodySmall,
+                    color = tokens.softInk,
+                )
+                Spacer(Modifier.width(6.dp))
+                TypingDots(tokens.accent)
+            }
+        }
+    }
+}
+
+/**
+ * Five-bar mic level meter: bar heights follow the recognizer RMS so
+ * the waveform dances with the learner's actual voice, with a gentle
+ * idle sway so silence still looks alive rather than frozen.
+ */
+@Composable
+internal fun VoiceWaveform(rms: Float, color: Color, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "waveform")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(900, easing = LinearEasing),
+            RepeatMode.Restart,
+        ),
+        label = "waveformPhase",
+    )
+    val level = ((rms + 2f) / 12f).coerceIn(0.06f, 1f)
+    Row(
+        modifier.heightIn(min = 26.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        CognaraIcon(
-            if (listening) "stop" else "mic",
-            size = 22.dp,
-            tint = if (listening) {
-                AtelierTheme.colors.error
-            } else {
-                tokens.accent
-            },
-        )
+        repeat(5) { index ->
+            val sway = 0.5f + 0.5f * sin((phase + index * 0.18f) * 2f * PI.toFloat())
+            val height = 5f + 19f * level * (0.45f + 0.55f * sway) *
+                if (index == 2) 1f else 0.78f
+            Box(
+                Modifier.width(4.dp).heightIn(min = height.dp, max = height.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(color.copy(alpha = 0.55f + 0.45f * level)),
+            )
+        }
     }
 }
 
@@ -281,6 +392,7 @@ fun TranscriptionPanel(
     var editedText by remember { mutableStateOf<String?>(null) }
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var consecutiveErrors by remember { mutableStateOf(0) }
+    var rms by remember { mutableStateOf(0f) }
 
     val committed = TranscriptText.joinSegments(segments)
     val displayText = editedText ?: TranscriptText.mergePartial(committed, partial)
@@ -309,7 +421,7 @@ fun TranscriptionPanel(
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) { listening = true }
                 override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onRmsChanged(rmsdB: Float) { rms = rmsdB }
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() = Unit
                 override fun onError(error: Int) {
@@ -423,22 +535,54 @@ fun TranscriptionPanel(
             color = AtelierTheme.colors.onSurfaceVariant,
         )
         if (active || listening) {
-            Box(
+            Column(
                 Modifier.fillMaxWidth()
-                    .heightIn(min = 96.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(AtelierTheme.colors.surfaceVariant.copy(alpha = 0.6f))
                     .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    displayText.ifBlank { "正在听…开始说话吧" },
-                    style = AtelierTheme.text.bodyLarge,
-                    color = if (displayText.isBlank()) {
-                        AtelierTheme.colors.onSurfaceVariant
-                    } else {
-                        AtelierTheme.colors.onSurface
-                    },
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    VoiceWaveform(rms = rms, color = AtelierTheme.colors.error)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (listening) "正在听…" else "识别中…",
+                        style = AtelierTheme.text.bodySmall,
+                        color = AtelierTheme.colors.onSurfaceVariant,
+                    )
+                }
+                // Committed segments in ink, the in-flight partial in
+                // accent bold so it reads as still-forming text.
+                val committedText = TranscriptText.joinSegments(segments)
+                val partialText = partial.trim()
+                if (committedText.isBlank() && partialText.isBlank()) {
+                    Text(
+                        "开始说话吧",
+                        style = AtelierTheme.text.bodyLarge,
+                        color = AtelierTheme.colors.onSurfaceVariant,
+                    )
+                } else {
+                    val tokens = cognaraTokens()
+                    Text(
+                        buildAnnotatedString {
+                            if (committedText.isNotBlank()) {
+                                withStyle(SpanStyle(color = tokens.ink)) {
+                                    append(committedText)
+                                }
+                            }
+                            if (partialText.isNotBlank()) {
+                                if (committedText.isNotBlank()) append(" ")
+                                withStyle(
+                                    SpanStyle(
+                                        color = tokens.accent,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                ) { append(partialText) }
+                            }
+                        },
+                        style = AtelierTheme.text.bodyLarge,
+                    )
+                }
             }
         } else {
             OutlinedTextField(

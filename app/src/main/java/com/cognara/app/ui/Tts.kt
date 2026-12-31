@@ -8,6 +8,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import com.cognara.app.engine.PlaybackRhythm
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -71,25 +72,75 @@ class TeacherTts(context: Context) {
     val chineseVoiceAvailable: StateFlow<Boolean?> =
         _chineseVoiceAvailable.asStateFlow()
 
+    // Sentence queue bookkeeping: one speak() call is queued sentence
+    // by sentence with a silent breath between sentences, so the
+    // teacher pauses at punctuation instead of reading in one rush.
+    // Utterance ids look like "cognara-teacher-<seq>-<sentenceIndex>"
+    // (gaps use "<seq>-gap-<index>"); only the last sentence finishing
+    // clears the speaking state.
+    @Volatile
+    private var speakSeq = 0
+
+    @Volatile
+    private var lastUtteranceId: String? = null
+
+    @Volatile
+    private var sentenceOffsets: List<Int> = emptyList()
+
+    // Character range of the original text currently being voiced,
+    // from onRangeStart (API 26+); null when idle or unsupported, in
+    // which case the subtitle karaoke falls back to its own pacing.
+    private val _spokenRange = MutableStateFlow<IntRange?>(null)
+    val spokenRange: StateFlow<IntRange?> = _spokenRange.asStateFlow()
+
+    private fun utteranceIndex(id: String?): Int? {
+        if (id == null || !id.startsWith(TEACHER_UTTERANCE_ID)) return null
+        return id.substringAfterLast('-').toIntOrNull()
+    }
+
     private fun installUtteranceListener() {
         runCatching {
             engine.setOnUtteranceProgressListener(
                 object : UtteranceProgressListener() {
                     override fun onStart(id: String?) {
-                        if (id == TEACHER_UTTERANCE_ID) _speaking.value = true
+                        if (id == null || !id.startsWith(TEACHER_UTTERANCE_ID)) return
+                        _speaking.value = true
+                        val index = utteranceIndex(id)
+                        val offset = index?.let { sentenceOffsets.getOrNull(it) }
+                        if (offset != null) _spokenRange.value = offset..offset
+                    }
+
+                    override fun onRangeStart(
+                        utteranceId: String?,
+                        start: Int,
+                        end: Int,
+                        frame: Int,
+                    ) {
+                        val index = utteranceIndex(utteranceId) ?: return
+                        val offset = sentenceOffsets.getOrNull(index) ?: return
+                        _spokenRange.value = (offset + start)..(offset + end)
                     }
 
                     override fun onDone(id: String?) {
-                        if (id == TEACHER_UTTERANCE_ID) _speaking.value = false
+                        if (id != null && id == lastUtteranceId) {
+                            _speaking.value = false
+                            _spokenRange.value = null
+                        }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(id: String?) {
-                        if (id == TEACHER_UTTERANCE_ID) _speaking.value = false
+                        if (id != null && id == lastUtteranceId) {
+                            _speaking.value = false
+                            _spokenRange.value = null
+                        }
                     }
 
                     override fun onError(id: String?, errorCode: Int) {
-                        if (id == TEACHER_UTTERANCE_ID) _speaking.value = false
+                        if (id != null && id == lastUtteranceId) {
+                            _speaking.value = false
+                            _spokenRange.value = null
+                        }
                     }
                 },
             )
@@ -135,28 +186,52 @@ class TeacherTts(context: Context) {
         if (ready) engine.setPitch(pitch)
     }
 
-    fun speak(text: String) {
-        if (text.isBlank()) return
-        if (!ready) {
-            pending = text
-            pendingPitch = null
-            return
-        }
-        engine.setPitch(pitch)
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, TEACHER_UTTERANCE_ID)
-    }
+    fun speak(text: String) = speakInternal(text, null)
 
     /** Speak with a one-off pitch (does not change the stored pitch). */
-    fun speak(text: String, pitch: Float) {
+    fun speak(text: String, pitch: Float) = speakInternal(text, pitch)
+
+    private fun speakInternal(text: String, pitchOverride: Float?) {
         if (text.isBlank()) return
-        val clamped = pitch.coerceIn(0.5f, 2.0f)
         if (!ready) {
             pending = text
-            pendingPitch = clamped
+            pendingPitch = pitchOverride
             return
         }
-        engine.setPitch(clamped)
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, TEACHER_UTTERANCE_ID)
+        engine.setPitch(pitchOverride?.coerceIn(0.5f, 2.0f) ?: pitch)
+        val sentences = PlaybackRhythm.splitSentences(text)
+            .ifEmpty { listOf(text.trim()) }
+        // Map each sentence back to its offset in the original text so
+        // onRangeStart can drive the subtitle karaoke highlight.
+        val offsets = mutableListOf<Int>()
+        var cursor = 0
+        for (sentence in sentences) {
+            val found = text.indexOf(sentence, cursor)
+            val offset = if (found >= 0) found else cursor
+            offsets.add(offset)
+            cursor = offset + sentence.length
+        }
+        sentenceOffsets = offsets
+        val seq = ++speakSeq
+        lastUtteranceId = "$TEACHER_UTTERANCE_ID-$seq-${sentences.lastIndex}"
+        _spokenRange.value = null
+        sentences.forEachIndexed { index, sentence ->
+            if (index > 0) {
+                runCatching {
+                    engine.playSilentUtterance(
+                        PlaybackRhythm.sentenceGapMillis(sentences[index - 1]),
+                        TextToSpeech.QUEUE_ADD,
+                        "$TEACHER_UTTERANCE_ID-$seq-gap-$index",
+                    )
+                }
+            }
+            engine.speak(
+                sentence,
+                if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                null,
+                "$TEACHER_UTTERANCE_ID-$seq-$index",
+            )
+        }
     }
 
     /** True once the engine finished initializing successfully. */
@@ -222,6 +297,7 @@ class TeacherTts(context: Context) {
         // Synthesis borrowed the utterance listener; give it back so
         // speaking state keeps tracking teacher narration afterwards.
         installUtteranceListener()
+        _spokenRange.value = null
         _speaking.value = false
         return finished == true && file.exists() && file.length() > 44
     }
@@ -229,11 +305,15 @@ class TeacherTts(context: Context) {
     fun stop() {
         pending = null
         pendingPitch = null
+        lastUtteranceId = null
+        _spokenRange.value = null
         _speaking.value = false
         runCatching { engine.stop() }
     }
 
     fun shutdown() {
+        lastUtteranceId = null
+        _spokenRange.value = null
         _speaking.value = false
         runCatching {
             engine.stop()

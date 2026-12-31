@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
@@ -401,6 +402,8 @@ fun CreateScreen(
                         color = t.softInk,
                         maxLines = 6,
                     )
+                    AtelierShimmerBox(Modifier.fillMaxWidth(0.86f).height(12.dp))
+                    AtelierShimmerBox(Modifier.fillMaxWidth(0.58f).height(12.dp))
                 }
             }
         }
@@ -567,7 +570,18 @@ private fun StudioModeToggle(mode: Int, onSelect: (Int) -> Unit) {
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(50))
-                    .background(if (selected) t.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+                    .background(
+                        if (selected) {
+                            Brush.horizontalGradient(listOf(t.accentSoft, t.brandViolet.copy(alpha = if (t.dark) 0.36f else 0.18f)))
+                        } else {
+                            Brush.horizontalGradient(
+                                listOf(
+                                    androidx.compose.ui.graphics.Color.Transparent,
+                                    androidx.compose.ui.graphics.Color.Transparent,
+                                ),
+                            )
+                        },
+                    )
                     .heightIn(min = 48.dp)
                     .clickable { onSelect(value) }
                     .semantics {

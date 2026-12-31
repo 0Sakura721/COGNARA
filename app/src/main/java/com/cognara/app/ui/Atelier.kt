@@ -3,6 +3,7 @@ package com.cognara.app.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,7 +38,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -94,13 +102,17 @@ fun AtelierHeader(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(t.accent))
-                Spacer(Modifier.width(8.dp))
+                CognaraIcon("spark", size = 13.dp, tint = t.star)
+                Spacer(Modifier.width(7.dp))
                 Text(
                     eyebrow,
-                    style = AtelierTheme.text.labelSmall,
+                    style = AtelierTheme.text.eyebrow,
                     color = t.accent,
-                    letterSpacing = 1.4.sp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    Modifier.weight(1f).height(1.dp)
+                        .background(Brush.horizontalGradient(listOf(t.hairline, Color.Transparent))),
                 )
             }
             Text(
@@ -137,10 +149,12 @@ fun PaperCard(
     // theme change (dark text on a still-dark card and vice versa).
     val shape = RoundedCornerShape(20.dp)
     val interactionSource = remember { MutableInteractionSource() }
+    val elevation = if (t.dark) 1.dp else 3.dp
     val base = if (onClick != null) {
         modifier
             .fillMaxWidth()
             .pressSpring(interactionSource = interactionSource, pressedScale = 0.985f)
+            .shadow(elevation, shape, clip = false, ambientColor = t.shadowTint, spotColor = t.shadowTint)
             .clip(shape)
             .background(containerColor)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
@@ -148,6 +162,7 @@ fun PaperCard(
     } else {
         modifier
             .fillMaxWidth()
+            .shadow(elevation, shape, clip = false, ambientColor = t.shadowTint, spotColor = t.shadowTint)
             .clip(shape)
             .background(containerColor)
             .border(1.dp, t.hairline, shape)
@@ -259,7 +274,13 @@ fun AtelierPrimaryButton(
             .heightIn(min = 52.dp)
             .pressSpring(interactionSource = interactionSource, enabled = enabled)
             .clip(RoundedCornerShape(16.dp))
-            .background(animatedBg)
+            .background(
+                if (enabled) {
+                    Brush.horizontalGradient(listOf(animatedBg, t.brandViolet))
+                } else {
+                    Brush.horizontalGradient(listOf(animatedBg, animatedBg))
+                },
+            )
             .semantics {
                 contentDescription = text
                 role = Role.Button
@@ -369,7 +390,17 @@ fun AtelierTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     val t = cognaraTokens()
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
+    var focused by remember { mutableStateOf(false) }
+    val borderColor by animateColorAsState(
+        when {
+            isError -> AtelierTheme.colors.error
+            focused -> t.accent
+            else -> t.hairline
+        },
+        tween(180),
+        label = "fieldBorder",
+    )
     val textStyle: TextStyle = AtelierTheme.text.bodyLarge.copy(color = t.ink)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label != null) {
@@ -379,8 +410,8 @@ fun AtelierTextField(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(t.card)
-                .border(1.dp, if (isError) AtelierTheme.colors.error else t.hairline, shape)
+                .background(if (focused) t.card else t.paper)
+                .border(if (focused) 1.5.dp else 1.dp, borderColor, shape)
                 .padding(horizontal = 14.dp, vertical = if (singleLine) 12.dp else 11.dp),
             verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
         ) {
@@ -399,7 +430,7 @@ fun AtelierTextField(
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
                     textStyle = textStyle,
                     singleLine = singleLine,
                     minLines = minLines,
@@ -500,10 +531,19 @@ fun AtelierCoverArt(
     val t = cognaraTokens()
     val accent = coverAccent(seed)
     val family = ((seed % 4) + 4) % 4
+    val coverColors = listOf(accent, t.brandViolet)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(t.paper)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        coverColors[0].copy(alpha = if (t.dark) 0.34f else 0.16f),
+                        coverColors[1].copy(alpha = if (t.dark) 0.30f else 0.13f),
+                        t.paper,
+                    ),
+                ),
+            )
             .clearAndSetSemantics { },
     ) {
         Canvas(Modifier.matchParentSize()) {
@@ -512,6 +552,20 @@ fun AtelierCoverArt(
             val stroke = Stroke(width = 1.6f)
             val faint = accent.copy(alpha = 0.22f)
             val strong = accent.copy(alpha = 0.78f)
+            // 星光点缀（品牌星环意象，位置由 seed 确定性散布）
+            val starColor = if (t.dark) CognaraBrand.star else CognaraBrand.violet
+            for (i in 0 until 7) {
+                val fx = ((seed * 37 + i * 53) % 90 + 5) / 100f
+                val fy = ((seed * 17 + i * 29) % 70 + 12) / 100f
+                val cx = w * fx
+                val cy = h * fy
+                val rad = if (i % 3 == 0) 3.2f else 2f
+                drawCircle(starColor.copy(alpha = 0.75f), rad, Offset(cx, cy))
+                if (i % 3 == 0) {
+                    drawLine(starColor.copy(alpha = 0.55f), Offset(cx - rad * 2.6f, cy), Offset(cx + rad * 2.6f, cy), 1.3f)
+                    drawLine(starColor.copy(alpha = 0.55f), Offset(cx, cy - rad * 2.6f), Offset(cx, cy + rad * 2.6f), 1.3f)
+                }
+            }
             when (family) {
                 0 -> {
                     // 同心圆规
@@ -598,4 +652,217 @@ fun AtelierCoverArt(
             }
         }
     }
+}
+
+/** 图标磁贴：渐变软底 + 真实矢量图标，列表/入口统一规格。 */
+@Composable
+fun AtelierIconTile(
+    icon: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    tint: Color = cognaraTokens().accent,
+) {
+    val t = cognaraTokens()
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.32f))
+            .background(
+                Brush.linearGradient(
+                    listOf(t.accentSoft, t.brandViolet.copy(alpha = if (t.dark) 0.30f else 0.14f)),
+                ),
+            )
+            .border(1.dp, t.hairline, RoundedCornerShape(size * 0.32f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        CognaraIcon(icon, size = size * 0.52f, tint = tint)
+    }
+}
+
+/**
+ * 精致空状态：Canvas 星环插画 + 标题 + 说明 + 可选行动按钮。
+ * [icon] 决定中央图形，其余星轨/星光由品牌色统一绘制。
+ */
+@Composable
+fun AtelierEmptyState(
+    icon: String,
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    actionIcon: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val t = cognaraTokens()
+    PaperCard(modifier = modifier) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(Modifier.size(112.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.matchParentSize()) {
+                    val c = Offset(size.width / 2f, size.height / 2f)
+                    val r = size.minDimension / 2f
+                    drawCircle(t.accentSoft.copy(alpha = 0.65f), r * 0.92f, c)
+                    drawCircle(t.accent.copy(alpha = 0.20f), r * 0.92f, c, style = Stroke(width = 1.4f))
+                    // 倾斜星环
+                    val ring = Path().apply {
+                        addOval(
+                            androidx.compose.ui.geometry.Rect(
+                                c.x - r * 0.98f, c.y - r * 0.38f,
+                                c.x + r * 0.98f, c.y + r * 0.38f,
+                            ),
+                        )
+                    }
+                    drawPath(ring, t.brandViolet.copy(alpha = 0.55f), style = Stroke(width = 2.2f))
+                    // 星光
+                    listOf(
+                        Offset(c.x + r * 0.66f, c.y - r * 0.62f) to 4f,
+                        Offset(c.x - r * 0.74f, c.y - r * 0.34f) to 3f,
+                        Offset(c.x + r * 0.44f, c.y + r * 0.70f) to 2.6f,
+                        Offset(c.x - r * 0.52f, c.y + r * 0.58f) to 2.2f,
+                    ).forEach { (pos, rad) ->
+                        drawCircle(t.star, rad, pos)
+                        drawLine(t.star.copy(alpha = 0.7f), Offset(pos.x - rad * 2.4f, pos.y), Offset(pos.x + rad * 2.4f, pos.y), 1.4f)
+                        drawLine(t.star.copy(alpha = 0.7f), Offset(pos.x, pos.y - rad * 2.4f), Offset(pos.x, pos.y + rad * 2.4f), 1.4f)
+                    }
+                }
+                Box(
+                    Modifier.size(56.dp).clip(CircleShape).background(t.card)
+                        .border(1.dp, t.hairline, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CognaraIcon(icon, size = 28.dp, tint = t.accent)
+                }
+            }
+            Text(title, style = AtelierTheme.text.titleMedium, color = t.ink)
+            Text(
+                body,
+                style = AtelierTheme.text.bodyMedium,
+                color = t.softInk,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.height(4.dp))
+                AtelierPrimaryButton(text = actionLabel, icon = actionIcon, onClick = onAction)
+            }
+        }
+    }
+}
+
+/** shimmer 骨架块：横向流光，颜色随主题派生，深浅不串。 */
+@Composable
+fun AtelierShimmerBox(
+    modifier: Modifier = Modifier,
+    corner: Dp = 12.dp,
+) {
+    val t = cognaraTokens()
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "shimmer")
+    val shift by transition.animateFloat(
+        initialValue = -1f,
+        targetValue = 2f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = tween(1300, easing = androidx.compose.animation.core.LinearEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
+        ),
+        label = "shimmerShift",
+    )
+    val base = if (t.dark) t.card else t.hairline.copy(alpha = 0.55f)
+    val glow = if (t.dark) t.accentSoft else Color.White.copy(alpha = 0.85f)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(corner))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(base, glow, base),
+                    start = Offset(shift * 420f - 420f, 0f),
+                    end = Offset(shift * 420f, 0f),
+                ),
+            ),
+    )
+}
+
+/** 课程卡骨架屏：封面 + 标题行 + 进度线占位。 */
+@Composable
+fun AtelierSkeletonCard(modifier: Modifier = Modifier) {
+    PaperCard(modifier = modifier) {
+        Column {
+            AtelierShimmerBox(Modifier.fillMaxWidth().height(112.dp), corner = 0.dp)
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AtelierShimmerBox(Modifier.fillMaxWidth(0.72f).height(20.dp))
+                AtelierShimmerBox(Modifier.fillMaxWidth(0.92f).height(14.dp))
+                AtelierShimmerBox(Modifier.fillMaxWidth(0.45f).height(14.dp))
+                AtelierShimmerBox(Modifier.fillMaxWidth().height(4.dp), corner = 50.dp)
+            }
+        }
+    }
+}
+
+/** 列表骨架：若干行图标+双行文字占位。 */
+@Composable
+fun AtelierSkeletonList(rows: Int = 4, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(rows) {
+            PaperCard {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AtelierShimmerBox(Modifier.size(44.dp), corner = 14.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AtelierShimmerBox(Modifier.fillMaxWidth(0.62f).height(16.dp))
+                        AtelierShimmerBox(Modifier.fillMaxWidth(0.88f).height(13.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 品牌渐变进度条：平滑动画到目标值，圆角轨道。 */
+@Composable
+fun AtelierProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    height: Dp = 6.dp,
+) {
+    val t = cognaraTokens()
+    val animated by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(650, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "progressBar",
+    )
+    Box(
+        modifier = modifier.fillMaxWidth().height(height)
+            .clip(RoundedCornerShape(50)).background(t.hairline),
+    ) {
+        Box(
+            Modifier.fillMaxWidth(animated).height(height)
+                .clip(RoundedCornerShape(50))
+                .background(Brush.horizontalGradient(listOf(t.accent, t.brandViolet))),
+        )
+    }
+}
+
+/**
+ * 列表入场：淡入 + 轻微上移，按 [index] 错峰（封顶延迟防长列表拖沓）。
+ * 仅动画 alpha/位移，不拦截点击，零点击延迟。
+ */
+@Composable
+fun Modifier.enterFade(index: Int = 0): Modifier {
+    var shown by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { shown = true }
+    val alpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(320, delayMillis = (index.coerceAtMost(6)) * 45),
+        label = "enterAlpha",
+    )
+    val offsetY by animateDpAsState(
+        targetValue = if (shown) 0.dp else 14.dp,
+        animationSpec = tween(320, delayMillis = (index.coerceAtMost(6)) * 45),
+        label = "enterOffset",
+    )
+    return this.alpha(alpha).offset(y = offsetY)
 }

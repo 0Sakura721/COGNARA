@@ -60,6 +60,7 @@ import com.cognara.app.data.WorkbenchContext
 import com.cognara.app.data.WorkbenchMessage
 import com.cognara.app.net.ReasoningEffort
 import java.text.SimpleDateFormat
+import kotlinx.coroutines.delay
 import java.util.Date
 import java.util.Locale
 
@@ -372,12 +373,26 @@ fun WorkbenchPanel(
                             color = t.accent,
                             strokeWidth = 2.dp,
                         )
-                        Text(
-                            if (effort == ReasoningEffort.AUTO) "规划智能体正在思考…" else
-                                "规划智能体正在思考（${effort.label}）…",
-                            style = AtelierTheme.text.bodyMedium,
-                            color = t.softInk,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                if (effort == ReasoningEffort.AUTO) {
+                                    "规划智能体正在思考：先定核心问题，再排认知梯度…"
+                                } else {
+                                    "规划智能体正在思考（${effort.label}）：先定核心问题，再排认知梯度…"
+                                },
+                                style = AtelierTheme.text.bodyMedium,
+                                color = t.softInk,
+                            )
+                            val fragment = writingFragment(streamPreview)
+                            if (fragment.isNotBlank()) {
+                                Text(
+                                    "正在写：「$fragment」",
+                                    style = AtelierTheme.text.bodySmall,
+                                    color = t.accent,
+                                    maxLines = 2,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -684,6 +699,12 @@ fun WorkbenchPanel(
             }
         }
 
+        if (generating) {
+            Box(Modifier.padding(horizontal = AtelierSpace.gutter)) {
+                GenerationControls(viewModel)
+            }
+            Spacer(Modifier.height(10.dp))
+        }
         GenerationFailureCard(viewModel)
         Spacer(Modifier.height(10.dp))
     }
@@ -969,14 +990,87 @@ private fun MentionPicker(
 }
 
 /**
- * While a generation is running: cancel it, or record an extra
- * instruction for the NEXT generation (it does not change the round
- * already running). Shared by the classic flow and the workbench.
+ * 从流式 JSON 预览里捞一句人话（讲解稿或标题片段），
+ * 让等待时看到的是「正在写什么」，而不是一串原始 JSON。
+ */
+private fun writingFragment(preview: String): String {
+    if (preview.isBlank()) return ""
+    val narration = Regex("\"narration\"\\s*:\\s*\"([^\"]{4,80})")
+        .findAll(preview).lastOrNull()?.groupValues?.get(1)
+    if (!narration.isNullOrBlank()) return narration.take(42)
+    val title = Regex("\"title\"\\s*:\\s*\"([^\"]{2,40})")
+        .findAll(preview).lastOrNull()?.groupValues?.get(1)
+    return title?.take(42).orEmpty()
+}
+
+/** 已用时格式化：45秒 / 1分20秒。 */
+private fun formatElapsed(seconds: Long): String =
+    if (seconds < 60) "${seconds}秒" else "${seconds / 60}分${seconds % 60}秒"
+
+/**
+ * While a generation is running: progress narrative (stage, which scene
+ * is being written, elapsed and rough remaining time), cancel, or record
+ * an extra instruction for the NEXT generation (it does not change the
+ * round already running). Shared by the classic flow and the workbench.
  */
 @Composable
 fun GenerationControls(viewModel: CognaraViewModel) {
     val t = cognaraTokens()
     var steerText by remember { mutableStateOf("") }
+    val busyText by viewModel.busy.collectAsState()
+    val streamPreview by viewModel.streamPreview.collectAsState()
+    val outline by viewModel.outline.collectAsState()
+
+    // 已用时：每秒刷新一次，只驱动文案，不阻塞任何点击。
+    var elapsedSeconds by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        val startedAt = System.currentTimeMillis()
+        while (true) {
+            elapsedSeconds = (System.currentTimeMillis() - startedAt) / 1000
+            delay(1000)
+        }
+    }
+
+    val items = outline?.items.orEmpty()
+    val isCourse = busyText?.contains("课堂") == true || busyText?.contains("场景") == true
+    // 流式预览只保留尾部，靠大纲标题在预览中出现的位置估算写到第几页。
+    val writingIndex = if (isCourse && streamPreview.isNotBlank()) {
+        items.indices.lastOrNull { i ->
+            items[i].title.length >= 2 && streamPreview.contains(items[i].title.take(6))
+        } ?: -1
+    } else {
+        -1
+    }
+    val stageLine = when {
+        busyText?.contains("重试") == true ->
+            "刚才那一轮没成功，正在自动重试一次——大纲和你的设置都还在，不用重新填。"
+        busyText?.contains("大纲") == true ->
+            "正在规划大纲：先定核心问题，再排认知梯度与场景配比。"
+        busyText?.contains("改写") == true ->
+            "正在改写这一页：落实你的指令，同时守住讲解质量。"
+        isCourse && writingIndex >= 0 ->
+            "正在写第 ${writingIndex + 1} / ${items.size} 个场景「${items[writingIndex].title}」，" +
+                "前面的场景已经写好。"
+        isCourse ->
+            "正在逐场景生成课堂：讲解稿、要点、互动动作一页页写。"
+        else -> busyText ?: "正在生成…"
+    }
+    val microcopy = listOf(
+        "讲解稿会带例子和类比，不是把要点读一遍。",
+        "题目干扰项按真实误解来出，解析会讲清错因。",
+        "仿真参数会落在能观察到变化的范围里。",
+        "每一页都有串场词，整节课像一条线。",
+        "生成后会自动校验：动作序号、答案位置、仿真可用性。",
+    )
+    val tip = microcopy[((elapsedSeconds / 9) % microcopy.size).toInt()]
+    val estimatedTotal = when {
+        busyText?.contains("大纲") == true -> 35L
+        isCourse -> 20L + items.size.coerceAtLeast(8) * 14L
+        else -> 30L
+    }
+    val remaining = estimatedTotal - elapsedSeconds
+    val fragment = writingFragment(streamPreview)
+
     Column(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -988,13 +1082,64 @@ fun GenerationControls(viewModel: CognaraViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(15.dp), color = t.accent, strokeWidth = 2.dp)
             Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stageLine, style = AtelierTheme.text.bodyMedium, color = t.ink)
+                Text(
+                    "已用时 ${formatElapsed(elapsedSeconds)} · " +
+                        if (remaining > 5) {
+                            "预计还需约 ${formatElapsed(remaining)}（估算）"
+                        } else {
+                            "比预计久一点，模型还在写，请稍等"
+                        },
+                    style = AtelierTheme.text.bodySmall,
+                    color = t.softInk,
+                )
+            }
+        }
+        if (fragment.isNotBlank()) {
             Text(
-                "正在生成。追加的指令不会改变这一轮，会在下一次生成时带上；也可以取消重来",
-                style = AtelierTheme.text.bodyMedium,
-                color = t.ink,
-                modifier = Modifier.weight(1f),
+                "正在写：「$fragment」",
+                style = AtelierTheme.text.bodySmall,
+                color = t.accent,
+                maxLines = 2,
             )
         }
+        if (isCourse && items.isNotEmpty()) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items.forEachIndexed { index, item ->
+                    val done = writingIndex >= 0 && index < writingIndex
+                    val current = index == writingIndex
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (current) t.accentSoft else t.paper)
+                            .border(1.dp, t.hairline, RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (done) {
+                            CognaraIcon("check", size = 12.dp, tint = t.accent)
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            "${index + 1} ${item.title.take(10)}",
+                            style = AtelierTheme.text.labelSmall,
+                            color = if (done || current) t.ink else t.softInk,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        Text(tip, style = AtelierTheme.text.bodySmall, color = t.softInk)
+        Text(
+            "追加的指令不会改变这一轮，会在下一次生成时带上；也可以取消重来。",
+            style = AtelierTheme.text.bodySmall,
+            color = t.softInk,
+        )
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1058,6 +1203,20 @@ fun GenerationChecklistCard(
                 style = AtelierTheme.text.labelMedium,
                 color = t.softInk,
             )
+        }
+        val activeLabel = steps.firstOrNull { it.state == GenStepState.ACTIVE }?.label
+        val narrative = when {
+            steps.any { it.state == GenStepState.FAILED } ->
+                "这一轮没成功，已用本地模板兜底；可以在下方原样重试或换个模型。"
+            activeLabel?.contains("规划") == true -> "先想清楚核心问题与梯度，再动手写。"
+            activeLabel?.contains("大纲") == true -> "大纲决定整节课的骨架，写好后可以先编辑再生成。"
+            activeLabel?.contains("场景") == true -> "逐页写讲解稿、要点与互动动作，写好的场景会逐个亮起。"
+            activeLabel?.contains("完成") == true -> "最后校验并保存：题目、动作与仿真都会过一遍检查。"
+            steps.all { it.state == GenStepState.DONE } -> "生成完成，可以进课堂了。"
+            else -> ""
+        }
+        if (narrative.isNotBlank()) {
+            Text(narrative, style = AtelierTheme.text.bodySmall, color = t.softInk)
         }
         steps.forEach { step ->
             key(step.label) {
@@ -1146,6 +1305,24 @@ fun GenerationFailureCard(viewModel: CognaraViewModel) {
             style = AtelierTheme.text.bodySmall,
             color = t.softInk,
         )
+        val advice = when {
+            current.message.contains("401") || current.message.contains("403") ||
+                current.message.contains("unauthorized", ignoreCase = true) ||
+                current.message.contains("api key", ignoreCase = true) ->
+                "看起来是鉴权问题：先到设置里核对 API Key 与接口地址，改好后原样重试即可，大纲不用重填。"
+            current.message.contains("429") ||
+                current.message.contains("rate", ignoreCase = true) ||
+                current.message.contains("限流") ->
+                "看起来是限流：稍等一分钟再原样重试，或换一个模型试试。"
+            current.message.contains("无法解析") || current.message.contains("解析") ->
+                "模型返回的内容没能解析成课堂：换一个模型重试通常更有效；本地模板课堂已经能先上课。"
+            current.message.contains("timeout", ignoreCase = true) ||
+                current.message.contains("超时") || current.message.contains("timed out", ignoreCase = true) ->
+                "看起来是超时：网络恢复后原样重试；材料很长时可以先精简材料再试。"
+            else ->
+                "可以原样重试一次；若反复失败，换一个模型或检查网络与接口地址。本地模板结果已经保存，不会丢。"
+        }
+        Text(advice, style = AtelierTheme.text.bodySmall, color = t.ink)
         AtelierTextField(
             value = alternateModel,
             onValueChange = { alternateModel = it },

@@ -3,6 +3,14 @@ package com.cognara.app.ui
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,9 +51,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
@@ -68,6 +74,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +83,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
@@ -98,6 +107,7 @@ import com.cognara.app.data.SceneType
 import com.cognara.app.engine.ActionEngine
 import com.cognara.app.engine.ClassroomAction
 import com.cognara.app.engine.Playback
+import com.cognara.app.engine.PlaybackRhythm
 import com.cognara.app.engine.PlaybackState
 import java.io.File
 import kotlinx.coroutines.delay
@@ -384,34 +394,42 @@ fun ClassroomScreen(
             }
             return@LaunchedEffect
         }
+        // Pacing comes from PlaybackRhythm: each action holds the
+        // stage for its own duration plus a breath before the next,
+        // so board strokes land, highlights register, and the teacher
+        // pauses between sentences like a person talking.
+        suspend fun hold(current: ClassroomAction) {
+            val total = PlaybackRhythm.actionMillis(current) +
+                PlaybackRhythm.breathMillis(current, actions.getOrNull(actionIndex + 1))
+            delay((total / speed).toLong().coerceAtLeast(250L))
+        }
         when (action) {
             is ClassroomAction.Speak -> {
                 subtitleText = action.text
                 if (settings.ttsEnabled) tts.speak(action.text)
-                val millis = (action.text.length * 190L).coerceIn(2200L, 12000L)
-                delay((millis / speed).toLong().coerceAtLeast(600L))
+                hold(action)
             }
             is ClassroomAction.BoardText,
             is ClassroomAction.BoardShape,
             is ClassroomAction.BoardChart,
             -> {
                 showBoard = true
-                delay((950f / speed).toLong().coerceAtLeast(250L))
+                hold(action)
             }
             is ClassroomAction.Spotlight -> {
                 if (settings.spotlightEnabled) {
                     playback = playback.copy(spotlightIndex = action.bulletIndex)
                 }
-                delay((1700f / speed).toLong().coerceAtLeast(400L))
+                hold(action)
             }
             is ClassroomAction.Laser -> {
                 laserPos = action.xFraction to action.yFraction
                 showBoard = true
-                delay((1300f / speed).toLong().coerceAtLeast(300L))
+                hold(action)
             }
             is ClassroomAction.Pause -> {
                 subtitleText = "（停顿 ${action.seconds.toInt().coerceAtLeast(1)} 秒，想一想刚才的内容）"
-                delay((action.seconds * 1000f / speed).toLong().coerceAtLeast(300L))
+                hold(action)
             }
             is ClassroomAction.Ask -> {
                 resumeAfterAsk = true
@@ -426,29 +444,29 @@ fun ClassroomScreen(
             is ClassroomAction.Underline,
             is ClassroomAction.CircleMark,
             is ClassroomAction.Arrow,
-            -> delay((1400f / speed).toLong().coerceAtLeast(350L))
+            -> hold(action)
             is ClassroomAction.Table -> {
                 showBoard = true
-                delay((2200f / speed).toLong().coerceAtLeast(500L))
+                hold(action)
             }
             is ClassroomAction.CodeHighlight -> {
                 subtitleText = "看代码第 ${action.lineIndex + 1} 行"
-                delay((1600f / speed).toLong().coerceAtLeast(400L))
+                hold(action)
             }
             is ClassroomAction.QuizPrompt -> {
                 subtitleText = action.text
                 if (settings.ttsEnabled) tts.speak(action.text)
-                delay((2400f / speed).toLong().coerceAtLeast(600L))
+                hold(action)
             }
             is ClassroomAction.DiscussionStart -> {
                 subtitleText = "讨论：${action.topic}"
                 if (settings.classmatesEnabled) viewModel.loadDiscussion(scene)
-                delay((2600f / speed).toLong().coerceAtLeast(600L))
+                hold(action)
             }
             is ClassroomAction.SummaryCard -> {
                 subtitleText = action.text
                 if (settings.ttsEnabled) tts.speak(action.text)
-                delay((2800f / speed).toLong().coerceAtLeast(700L))
+                hold(action)
             }
             // v0.4 action kinds (engine-owned): compatible playback here —
             // spotlight/subtitle/delay — without new action classes.
@@ -457,11 +475,11 @@ fun ClassroomScreen(
                     playback = playback.copy(spotlightIndex = action.bulletIndex)
                 }
                 if (action.text.isNotBlank()) subtitleText = action.text
-                delay((1800f / speed).toLong().coerceAtLeast(450L))
+                hold(action)
             }
             is ClassroomAction.Annotate -> {
                 if (action.text.isNotBlank()) subtitleText = action.text
-                delay((1600f / speed).toLong().coerceAtLeast(400L))
+                hold(action)
             }
             is ClassroomAction.Poll -> {
                 subtitleText = "投票：${action.question}" +
@@ -470,12 +488,12 @@ fun ClassroomScreen(
                     } else {
                         ""
                     }
-                delay((3200f / speed).toLong().coerceAtLeast(800L))
+                hold(action)
             }
             is ClassroomAction.Timer -> {
                 val seconds = action.seconds.coerceIn(1, 120)
                 subtitleText = "${action.label}：$seconds 秒"
-                delay((seconds * 1000f / speed).toLong().coerceIn(500L, 30_000L))
+                hold(action)
             }
         }
         actionIndex++
@@ -513,24 +531,58 @@ fun ClassroomScreen(
                         style = AtelierTheme.text.bodyMedium,
                         color = AtelierTheme.colors.onSurfaceVariant,
                     )
+                    SmoothClassProgress(
+                        fraction = PlaybackRhythm.smoothProgress(
+                            sceneIndex = playback.sceneIndex,
+                            actionIndex = actionIndex,
+                            actionCount = actions.size,
+                            sceneCount = currentCourse.scenes.size,
+                            finished = playback.finished,
+                        ),
+                        sceneCount = currentCourse.scenes.size,
+                    )
+                    Text(
+                        if (playback.finished) {
+                            "本课已完成，共 ${currentCourse.scenes.size} 个场景"
+                        } else {
+                            "正在第 ${playback.sceneIndex + 1} / ${currentCourse.scenes.size} 个场景"
+                        },
+                        style = AtelierTheme.text.bodySmall,
+                        color = AtelierTheme.colors.onSurfaceVariant,
+                    )
                     currentCourse.scenes.forEachIndexed { index, s ->
                         val isCurrent = index == playback.sceneIndex && !playback.finished
+                        val isDone = playback.finished || index < playback.sceneIndex ||
+                            currentCourse.completed
+                        val tokens = cognaraTokens()
+                        val rowBg by androidx.compose.animation.animateColorAsState(
+                            when {
+                                isCurrent -> tokens.accentSoft
+                                isDone -> tokens.accentSoft.copy(alpha = 0.35f)
+                                else -> tokens.paper
+                            },
+                            tween(300),
+                            label = "directoryRowBg",
+                        )
                         Row(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (isCurrent) {
-                                        AtelierTheme.colors.primaryContainer
-                                    } else {
-                                        AtelierTheme.colors.surfaceVariant.copy(alpha = 0.45f)
-                                    },
+                                .background(rowBg)
+                                .border(
+                                    if (isCurrent) 2.dp else 1.dp,
+                                    if (isCurrent) tokens.accent else tokens.hairline.copy(alpha = 0.6f),
+                                    RoundedCornerShape(14.dp),
                                 )
                                 .semantics {
                                     contentDescription =
                                         "第 ${index + 1} 个场景：${s.title}（${s.type.label}）" +
-                                            if (isCurrent) "，当前场景" else ""
+                                            when {
+                                                isCurrent -> "，当前场景"
+                                                isDone -> "，已完成"
+                                                else -> "，未开始"
+                                            }
                                     role = Role.Button
-                                    selected = isCurrent
+                                    this.selected = isCurrent
                                 }
                                 .clickable {
                                     jumpTo(index)
@@ -539,24 +591,56 @@ fun ClassroomScreen(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                "${index + 1}",
-                                style = AtelierTheme.text.labelLarge,
-                                color = AtelierTheme.colors.primary,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            CognaraIcon(sceneTypeIcon(s.type), size = 18.dp)
+                            // Number badge flips to a check once done.
+                            Box(
+                                Modifier.size(30.dp).clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isCurrent -> tokens.accent
+                                            isDone -> tokens.accent.copy(alpha = 0.75f)
+                                            else -> tokens.accentSoft
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isDone && !isCurrent) {
+                                    CognaraIcon("check", size = 16.dp, tint = tokens.onAccent)
+                                } else {
+                                    Text(
+                                        "${index + 1}",
+                                        style = AtelierTheme.text.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isCurrent) tokens.onAccent else tokens.onAccentSoft,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            CognaraIcon(sceneTypeIcon(s.type), size = 18.dp, tint = tokens.accent)
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(s.title, style = AtelierTheme.text.bodyLarge, maxLines = 1)
                                 Text(
-                                    s.type.label,
+                                    s.title,
+                                    style = AtelierTheme.text.bodyLarge,
+                                    color = if (isDone && !isCurrent) tokens.softInk else tokens.ink,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    s.type.label + when {
+                                        isCurrent -> " · 正在讲"
+                                        isDone -> " · 已完成"
+                                        else -> ""
+                                    },
                                     style = AtelierTheme.text.bodySmall,
-                                    color = AtelierTheme.colors.onSurfaceVariant,
+                                    color = if (isCurrent) tokens.accent else tokens.softInk,
                                 )
                             }
                             if (isCurrent) {
-                                CognaraIcon("play", size = 16.dp, tint = AtelierTheme.colors.primary)
+                                if (playback.playing) {
+                                    TypingDots(tokens.accent)
+                                } else {
+                                    CognaraIcon("play", size = 16.dp, tint = tokens.accent)
+                                }
                             }
                         }
                         Row(
@@ -633,9 +717,16 @@ fun ClassroomScreen(
                     showZipConfirm = true
                 }
             }
-            LinearProgressIndicator(
-                progress = { Playback.progress(playback, currentCourse.scenes.size) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            SmoothClassProgress(
+                fraction = PlaybackRhythm.smoothProgress(
+                    sceneIndex = playback.sceneIndex,
+                    actionIndex = actionIndex,
+                    actionCount = actions.size,
+                    sceneCount = currentCourse.scenes.size,
+                    finished = playback.finished,
+                ),
+                sceneCount = currentCourse.scenes.size,
+                modifier = Modifier.padding(horizontal = 16.dp),
             )
 
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -664,8 +755,26 @@ fun ClassroomScreen(
                         AnimatedContent(
                             targetState = scene.id,
                             transitionSpec = {
-                                (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 24 })
-                                    .togetherWith(fadeOut(tween(120)))
+                                // Direction-aware: forward slides in from
+                                // the right, back from the left, with a
+                                // soft scale settle. Incoming stage is
+                                // clickable immediately (no gating).
+                                val fromIndex = currentCourse.scenes
+                                    .indexOfFirst { it.id == initialState }
+                                val toIndex = currentCourse.scenes
+                                    .indexOfFirst { it.id == targetState }
+                                val forward = toIndex >= fromIndex
+                                (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) {
+                                        if (forward) it / 9 else -it / 9
+                                    } +
+                                    slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it / 36 })
+                                    .togetherWith(
+                                        fadeOut(tween(180)) +
+                                            slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) {
+                                                if (forward) -it / 14 else it / 14
+                                            },
+                                    )
                             },
                             label = "sceneTransition",
                             modifier = stageModifier,
@@ -794,9 +903,17 @@ fun ClassroomScreen(
 
             // Subtitle bar: soft themed bubble, not an inverted strip.
             if (subtitleOn && !playback.finished && subtitleText.isNotBlank()) {
+                val spokenRange by tts.spokenRange.collectAsState()
                 SubtitleBar(
                     teacherName = settings.teacherName,
                     text = subtitleText,
+                    playing = playback.playing,
+                    speaking = ttsSpeaking,
+                    durationMillis = (PlaybackRhythm.speakMillis(subtitleText) / speed)
+                        .toLong().coerceAtLeast(900L),
+                    spokenFraction = spokenRange
+                        ?.takeIf { subtitleText.isNotEmpty() }
+                        ?.let { (it.last.toFloat() / subtitleText.length).coerceIn(0f, 1f) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
@@ -958,25 +1075,30 @@ fun ClassroomScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    teacherQuestion?.let { question ->
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = tokens.bubbleOut,
-                            ),
-                            shape = RoundedCornerShape(
-                                topStart = 18.dp,
-                                topEnd = 18.dp,
-                                bottomStart = 18.dp,
-                                bottomEnd = 4.dp,
-                            ),
-                        ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PersonaAvatar("我", 34.dp, raisedHand = true)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                question,
-                                modifier = Modifier.padding(14.dp),
-                                style = AtelierTheme.text.bodyLarge,
-                                color = tokens.onBubbleOut,
+                                if (teacherQuestion != null) "老师点到你了" else "你举手了",
+                                style = AtelierTheme.text.titleSmall,
+                                color = tokens.ink,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "课堂暂停中，老师停下来听你说",
+                                style = AtelierTheme.text.bodySmall,
+                                color = tokens.softInk,
                             )
                         }
+                        TintPill("举手中", icon = "hand")
+                    }
+                    teacherQuestion?.let { question ->
+                        StageSpeechBubble(
+                            name = settings.teacherName,
+                            text = question,
+                            teacher = true,
+                        )
                     }
                     if (resumeAfterAsk) {
                         Text(
@@ -1051,17 +1173,19 @@ fun ClassroomScreen(
                         )
                     }
                     if (askBusy && askAnswer.isEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(18.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text("${settings.teacherName}正在思考…")
-                        }
+                        StageSpeechBubble(
+                            name = settings.teacherName,
+                            text = "",
+                            teacher = true,
+                            speaking = true,
+                        )
                     }
                     if (askAnswer.isNotBlank()) {
-                        ChatBubble(
+                        StageSpeechBubble(
                             name = settings.teacherName,
                             text = askAnswer,
-                            mine = false,
+                            teacher = true,
+                            speaking = askBusy || ttsSpeaking,
                         )
                     }
                 }
@@ -1083,54 +1207,177 @@ fun ClassroomScreen(
 
 
 /**
- * Teacher subtitle as a soft themed bubble (same in-bubble language as
- * the discussion panel) instead of an inverted black/white bar.
+ * Teacher subtitle as a speech bubble with karaoke pacing: the
+ * sentence being spoken fills in accent character by character.
+ * Progress prefers the real TTS word range ([spokenFraction]) and
+ * falls back to the rhythm estimate; pausing freezes the fill.
  */
 @Composable
-internal fun SubtitleBar(teacherName: String, text: String, modifier: Modifier = Modifier) {
+internal fun SubtitleBar(
+    teacherName: String,
+    text: String,
+    modifier: Modifier = Modifier,
+    playing: Boolean = false,
+    speaking: Boolean = false,
+    durationMillis: Long = 3_000L,
+    spokenFraction: Float? = null,
+) {
     val t = cognaraTokens()
+    var progress by remember(text) { mutableStateOf(0f) }
+    LaunchedEffect(text, playing, durationMillis) {
+        if (!playing) return@LaunchedEffect
+        var last = withFrameMillis { it }
+        while (progress < 1f) {
+            val now = withFrameMillis { it }
+            val dt = (now - last).coerceIn(0L, 64L)
+            last = now
+            progress = (progress + dt.toFloat() / durationMillis.coerceAtLeast(300L))
+                .coerceAtMost(1f)
+        }
+    }
+    // Real voice position wins when the engine reports it; never let
+    // the highlight run backwards within one line.
+    val shownProgress = if (playing) {
+        maxOf(progress, spokenFraction ?: 0f)
+    } else if (progress == 0f && spokenFraction == null) {
+        1f
+    } else {
+        maxOf(progress, spokenFraction ?: 0f)
+    }
+    val enter = remember(text) { Animatable(0f) }
+    LaunchedEffect(text) {
+        enter.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+    }
     Row(
         modifier = modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(t.accentSoft)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .graphicsLayer {
+                alpha = enter.value
+                translationY = (1f - enter.value) * 18f
+            },
+        verticalAlignment = Alignment.Top,
     ) {
-        Box(
-            Modifier.size(28.dp).clip(CircleShape).background(t.accent),
-            contentAlignment = Alignment.Center,
-        ) {
-            CognaraIcon("voice", size = 15.dp, tint = t.onAccent)
-        }
+        PersonaAvatar(
+            teacherName, 42.dp,
+            speaking = speaking || playing,
+            teacher = true,
+        )
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(teacherName, style = AtelierTheme.text.labelSmall, color = t.accent, fontWeight = FontWeight.Bold)
-            Text(text, style = AtelierTheme.text.bodyMedium, color = t.onAccentSoft, maxLines = 3)
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    teacherName,
+                    style = AtelierTheme.text.labelMedium,
+                    color = t.accent,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when {
+                        speaking -> "正在讲解"
+                        playing -> "讲解中"
+                        else -> "已暂停"
+                    },
+                    style = AtelierTheme.text.labelSmall,
+                    color = t.softInk,
+                )
+                if (speaking || playing) {
+                    Spacer(Modifier.width(8.dp))
+                    TypingDots(t.accent)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(
+                        RoundedCornerShape(
+                            topStart = 4.dp, topEnd = 18.dp,
+                            bottomStart = 18.dp, bottomEnd = 18.dp,
+                        ),
+                    )
+                    .background(t.bubbleIn)
+                    .border(
+                        1.dp, t.hairline,
+                        RoundedCornerShape(
+                            topStart = 4.dp, topEnd = 18.dp,
+                            bottomStart = 18.dp, bottomEnd = 18.dp,
+                        ),
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                KaraokeText(
+                    text = text,
+                    progress = shownProgress,
+                    style = AtelierTheme.text.bodyLarge,
+                    spokenColor = t.onBubbleIn,
+                    currentColor = t.accent,
+                    upcomingColor = t.softInk,
+                )
+                // Sentence-progress hairline under the bubble text.
+                Box(
+                    Modifier.fillMaxWidth().height(3.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(t.hairline.copy(alpha = 0.55f)),
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth(shownProgress.coerceIn(0f, 1f))
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(t.accent),
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * Flat themed scene header: card surface + slim primary accent bar.
+ * Flat themed scene header: type tag + page pill over a serif title,
+ * with quiet backdrop rings and an accent rule under the title.
  * Gradients are reserved for the home hero and course covers.
  */
 @Composable
 internal fun SceneStageHeader(scene: Scene, courseTitle: String, pageLabel: String) {
     val t = cognaraTokens()
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SceneTypeTag(scene)
-            Spacer(Modifier.width(8.dp))
-            Text(pageLabel, style = AtelierTheme.text.labelMedium, color = t.softInk)
-            Spacer(Modifier.weight(1f))
-            Text(courseTitle.take(14), style = AtelierTheme.text.labelSmall, color = t.softInk, maxLines = 1)
+    Box(Modifier.fillMaxWidth()) {
+        Canvas(Modifier.matchParentSize()) {
+            drawCircle(
+                t.accent.copy(alpha = 0.07f), size.minDimension * 0.55f,
+                Offset(size.width * 0.94f, -size.height * 0.25f),
+            )
+            drawCircle(
+                t.accent.copy(alpha = 0.10f), size.minDimension * 0.34f,
+                Offset(size.width * 0.94f, -size.height * 0.25f),
+                style = Stroke(width = 2f),
+            )
+            drawCircle(
+                t.warm.copy(alpha = 0.08f), size.minDimension * 0.22f,
+                Offset(size.width * 0.80f, size.height * 1.05f),
+            )
         }
-        Text(
-            scene.title,
-            style = AtelierTheme.text.headlineMedium,
-            color = t.ink,
-            fontWeight = FontWeight.Bold,
-        )
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SceneTypeTag(scene)
+                Spacer(Modifier.width(8.dp))
+                TintPill(pageLabel, icon = "classroom")
+                Spacer(Modifier.weight(1f))
+                Text(courseTitle.take(14), style = AtelierTheme.text.labelSmall, color = t.softInk, maxLines = 1)
+            }
+            Text(
+                scene.title,
+                style = AtelierTheme.text.headlineMedium,
+                color = t.ink,
+                fontWeight = FontWeight.Bold,
+            )
+            Box(
+                Modifier.width(46.dp).height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(t.accent),
+            )
+        }
     }
     Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
 }
@@ -1164,7 +1411,47 @@ internal fun PlaybackBar(
         Modifier.fillMaxWidth().background(t.paper).then(modifier),
     ) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
-        if (toolsOpen) {
+        // Live status: what the teacher is doing right now, with a
+        // breathing dot while playing.
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (playing) {
+                val transition = rememberInfiniteTransition(label = "statusDot")
+                val pulse by transition.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        tween(900, easing = FastOutSlowInEasing),
+                        RepeatMode.Reverse,
+                    ),
+                    label = "statusDotAlpha",
+                )
+                Box(
+                    Modifier.size(8.dp).clip(CircleShape)
+                        .background(t.accent.copy(alpha = pulse)),
+                )
+            } else {
+                Box(
+                    Modifier.size(8.dp).clip(CircleShape)
+                        .background(t.softInk.copy(alpha = 0.5f)),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                statusText,
+                style = AtelierTheme.text.labelMedium,
+                color = t.softInk,
+                maxLines = 1,
+            )
+        }
+        AnimatedVisibility(
+            visible = toolsOpen,
+            enter = expandVertically(tween(280, easing = FastOutSlowInEasing)) +
+                fadeIn(tween(220)),
+            exit = shrinkVertically(tween(220)) + fadeOut(tween(160)),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1182,8 +1469,31 @@ internal fun PlaybackBar(
             AtelierIconButton(if (toolsOpen) "down" else "sliders", "播放工具", { toolsOpen = !toolsOpen }, active = toolsOpen)
             Spacer(Modifier.width(4.dp))
             AtelierIconButton("prev", "上一页", onPrev)
+            val playPop = remember(playing) { Animatable(0.88f) }
+            LaunchedEffect(playing) {
+                playPop.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 380f))
+            }
+            Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                if (playing) {
+                    val transition = rememberInfiniteTransition(label = "playHalo")
+                    val halo by transition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            tween(1600, easing = LinearEasing),
+                            RepeatMode.Restart,
+                        ),
+                        label = "playHaloPhase",
+                    )
+                    Box(
+                        Modifier.size((52f + 16f * halo).dp).clip(CircleShape)
+                            .background(t.accent.copy(alpha = 0.18f * (1f - halo))),
+                    )
+                }
                 Box(
-                Modifier.size(52.dp).clip(CircleShape).background(t.accent)
+                Modifier.size(52.dp)
+                    .graphicsLayer { scaleX = playPop.value; scaleY = playPop.value }
+                    .clip(CircleShape).background(t.accent)
                     .semantics {
                         contentDescription = if (playing) "暂停播放" else "播放"
                         role = Role.Button
@@ -1193,11 +1503,12 @@ internal fun PlaybackBar(
                 contentAlignment = Alignment.Center,
             ) {
                 CognaraIcon(if (playing) "pause" else "play", size = 22.dp, tint = t.onAccent)
+                }
             }
             AtelierIconButton("next", "下一页", onNext)
             AtelierIconButton("skip", "跳过当前动作", onSkip)
             Spacer(Modifier.weight(1f))
-            Box(
+            Row(
                 Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(t.card)
                     .border(1.dp, t.hairline, RoundedCornerShape(24.dp))
                     .semantics {
@@ -1205,8 +1516,10 @@ internal fun PlaybackBar(
                         role = Role.Button
                     }
                     .clickable { onSpeed() }.padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                CognaraIcon("speed", size = 16.dp, tint = t.accent)
+                Spacer(Modifier.width(4.dp))
                 Text("${speed}x", style = AtelierTheme.text.labelLarge, color = t.ink)
             }
             Spacer(Modifier.width(6.dp))
@@ -1301,30 +1614,82 @@ private fun StageCard(
                 }
                 if (arrows.isNotEmpty()) {
                     val arrowColor = AtelierTheme.colors.error
+                    // Arrows draw themselves across the stage, glow first.
+                    val drawProgress = remember(scene.id, arrows.size) { Animatable(0f) }
+                    LaunchedEffect(scene.id, arrows.size) {
+                        drawProgress.snapTo(0f)
+                        drawProgress.animateTo(
+                            1f, tween(620, easing = FastOutSlowInEasing),
+                        )
+                    }
                     Canvas(Modifier.matchParentSize()) {
                         arrows.forEach { arrow ->
                             val from = Offset(size.width * arrow.x1, size.height * arrow.y1)
-                            val to = Offset(size.width * arrow.x2, size.height * arrow.y2)
-                            drawLine(arrowColor, from, to, strokeWidth = 6f)
-                            val angle = kotlin.math.atan2(to.y - from.y, to.x - from.x)
-                            listOf(2.65f, -2.65f).forEach { spread ->
-                                drawLine(arrowColor, to, Offset(to.x + 26f * kotlin.math.cos(angle + spread), to.y + 26f * kotlin.math.sin(angle + spread)), strokeWidth = 6f)
+                            val fullTo = Offset(size.width * arrow.x2, size.height * arrow.y2)
+                            val to = Offset(
+                                from.x + (fullTo.x - from.x) * drawProgress.value,
+                                from.y + (fullTo.y - from.y) * drawProgress.value,
+                            )
+                            drawLine(
+                                arrowColor.copy(alpha = 0.18f), from, to,
+                                strokeWidth = 15f, cap = StrokeCap.Round,
+                            )
+                            drawLine(
+                                arrowColor, from, to,
+                                strokeWidth = 6f, cap = StrokeCap.Round,
+                            )
+                            drawCircle(arrowColor, 7f, from)
+                            if (drawProgress.value > 0.85f) {
+                                val angle = kotlin.math.atan2(fullTo.y - from.y, fullTo.x - from.x)
+                                listOf(2.65f, -2.65f).forEach { spread ->
+                                    drawLine(
+                                        arrowColor, fullTo,
+                                        Offset(
+                                            fullTo.x + 26f * kotlin.math.cos(angle + spread),
+                                            fullTo.y + 26f * kotlin.math.sin(angle + spread),
+                                        ),
+                                        strokeWidth = 6f, cap = StrokeCap.Round,
+                                    )
+                                }
+                                drawCircle(arrowColor.copy(alpha = 0.2f), 18f, fullTo)
                             }
                         }
                     }
                 }
-                if (showBoard) {
-                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(14.dp)) {
+                AnimatedVisibility(
+                    visible = showBoard,
+                    enter = slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 3 } +
+                        fadeIn(tween(280)),
+                    exit = slideOutHorizontally(tween(220)) { it / 6 } + fadeOut(tween(180)),
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                ) {
+                    Box(Modifier.fillMaxWidth().padding(14.dp)) {
                         Whiteboard(scene = scene, laserEnabled = laserEnabled, revealCount = boardReveal, laserPos = laserPos)
                     }
                 }
             }
             if (quizPrompt != null || discussionTopic != null || table != null || summaryCard != null) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    quizPrompt?.let { ActionCard(icon = "quiz", title = "测验提示", text = it) }
-                    discussionTopic?.let { ActionCard(icon = "chat", title = "同学讨论", text = it) }
-                    table?.let { ActionTableCard(it) }
-                    summaryCard?.let { ActionCard(icon = "check", title = "本页总结", text = it) }
+                    quizPrompt?.let {
+                        StageEnter(key = "quiz-$it") {
+                            ActionCard(icon = "quiz", title = "测验提示", text = it)
+                        }
+                    }
+                    discussionTopic?.let {
+                        StageEnter(key = "disc-$it", delayMillis = 60) {
+                            ActionCard(icon = "chat", title = "同学讨论", text = it)
+                        }
+                    }
+                    table?.let {
+                        StageEnter(key = "table-${it.rows.hashCode()}", delayMillis = 90) {
+                            ActionTableCard(it)
+                        }
+                    }
+                    summaryCard?.let {
+                        StageEnter(key = "summary-$it", delayMillis = 120) {
+                            ActionCard(icon = "sparkles", title = "本页总结", text = it)
+                        }
+                    }
                 }
             }
         }
@@ -1339,10 +1704,15 @@ internal fun ActionCard(icon: String, title: String, text: String) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.accentSoft).padding(14.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        CognaraIcon(icon, size = 18.dp, tint = t.accent)
+        Box(
+            Modifier.size(34.dp).clip(CircleShape).background(t.card.copy(alpha = 0.6f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            CognaraIcon(icon, size = 18.dp, tint = t.accent)
+        }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = AtelierTheme.text.labelMedium, color = t.accent)
+            Text(title, style = AtelierTheme.text.labelMedium, color = t.accent, fontWeight = FontWeight.Bold)
             Text(text, style = AtelierTheme.text.bodyMedium, color = t.onAccentSoft)
         }
     }
@@ -1412,16 +1782,25 @@ internal fun TeacherCard(
     PaperCard(containerColor = t.paper) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(36.dp).clip(CircleShape).background(if (speaking) t.accent else t.accentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CognaraIcon("voice", size = 18.dp, tint = if (speaking) t.onAccent else t.accent)
-                }
-                Spacer(Modifier.width(10.dp))
+                PersonaAvatar(teacherName, 48.dp, speaking = speaking, teacher = true)
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(teacherName, style = AtelierTheme.text.titleSmall, color = t.ink)
-                    Text(if (speaking) "正在讲解" else "讲解稿", style = AtelierTheme.text.bodySmall, color = t.softInk)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(teacherName, style = AtelierTheme.text.titleSmall, color = t.ink, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(8.dp))
+                        TintPill(if (speaking) "正在讲解" else "AI 老师", icon = "voice")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (speaking) "跟着字幕一起听" else "讲解稿 · 点喇叭朗读",
+                            style = AtelierTheme.text.bodySmall,
+                            color = t.softInk,
+                        )
+                        if (speaking) {
+                            Spacer(Modifier.width(8.dp))
+                            TypingDots(t.accent)
+                        }
+                    }
                 }
                 if (ttsEnabled) IconAction("voice", "朗读讲解") { onSpeak() }
             }
@@ -1461,10 +1840,20 @@ internal fun Whiteboard(
         ),
         label = "board",
     )
-    val boardBg = AtelierTheme.colors.surfaceVariant
-    val ink = AtelierTheme.colors.onSurface
-    val accent = AtelierTheme.colors.secondary
-    val primary = AtelierTheme.colors.primary
+    // The newest board stroke draws itself in over ~0.65s; earlier
+    // strokes are already inked. Keyed by revealCount so each board
+    // action gets its own draw-in.
+    val strokeProgress = remember(scene.id) { Animatable(1f) }
+    LaunchedEffect(scene.id, revealCount) {
+        if (sequencerDriven && revealCount > 0) {
+            strokeProgress.snapTo(0f)
+            strokeProgress.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
+        }
+    }
+    val t = cognaraTokens()
+    val ink = t.ink
+    val accent = t.warm
+    val primary = t.accent
 
     // The infinite laser animation only runs while the laser is on;
     // otherwise it would keep the frame clock busy for nothing.
@@ -1483,26 +1872,71 @@ internal fun Whiteboard(
     } else {
         0f
     }
+    // Laser glides to its target instead of teleporting.
+    val laserTargetX = laserPos?.first ?: (0.15f + 0.7f * laserPhase)
+    val laserTargetY = laserPos?.second ?: (0.42f + 0.2f * sin(laserPhase * 6.28f))
+    val laserX by animateFloatAsState(
+        laserTargetX, tween(520, easing = FastOutSlowInEasing), label = "laserX",
+    )
+    val laserY by animateFloatAsState(
+        laserTargetY, tween(520, easing = FastOutSlowInEasing), label = "laserY",
+    )
 
-    Card(colors = CardDefaults.cardColors(containerColor = boardBg)) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = t.card),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.border(1.dp, t.hairline, RoundedCornerShape(16.dp)),
+    ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CognaraIcon("board", size = 18.dp, tint = primary)
+                Box(
+                    Modifier.size(30.dp).clip(CircleShape).background(t.accentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CognaraIcon("board", size = 17.dp, tint = primary)
+                }
                 Spacer(Modifier.width(8.dp))
-                Text("老师白板", style = AtelierTheme.text.labelLarge)
+                Text("老师白板", style = AtelierTheme.text.labelLarge, color = t.ink, fontWeight = FontWeight.Bold)
                 if (sequencerDriven) {
                     val total = actions.count { ActionEngine.isBoardAction(it) }
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        "${minOf(revealCount, total)} / $total",
-                        style = AtelierTheme.text.bodySmall,
-                        color = AtelierTheme.colors.onSurfaceVariant,
-                    )
+                    TintPill("${minOf(revealCount, total)} / $total", icon = "edit")
+                }
+                Spacer(Modifier.weight(1f))
+                if (laserEnabled) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(8.dp).clip(CircleShape)
+                                .background(AtelierTheme.colors.error),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "激光笔",
+                            style = AtelierTheme.text.labelSmall,
+                            color = AtelierTheme.colors.error,
+                        )
+                    }
                 }
             }
-            BoxWithConstraints(Modifier.fillMaxWidth().height(170.dp)) {
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().height(176.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(t.paper)
+                    .border(1.dp, t.hairline.copy(alpha = 0.7f), RoundedCornerShape(12.dp)),
+            ) {
                 val boardWidth = maxWidth
                 Canvas(Modifier.fillMaxSize()) {
+                    // Faint dotted grid, like a real whiteboard film.
+                    var gx = 22f
+                    while (gx < size.width) {
+                        var gy = 22f
+                        while (gy < size.height) {
+                            drawCircle(t.hairline.copy(alpha = 0.45f), 2f, Offset(gx, gy))
+                            gy += 40f
+                        }
+                        gx += 40f
+                    }
                     val boardActions = actions.filter { ActionEngine.isBoardAction(it) }
                     val visibleCount = if (sequencerDriven) {
                         revealCount.coerceIn(0, boardActions.size)
@@ -1511,69 +1945,198 @@ internal fun Whiteboard(
                             if (boardActions.isEmpty()) 0 else 1,
                         )
                     }
-                    var textY = 44f
-                    boardActions.take(visibleCount).forEach { action ->
+                    fun paintFor(color: Color, textSize: Float) =
+                        android.graphics.Paint().apply {
+                            this.color = android.graphics.Color.rgb(
+                                (color.red * 255).toInt(),
+                                (color.green * 255).toInt(),
+                                (color.blue * 255).toInt(),
+                            )
+                            this.textSize = textSize
+                            isFakeBoldText = true
+                            isAntiAlias = true
+                        }
+                    var textY = 46f
+                    boardActions.take(visibleCount).forEachIndexed { actionIndex, action ->
+                        val isLatest = sequencerDriven && actionIndex == visibleCount - 1
+                        val drawFraction = if (isLatest) strokeProgress.value else 1f
                         when (action) {
                             is ClassroomAction.BoardText -> {
-                                drawContext.canvas.nativeCanvas.drawText(
-                                    action.text,
-                                    24f,
-                                    textY,
-                                    android.graphics.Paint().apply {
-                                        color = android.graphics.Color.rgb(
-                                            (ink.red * 255).toInt(),
-                                            (ink.green * 255).toInt(),
-                                            (ink.blue * 255).toInt(),
-                                        )
-                                        textSize = 40f
-                                        isFakeBoldText = true
-                                        isAntiAlias = true
-                                    },
-                                )
-                                textY += 56f
+                                val paint = paintFor(ink, 40f)
+                                val fullWidth = paint.measureText(action.text)
+                                // Handwritten feel: a hair of tilt, and
+                                // the newest line is underlined as the
+                                // marker travels across it.
+                                with(drawContext.canvas.nativeCanvas) {
+                                    save()
+                                    rotate(-0.5f, 24f, textY)
+                                    drawText(action.text, 24f, textY, paint)
+                                    restore()
+                                }
+                                val underlineWidth = fullWidth * drawFraction
+                                if (underlineWidth > 4f) {
+                                    drawLine(
+                                        accent.copy(alpha = 0.85f),
+                                        Offset(24f, textY + 12f),
+                                        Offset(24f + underlineWidth, textY + 12f),
+                                        strokeWidth = 5f,
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                                textY += 58f
                             }
                             is ClassroomAction.BoardShape -> {
+                                val shapeColor = primary
                                 when (action.shape.lowercase()) {
-                                    "circle" -> drawCircle(
-                                        primary, 52f,
-                                        Offset(size.width - 110f, 78f), style = Stroke(5f),
-                                    )
-                                    "rect" -> drawRoundRect(
-                                        primary,
-                                        topLeft = Offset(size.width - 190f, 30f),
-                                        size = androidx.compose.ui.geometry.Size(150f, 92f),
-                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(16f),
-                                        style = Stroke(5f),
-                                    )
+                                    "circle" -> {
+                                        drawArc(
+                                            shapeColor.copy(alpha = 0.16f),
+                                            startAngle = -90f, sweepAngle = 360f * drawFraction,
+                                            useCenter = false,
+                                            topLeft = Offset(size.width - 162f, 26f),
+                                            size = androidx.compose.ui.geometry.Size(104f, 104f),
+                                            style = Stroke(width = 13f, cap = StrokeCap.Round),
+                                        )
+                                        drawArc(
+                                            shapeColor,
+                                            startAngle = -90f, sweepAngle = 360f * drawFraction,
+                                            useCenter = false,
+                                            topLeft = Offset(size.width - 162f, 26f),
+                                            size = androidx.compose.ui.geometry.Size(104f, 104f),
+                                            style = Stroke(width = 5f, cap = StrokeCap.Round),
+                                        )
+                                    }
+                                    "rect" -> {
+                                        val left = size.width - 190f
+                                        val top = 30f
+                                        val w = 150f
+                                        val h = 92f
+                                        val perimeter = 2f * (w + h)
+                                        var remaining = perimeter * drawFraction
+                                        val corners = listOf(
+                                            Offset(left, top) to Offset(left + w, top),
+                                            Offset(left + w, top) to Offset(left + w, top + h),
+                                            Offset(left + w, top + h) to Offset(left, top + h),
+                                            Offset(left, top + h) to Offset(left, top),
+                                        )
+                                        for ((from, to) in corners) {
+                                            if (remaining <= 0f) break
+                                            val segment = kotlin.math.hypot(to.x - from.x, to.y - from.y)
+                                            val take = minOf(remaining, segment)
+                                            val end = Offset(
+                                                from.x + (to.x - from.x) * take / segment,
+                                                from.y + (to.y - from.y) * take / segment,
+                                            )
+                                            drawLine(
+                                                shapeColor, from, end,
+                                                strokeWidth = 5f, cap = StrokeCap.Round,
+                                            )
+                                            remaining -= take
+                                        }
+                                    }
+                                    "triangle" -> {
+                                        val apex = Offset(size.width - 115f, 26f)
+                                        val bl = Offset(size.width - 185f, 122f)
+                                        val br = Offset(size.width - 45f, 122f)
+                                        val points = listOf(apex, br, bl, apex)
+                                        var remaining = 3f * drawFraction
+                                        for (i in 0 until 3) {
+                                            if (remaining <= 0f) break
+                                            val from = points[i]
+                                            val to = points[i + 1]
+                                            val take = minOf(remaining, 1f)
+                                            drawLine(
+                                                shapeColor, from,
+                                                Offset(
+                                                    from.x + (to.x - from.x) * take,
+                                                    from.y + (to.y - from.y) * take,
+                                                ),
+                                                strokeWidth = 5f, cap = StrokeCap.Round,
+                                            )
+                                            remaining -= take
+                                        }
+                                    }
+                                    "line" -> {
+                                        drawLine(
+                                            shapeColor,
+                                            Offset(size.width - 210f, 76f),
+                                            Offset(size.width - 210f + 160f * drawFraction, 76f),
+                                            strokeWidth = 6f, cap = StrokeCap.Round,
+                                        )
+                                    }
                                     else -> {
+                                        // arrow: shaft grows, head lands last
+                                        val from = Offset(size.width - 210f, 120f)
+                                        val to = Offset(size.width - 50f, 110f)
+                                        val control = Offset(size.width - 130f, 10f)
                                         val path = Path()
-                                        path.moveTo(size.width - 210f, 120f)
-                                        path.quadraticBezierTo(size.width - 130f, 10f, size.width - 50f, 110f)
-                                        drawPath(path, accent, style = Stroke(6f))
-                                        drawLine(
-                                            accent,
-                                            Offset(size.width - 50f, 110f),
-                                            Offset(size.width - 84f, 104f), 6f,
+                                        path.moveTo(from.x, from.y)
+                                        val steps = 24
+                                        val upto = (steps * drawFraction).toInt().coerceAtLeast(1)
+                                        for (i in 1..upto) {
+                                            val tt = i.toFloat() / steps
+                                            val x = (1 - tt) * (1 - tt) * from.x +
+                                                2 * (1 - tt) * tt * control.x + tt * tt * to.x
+                                            val y = (1 - tt) * (1 - tt) * from.y +
+                                                2 * (1 - tt) * tt * control.y + tt * tt * to.y
+                                            path.lineTo(x, y)
+                                        }
+                                        drawPath(
+                                            path, accent,
+                                            style = Stroke(width = 6f, cap = StrokeCap.Round),
                                         )
-                                        drawLine(
-                                            accent,
-                                            Offset(size.width - 50f, 110f),
-                                            Offset(size.width - 58f, 76f), 6f,
-                                        )
+                                        if (drawFraction > 0.9f) {
+                                            drawLine(
+                                                accent, to,
+                                                Offset(size.width - 84f, 104f),
+                                                6f, cap = StrokeCap.Round,
+                                            )
+                                            drawLine(
+                                                accent, to,
+                                                Offset(size.width - 58f, 76f),
+                                                6f, cap = StrokeCap.Round,
+                                            )
+                                        }
                                     }
                                 }
                             }
                             is ClassroomAction.BoardChart -> {
-                                val max = action.values.maxOrNull() ?: 1f
-                                val slot = 220f / maxOf(action.values.size, 1)
+                                val max = action.values.maxOrNull()?.takeIf { it > 0f } ?: 1f
+                                val slot = 230f / maxOf(action.values.size, 1)
                                 action.values.forEachIndexed { i, value ->
-                                    val barHeight = value / max * 90f * progress
-                                    drawRect(
-                                        primary,
-                                        topLeft = Offset(24f + i * slot, size.height - 16f - barHeight),
-                                        size = androidx.compose.ui.geometry.Size(slot * 0.62f, barHeight),
+                                    val grow = if (isLatest) {
+                                        (drawFraction * 1.4f - i * 0.08f).coerceIn(0f, 1f)
+                                    } else {
+                                        progress
+                                    }
+                                    val barHeight = value / max * 92f * grow
+                                    val barLeft = 24f + i * slot
+                                    drawRoundRect(
+                                        primary.copy(alpha = 0.88f),
+                                        topLeft = Offset(barLeft, size.height - 34f - barHeight),
+                                        size = androidx.compose.ui.geometry.Size(slot * 0.6f, barHeight),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(7f, 7f),
                                     )
+                                    if (grow > 0.6f) {
+                                        val label = if (value == value.toInt().toFloat()) {
+                                            value.toInt().toString()
+                                        } else {
+                                            "%.1f".format(value)
+                                        }
+                                        drawContext.canvas.nativeCanvas.drawText(
+                                            label,
+                                            barLeft,
+                                            size.height - 42f - barHeight,
+                                            paintFor(primary, 28f),
+                                        )
+                                    }
                                 }
+                                drawLine(
+                                    t.hairline,
+                                    Offset(18f, size.height - 32f),
+                                    Offset(260f, size.height - 32f),
+                                    strokeWidth = 3f, cap = StrokeCap.Round,
+                                )
                             }
                             is ClassroomAction.Table -> {
                                 val header = action.rows.firstOrNull()?.joinToString(" | ").orEmpty()
@@ -1582,44 +2145,58 @@ internal fun Whiteboard(
                                         header,
                                         24f,
                                         textY,
-                                        android.graphics.Paint().apply {
-                                            color = android.graphics.Color.rgb(
-                                                (ink.red * 255).toInt(),
-                                                (ink.green * 255).toInt(),
-                                                (ink.blue * 255).toInt(),
-                                            )
-                                            textSize = 36f
-                                            isFakeBoldText = true
-                                            isAntiAlias = true
-                                        },
+                                        paintFor(ink, 36f),
                                     )
-                                    textY += 50f
+                                    val paint = paintFor(ink, 36f)
+                                    val underlineWidth = paint.measureText(header) * drawFraction
+                                    if (underlineWidth > 4f) {
+                                        drawLine(
+                                            accent.copy(alpha = 0.85f),
+                                            Offset(24f, textY + 11f),
+                                            Offset(24f + underlineWidth, textY + 11f),
+                                            strokeWidth = 5f, cap = StrokeCap.Round,
+                                        )
+                                    }
+                                    textY += 52f
                                 }
                             }
                             else -> Unit
                         }
                     }
+                    // Marker tray line along the bottom edge.
                     drawLine(
-                        accent,
+                        accent.copy(alpha = 0.7f),
                         Offset(24f, size.height - 12f),
                         Offset(24f + (size.width - 48f) * progress, size.height - 12f),
-                        5f,
+                        strokeWidth = 5f, cap = StrokeCap.Round,
                     )
                 }
                 if (laserEnabled) {
-                    val xFraction = laserPos?.first ?: (0.15f + 0.7f * laserPhase)
-                    val yFraction = laserPos?.second
-                        ?: (0.42f + 0.2f * sin(laserPhase * 6.28f))
+                    val pulse = 0.5f + 0.5f * sin(laserPhase * 6.28f * 2f)
                     Box(
                         Modifier
                             .offset(
-                                x = boardWidth * xFraction.coerceIn(0f, 0.96f),
-                                y = 170.dp * yFraction.coerceIn(0f, 0.92f),
+                                x = boardWidth * laserX.coerceIn(0f, 0.94f),
+                                y = 176.dp * laserY.coerceIn(0f, 0.90f),
                             )
-                            .size(12.dp)
+                            .size((26f + 8f * pulse).dp)
                             .clip(CircleShape)
-                            .background(AtelierTheme.colors.error),
-                    )
+                            .background(AtelierTheme.colors.error.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(13.dp)
+                                .clip(CircleShape)
+                                .background(AtelierTheme.colors.error.copy(alpha = 0.35f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(AtelierTheme.colors.error),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1655,27 +2232,96 @@ internal fun DiscussionPanel(
             delay(Random.nextLong(15_000L, 30_000L))
         }
     }
+    val lastSpeaker = discussion.lastOrNull()?.first
     PaperCard {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("AI 同学讨论", style = AtelierTheme.text.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("AI 同学讨论", style = AtelierTheme.text.titleLarge, color = t.ink)
+                    Text(
+                        when {
+                            busy -> "同学们正在想…"
+                            raisedHand != null -> "${raisedHand!!.first}举手了，等老师点名"
+                            discussion.isNotEmpty() -> "讨论进行中"
+                            else -> "三位同学陪你一起想"
+                        },
+                        style = AtelierTheme.text.bodySmall,
+                        color = t.softInk,
+                    )
+                }
                 AtelierSecondaryButton(if (discussion.isEmpty()) "开始讨论" else "换一轮", "chat", onLoad, enabled = !busy)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            // Classmate presence row: who is speaking / raising a hand.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
                 Classmates.all.forEach { mate ->
+                    val isRaised = raisedHand?.first == mate.name
+                    val isSpeaking = busy && discussion.isEmpty() && mate.name == "小满" ||
+                        (!busy && lastSpeaker == mate.name && raisedHand == null)
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        AvatarBadge(mate.name, 42.dp)
+                        PersonaAvatar(
+                            mate.name, 52.dp,
+                            speaking = isSpeaking,
+                            raisedHand = isRaised,
+                        )
                         Spacer(Modifier.height(4.dp))
-                        Text(mate.name, style = AtelierTheme.text.labelMedium, color = t.ink)
+                        Text(
+                            mate.name,
+                            style = AtelierTheme.text.labelMedium,
+                            color = t.ink,
+                            fontWeight = if (isRaised || isSpeaking) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                        )
+                        Text(
+                            when {
+                                isRaised -> "举手中"
+                                isSpeaking -> "发言中"
+                                else -> mate.persona.take(6)
+                            },
+                            style = AtelierTheme.text.labelSmall,
+                            color = if (isRaised) t.warm else t.softInk,
+                        )
                     }
                 }
             }
-            raisedHand?.let { (name, line) -> ChatBubble(name = "$name 举手", text = line, mine = false) }
+            // Turn-taking queue while a hand is up.
+            AnimatedVisibility(
+                visible = raisedHand != null,
+                enter = expandVertically(tween(300, easing = FastOutSlowInEasing)) +
+                    fadeIn(tween(240)),
+                exit = shrinkVertically(tween(220)) + fadeOut(tween(160)),
+            ) {
+                val queue = listOfNotNull(raisedHand?.first) +
+                    Classmates.all.map { it.name }.filter { it != raisedHand?.first }
+                HandQueueRow(queue)
+            }
+            raisedHand?.let { (name, line) ->
+                StageSpeechBubble(name = name, text = line, raisedHand = true)
+            }
             AtelierSwitchRow("同学随机举手", "讨论时同学会随机提问互动", handsOn) { handsOn = it }
-            if (discussion.isEmpty()) {
+            if (busy) {
+                // Someone is composing the next line.
+                val thinker = Classmates.all[
+                    discussion.size % Classmates.all.size
+                ].name
+                StageSpeechBubble(name = thinker, text = "", speaking = true)
+            }
+            if (discussion.isEmpty() && !busy) {
                 Text("小满爱追问、阿澈爱举反例、团团爱联系生活。点「开始讨论」听听他们的想法。", style = AtelierTheme.text.bodySmall, color = t.softInk)
-            } else {
-                discussion.forEach { (name, text) -> ChatBubble(name = name, text = text, mine = false) }
+            } else if (discussion.isNotEmpty()) {
+                discussion.forEachIndexed { index, (name, text) ->
+                    StageSpeechBubble(
+                        name = name,
+                        text = text,
+                        speaking = index == discussion.lastIndex && !busy,
+                        enterDelayMillis = minOf(index * 90, 360),
+                    )
+                }
                 Text(if (fromModel) "由模型实时生成" else "本地脚本讨论", style = AtelierTheme.text.labelSmall, color = t.softInk)
             }
         }
@@ -1691,42 +2337,147 @@ internal fun FinishedSummary(
 ) {
     val context = LocalContext.current
     val t = cognaraTokens()
+    val quizFraction = quizSummary
+        ?.takeIf { it.second > 0 }
+        ?.let { it.first.toFloat() / it.second }
+    val ringFraction = quizFraction
+        ?: if (course.mastery > 0) course.mastery / 100f else 1f
+    val ringCenter = quizSummary?.let { "${it.first}/${it.second}" }
+        ?: if (course.mastery > 0) "${course.mastery}%" else "100%"
+    val ringSub = if (quizSummary != null) "测验答对" else "本课完成"
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        PaperCard(containerColor = t.accentSoft) {
-            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(44.dp).clip(CircleShape).background(t.accent), contentAlignment = Alignment.Center) {
-                        CognaraIcon("check", size = 24.dp, tint = t.onAccent)
+        Box {
+            PaperCard(containerColor = t.accentSoft) {
+                Column(
+                    Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        ScoreRing(
+                            fraction = ringFraction,
+                            centerText = ringCenter,
+                            subText = ringSub,
+                            size = 124.dp,
+                        )
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CognaraIcon("sparkles", size = 22.dp, tint = t.accent)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "课堂完成",
+                                    style = AtelierTheme.text.headlineMedium,
+                                    color = t.onAccentSoft,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Text(
+                                "「${course.title}」共 ${course.scenes.size} 个场景。" +
+                                    (quizSummary?.let { "本次测验 ${it.first} / ${it.second}。" } ?: "") +
+                                    if (course.mastery > 0) "当前掌握度 ${course.mastery}%。" else "",
+                                style = AtelierTheme.text.bodyLarge,
+                                color = t.onAccentSoft,
+                            )
+                            if (course.studySeconds > 0) {
+                                TintPill(
+                                    "本课累计学习 ${formatStudyDuration(course.studySeconds)}",
+                                    icon = "clock",
+                                )
+                            }
+                        }
                     }
-                    Spacer(Modifier.width(14.dp))
-                    Text("课堂完成", style = AtelierTheme.text.headlineMedium, color = t.onAccentSoft)
-                }
-                Text(
-                    "「${course.title}」共 ${course.scenes.size} 个场景。" +
-                        (quizSummary?.let { "本次测验 ${it.first} / ${it.second}。" } ?: "") +
-                        if (course.mastery > 0) "当前掌握度 ${course.mastery}%。" else "",
-                    style = AtelierTheme.text.bodyLarge,
-                    color = t.onAccentSoft,
-                )
-                if (course.studySeconds > 0) {
-                    Text("本课累计学习 ${formatStudyDuration(course.studySeconds)}", style = AtelierTheme.text.bodySmall, color = t.onAccentSoft)
+                    // Achievement badges for this run.
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        AchievementBadge(
+                            icon = "target", label = "完成本课", earned = true,
+                            delayMillis = 150,
+                        )
+                        AchievementBadge(
+                            icon = "quiz",
+                            label = when {
+                                quizSummary != null && quizSummary.second > 0 &&
+                                    quizSummary.first == quizSummary.second -> "测验全对"
+                                quizSummary != null -> "完成测验"
+                                else -> "测验全对"
+                            },
+                            earned = quizSummary != null,
+                            delayMillis = 320,
+                        )
+                        AchievementBadge(
+                            icon = "flame", label = "坚持学习",
+                            earned = course.studySeconds >= 300,
+                            delayMillis = 490,
+                        )
+                        AchievementBadge(
+                            icon = "compass", label = "探索者",
+                            earned = course.scenes.size >= 5,
+                            delayMillis = 660,
+                        )
+                    }
                 }
             }
+            ConfettiBurst(
+                trigger = "finished-${course.id}-${quizSummary?.first}",
+                modifier = Modifier.matchParentSize(),
+            )
         }
+        StageSpeechBubble(
+            name = "老师",
+            text = when {
+                quizFraction != null && quizFraction >= 1f ->
+                    "全对收官！这一课你已经吃透了，去挑战下一课吧。"
+                quizFraction != null && quizFraction >= 0.6f ->
+                    "学得不错。把错题解析再看一遍，这一课就稳了。"
+                else ->
+                    "走完一整课就是进步。课后小结在下面，挑一页再学一遍也很好。"
+            },
+            teacher = true,
+            enterDelayMillis = 200,
+        )
         Text("课后小结", style = AtelierTheme.text.titleLarge, color = t.ink)
         course.scenes.forEachIndexed { index, scene ->
-            Row(verticalAlignment = Alignment.Top) {
-                Box(
-                    Modifier.size(28.dp).clip(CircleShape).background(t.accentSoft),
-                    contentAlignment = Alignment.Center,
+            StageEnter(
+                key = course.id to index,
+                delayMillis = minOf(index * 65, 390),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(t.paper)
+                        .border(1.dp, t.hairline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Text("${index + 1}", style = AtelierTheme.text.labelMedium, color = t.onAccentSoft)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(scene.title, style = AtelierTheme.text.titleMedium, color = t.ink)
-                    val point = scene.bullets.firstOrNull() ?: scene.body.take(60)
-                    if (point.isNotBlank()) Text(point, style = AtelierTheme.text.bodySmall, color = t.softInk)
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape).background(t.accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CognaraIcon("check", size = 16.dp, tint = t.onAccent)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                scene.title,
+                                style = AtelierTheme.text.titleMedium,
+                                color = t.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TintPill(scene.type.label, icon = sceneTypeIcon(scene.type))
+                        }
+                        val point = scene.bullets.firstOrNull() ?: scene.body.take(60)
+                        if (point.isNotBlank()) {
+                            Text(point, style = AtelierTheme.text.bodySmall, color = t.softInk)
+                        }
+                    }
                 }
             }
         }

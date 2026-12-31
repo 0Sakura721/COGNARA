@@ -310,3 +310,41 @@ fun PreviewKnowledgePickerDark() = CognaraTheme("DARK") {
         )
     }
 }
+
+@Preview(name = "幻灯片版式-标题与数据", showBackground = true, widthDp = 800, heightDp = 900)
+@Composable
+fun PreviewSlideLayouts() = CognaraTheme("LIGHT") {
+    Column(
+        Modifier.fillMaxSize().background(cognaraTokens().paper).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        SlideTitleLayout(title = "二次函数的图像与性质", subtitle = "从抛物线看懂 a、b、c")
+        SlideDataLayout(
+            title = "关键数据",
+            stats = listOf(
+                SlideStat("a > 0", "开口向上", "a 越大开口越窄"),
+                SlideStat("x = -b/2a", "对称轴", "顶点横坐标"),
+                SlideStat("Δ = b²-4ac", "判别式", "决定交点个数"),
+            ),
+        )
+        SlideQuoteLayout(quote = "数学是上帝用来书写宇宙的文字。", attribution = "伽利略")
+    }
+}
+
+@Preview(name = "空状态与骨架屏-深色", showBackground = true, widthDp = 411, heightDp = 800)
+@Composable
+fun PreviewEmptyAndSkeletonDark() = CognaraTheme("DARK") {
+    Column(
+        Modifier.fillMaxSize().background(cognaraTokens().paper).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        AtelierEmptyState(
+            icon = "orbit",
+            title = "还没有课程",
+            body = "输入一句话，COGNARA 就为你生成一堂互动课。",
+            actionLabel = "新建一堂课",
+            onAction = {},
+        )
+        AtelierSkeletonList(rows = 2)
+    }
+}

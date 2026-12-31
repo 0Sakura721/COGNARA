@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -386,17 +387,20 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
             item {
                 Box(Modifier.padding(horizontal = 20.dp)) {
                     EmptyHint(
-                        "library",
-                        if (docs.isEmpty()) "资料室还是空的" else "没有匹配的资料",
-                        "导入课文、笔记或网页链接，创建课堂时 @引用它们。",
+                        icon = "library",
+                        title = if (docs.isEmpty()) "资料室还是空的" else "没有匹配的资料",
+                        body = "导入课文、笔记或网页链接，创建课堂时 @引用它们。",
+                        actionLabel = "导入素材",
+                        actionIcon = "upload",
+                        onAction = { showImportPanel = true },
                     )
                 }
             }
         }
 
-        items(visible, key = { it.id }) { doc ->
+        itemsIndexed(visible, key = { _, it -> it.id }) { index, doc ->
             val mediaKind = MaterialImport.mediaKindFromSource(doc.source)
-            Box(Modifier.padding(horizontal = 20.dp)) {
+            Box(Modifier.padding(horizontal = 20.dp).enterFade(index)) {
                 PaperCard(
                     onClick = { if (mediaKind != null) mediaDoc = doc else editing = doc },
                 ) {
@@ -405,21 +409,15 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                             MediaThumbnail(doc, height = 140)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(t.accentSoft),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CognaraIcon(
-                                    when (mediaKind) {
-                                        MaterialImport.MediaKind.IMAGE -> "image"
-                                        MaterialImport.MediaKind.AUDIO -> "voice"
-                                        MaterialImport.MediaKind.VIDEO -> "play"
-                                        null -> if (doc.source.contains("链接") || doc.source.contains("http")) "link" else "file"
-                                    },
-                                    size = 18.dp,
-                                    tint = t.accent,
-                                )
-                            }
+                            AtelierIconTile(
+                                icon = when (mediaKind) {
+                                    MaterialImport.MediaKind.IMAGE -> "image"
+                                    MaterialImport.MediaKind.AUDIO -> "voice"
+                                    MaterialImport.MediaKind.VIDEO -> "play"
+                                    null -> if (doc.source.contains("链接") || doc.source.contains("http")) "link" else "file"
+                                },
+                                size = 42.dp,
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
