@@ -185,7 +185,7 @@ fun SlideScene(
                 scene.bullets.forEachIndexed { index, bullet ->
                     StageEnter(
                         key = scene.id to index,
-                        delayMillis = minOf(index * 55, 275),
+                        staggerMillis = minOf(index * 55, 275),
                     ) {
                         SlideBulletRow(
                             bullet = bullet,
@@ -202,7 +202,7 @@ fun SlideScene(
             }
         }
         if (scene.formula.isNotBlank()) {
-            StageEnter(key = scene.id to "formula", delayMillis = 120) {
+            StageEnter(key = scene.id to "formula", staggerMillis = 120) {
                 Row(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
@@ -391,7 +391,7 @@ private fun SlideDataCards(scene: Scene, spotlightIndex: Int, spotlightEnabled: 
                 )
                 StageEnter(
                     key = scene.id to index,
-                    delayMillis = minOf(index * 70, 280),
+                    staggerMillis = minOf(index * 70, 280),
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(
@@ -457,7 +457,7 @@ private fun SlideTwoColumns(
                 val index = rowIndex * 2 + colIndex
                 StageEnter(
                     key = scene.id to index,
-                    delayMillis = minOf(index * 55, 275),
+                    staggerMillis = minOf(index * 55, 275),
                     modifier = Modifier.weight(1f),
                 ) {
                     SlideBulletRow(
@@ -662,7 +662,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
             val questionCorrect = submitted && QuizGrader.grade(
                 question, selected[question.id] ?: emptySet(), fills[question.id] ?: "",
             )
-            StageEnter(key = scene.id to qi, delayMillis = minOf(qi * 60, 240)) {
+            StageEnter(key = scene.id to qi, staggerMillis = minOf(qi * 60, 240)) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = t.card),
                     shape = RoundedCornerShape(16.dp),
@@ -1379,7 +1379,7 @@ fun MindmapScene(scene: Scene) {
                 val color = branchColors[i % branchColors.size]
                 StageEnter(
                     key = scene.id to i,
-                    delayMillis = minOf(90 + i * 70, 500),
+                    staggerMillis = minOf(90 + i * 70, 500),
                     modifier = Modifier.offset(x = widthDp * fx - 50.dp, y = heightDp * fy - 24.dp),
                 ) {
                     Box(

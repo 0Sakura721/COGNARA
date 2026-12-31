@@ -1676,17 +1676,17 @@ private fun StageCard(
                         }
                     }
                     discussionTopic?.let {
-                        StageEnter(key = "disc-$it", delayMillis = 60) {
+                        StageEnter(key = "disc-$it", staggerMillis = 60) {
                             ActionCard(icon = "chat", title = "同学讨论", text = it)
                         }
                     }
                     table?.let {
-                        StageEnter(key = "table-${it.rows.hashCode()}", delayMillis = 90) {
+                        StageEnter(key = "table-${it.rows.hashCode()}", staggerMillis = 90) {
                             ActionTableCard(it)
                         }
                     }
                     summaryCard?.let {
-                        StageEnter(key = "summary-$it", delayMillis = 120) {
+                        StageEnter(key = "summary-$it", staggerMillis = 120) {
                             ActionCard(icon = "sparkles", title = "本页总结", text = it)
                         }
                     }
@@ -2398,7 +2398,7 @@ internal fun FinishedSummary(
                     ) {
                         AchievementBadge(
                             icon = "target", label = "完成本课", earned = true,
-                            delayMillis = 150,
+                            staggerMillis = 150,
                         )
                         AchievementBadge(
                             icon = "quiz",
@@ -2409,17 +2409,17 @@ internal fun FinishedSummary(
                                 else -> "测验全对"
                             },
                             earned = quizSummary != null,
-                            delayMillis = 320,
+                            staggerMillis = 320,
                         )
                         AchievementBadge(
                             icon = "flame", label = "坚持学习",
                             earned = course.studySeconds >= 300,
-                            delayMillis = 490,
+                            staggerMillis = 490,
                         )
                         AchievementBadge(
                             icon = "compass", label = "探索者",
                             earned = course.scenes.size >= 5,
-                            delayMillis = 660,
+                            staggerMillis = 660,
                         )
                     }
                 }
@@ -2446,7 +2446,7 @@ internal fun FinishedSummary(
         course.scenes.forEachIndexed { index, scene ->
             StageEnter(
                 key = course.id to index,
-                delayMillis = minOf(index * 65, 390),
+                staggerMillis = minOf(index * 65, 390),
             ) {
                 Row(
                     Modifier.fillMaxWidth()

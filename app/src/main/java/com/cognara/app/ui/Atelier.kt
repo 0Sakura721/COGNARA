@@ -856,12 +856,12 @@ fun Modifier.enterFade(index: Int = 0): Modifier {
     androidx.compose.runtime.LaunchedEffect(Unit) { shown = true }
     val alpha by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(320, delayMillis = (index.coerceAtMost(6)) * 45),
+        animationSpec = tween(320, (index.coerceAtMost(6)) * 45),
         label = "enterAlpha",
     )
     val offsetY by animateDpAsState(
         targetValue = if (shown) 0.dp else 14.dp,
-        animationSpec = tween(320, delayMillis = (index.coerceAtMost(6)) * 45),
+        animationSpec = tween(320, (index.coerceAtMost(6)) * 45),
         label = "enterOffset",
     )
     return this.alpha(alpha).offset(y = offsetY)

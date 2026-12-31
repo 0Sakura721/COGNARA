@@ -513,12 +513,12 @@ fun StageSpeechBubble(
 fun StageEnter(
     key: Any?,
     modifier: Modifier = Modifier,
-    delayMillis: Int = 0,
+    staggerMillis: Int = 0,
     content: @Composable () -> Unit,
 ) {
     val enter = remember(key) { Animatable(0f) }
     LaunchedEffect(key) {
-        if (delayMillis > 0) delay(delayMillis.toLong())
+        if (staggerMillis > 0) delay(staggerMillis.toLong())
         enter.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
     }
     Box(
@@ -720,13 +720,13 @@ fun AchievementBadge(
     label: String,
     earned: Boolean,
     modifier: Modifier = Modifier,
-    delayMillis: Int = 0,
+    staggerMillis: Int = 0,
 ) {
     val t = cognaraTokens()
     val pop = remember(label, earned) { Animatable(if (earned) 0f else 1f) }
     LaunchedEffect(label, earned) {
         if (earned) {
-            if (delayMillis > 0) delay(delayMillis.toLong())
+            if (staggerMillis > 0) delay(staggerMillis.toLong())
             pop.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 260f))
         }
     }
