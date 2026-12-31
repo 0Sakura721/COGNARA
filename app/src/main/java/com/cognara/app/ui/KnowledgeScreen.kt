@@ -132,7 +132,7 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                 else saved.substringBefore("\u0001") to saved.substringAfter("\u0001", "")
             },
         ),
-    ) { mutableStateOf<Pair<String, String>?>(null) }
+    ) { null }
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

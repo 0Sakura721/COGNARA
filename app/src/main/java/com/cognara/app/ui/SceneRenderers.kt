@@ -193,7 +193,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                 }
             },
         ),
-    ) { mutableStateOf<Map<String, Set<Int>>>(emptyMap()) }
+    ) { emptyMap() }
     var fills: Map<String, String> by rememberSaveable(
         scene.id,
         saver = Saver<Map<String, String>, String>(
@@ -207,7 +207,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                 }
             },
         ),
-    ) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    ) { emptyMap() }
     var submitted by rememberSaveable(scene.id) { mutableStateOf(false) }
     var scoreCorrect by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     var scoreTotal by rememberSaveable(scene.id) { mutableIntStateOf(0) }
@@ -1008,7 +1008,7 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
                 else saved.split(",").mapNotNull { it.toIntOrNull() }
             },
         ),
-    ) { mutableStateOf<List<Int>>(pairs.indices.shuffled()) }
+    ) { pairs.indices.shuffled() }
     var selectedLeft by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
     var matched: Set<Int> by rememberSaveable(
         scene.id,
@@ -1019,7 +1019,7 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
                 else saved.split(",").mapNotNull { it.toIntOrNull() }.toSet()
             },
         ),
-    ) { mutableStateOf<Set<Int>>(emptySet()) }
+    ) { emptySet() }
     var mistakes by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     var wrongRight by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
     var reported by rememberSaveable(scene.id) { mutableStateOf(false) }
