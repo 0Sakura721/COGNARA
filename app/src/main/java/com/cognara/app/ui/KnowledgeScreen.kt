@@ -50,7 +50,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -122,17 +121,15 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
     // Saveable: the camera app may recreate this activity while the
     // photo is being taken, and the pending id/path must survive or
     // the returned photo has nowhere to land.
-    var pendingCamera: Pair<String, String>? by rememberSaveable(
-        saver = Saver<Pair<String, String>?, String>(
-            save = { value: Pair<String, String>? ->
-                value?.let { pair -> pair.first + "\u0001" + pair.second } ?: ""
-            },
-            restore = { saved: String ->
-                if (saved.isEmpty()) null
-                else saved.substringBefore("\u0001") to saved.substringAfter("\u0001", "")
-            },
-        ),
-    ) { null }
+    // Encoded as a plain String state (no custom saver): "" = null,
+    // otherwise "id\u0001relativePath".
+    var pendingCameraEncoded by rememberSaveable { mutableStateOf("") }
+    fun encodePendingCamera(value: Pair<String, String>?): String =
+        value?.let { pair -> pair.first + "\u0001" + pair.second } ?: ""
+    val pendingCamera: Pair<String, String>? =
+        if (pendingCameraEncoded.isEmpty()) null
+        else pendingCameraEncoded.substringBefore("\u0001") to
+            pendingCameraEncoded.substringAfter("\u0001", "")
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -167,7 +164,7 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val pending = pendingCamera
-        pendingCamera = null
+        pendingCameraEncoded = encodePendingCamera(null)
         if (pending != null) {
             val (id, relativePath) = pending
             val file = File(context.filesDir, relativePath)
@@ -202,9 +199,9 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
             viewModel.showMessage("无法启动相机")
             return
         }
-        pendingCamera = id to relativePath
+        pendingCameraEncoded = encodePendingCamera(id to relativePath)
         runCatching { cameraLauncher.launch(uri) }.onFailure {
-            pendingCamera = null
+            pendingCameraEncoded = encodePendingCamera(null)
             viewModel.showMessage("这台设备没有可用的相机应用")
         }
     }

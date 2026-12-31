@@ -47,7 +47,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -175,39 +174,29 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
     // Answers, fills, submitted flag and score are all saveable
     // together: rotating after answering (or after submitting) must
     // not wipe the answers while keeping the submitted state.
-    var selected: Map<String, Set<Int>> by rememberSaveable(
-        scene.id,
-        saver = Saver<Map<String, Set<Int>>, String>(
-            save = { map: Map<String, Set<Int>> ->
-                map.entries.joinToString("\u0002") { (id, picks) ->
-                    id + "\u0001" + picks.joinToString(",")
-                }
-            },
-            restore = { saved: String ->
-                if (saved.isEmpty()) emptyMap()
-                else saved.split("\u0002").associate { entry ->
-                    val id = entry.substringBefore("\u0001")
-                    val picks = entry.substringAfter("\u0001", "")
-                        .split(",").mapNotNull { it.toIntOrNull() }.toSet()
-                    id to picks
-                }
-            },
-        ),
-    ) { emptyMap() }
-    var fills: Map<String, String> by rememberSaveable(
-        scene.id,
-        saver = Saver<Map<String, String>, String>(
-            save = { map: Map<String, String> ->
-                map.entries.joinToString("\u0002") { (id, text) -> id + "\u0001" + text }
-            },
-            restore = { saved: String ->
-                if (saved.isEmpty()) emptyMap()
-                else saved.split("\u0002").associate { entry ->
-                    entry.substringBefore("\u0001") to entry.substringAfter("\u0001", "")
-                }
-            },
-        ),
-    ) { emptyMap() }
+    // Encoded as plain String states (no custom saver): entries joined
+    // by \u0002, key/value split by \u0001; "" = empty map.
+    var selectedEncoded by rememberSaveable(scene.id) { mutableStateOf("") }
+    fun encodeSelected(value: Map<String, Set<Int>>): String =
+        value.entries.joinToString("\u0002") { (id, picks) ->
+            id + "\u0001" + picks.joinToString(",")
+        }
+    val selected: Map<String, Set<Int>> =
+        if (selectedEncoded.isEmpty()) emptyMap()
+        else selectedEncoded.split("\u0002").associate { entry ->
+            val id = entry.substringBefore("\u0001")
+            val picks = entry.substringAfter("\u0001", "")
+                .split(",").mapNotNull { it.toIntOrNull() }.toSet()
+            id to picks
+        }
+    var fillsEncoded by rememberSaveable(scene.id) { mutableStateOf("") }
+    fun encodeFills(value: Map<String, String>): String =
+        value.entries.joinToString("\u0002") { (id, text) -> id + "\u0001" + text }
+    val fills: Map<String, String> =
+        if (fillsEncoded.isEmpty()) emptyMap()
+        else fillsEncoded.split("\u0002").associate { entry ->
+            entry.substringBefore("\u0001") to entry.substringAfter("\u0001", "")
+        }
     var submitted by rememberSaveable(scene.id) { mutableStateOf(false) }
     var scoreCorrect by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     var scoreTotal by rememberSaveable(scene.id) { mutableIntStateOf(0) }
@@ -237,7 +226,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                     if (question.kind.uppercase() == "FILL") {
                         OutlinedTextField(
                             value = fills[question.id] ?: "",
-                            onValueChange = { fills = fills + (question.id to it) },
+                            onValueChange = { fillsEncoded = encodeFills(fills + (question.id to it)) },
                             label = { Text("你的答案") },
                             singleLine = true,
                             enabled = !submitted,
@@ -269,7 +258,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                         val next = if (question.kind.uppercase() == "MULTI") {
                                             if (isSelected) current - oi else current + oi
                                         } else setOf(oi)
-                                        selected = selected + (question.id to next)
+                                        selectedEncoded = encodeSelected(selected + (question.id to next))
                                     }
                                     .heightIn(min = 48.dp)
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -999,27 +988,20 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
     // Pairing progress is saveable as a set: order, matched pairs,
     // mistakes and the reported flag survive rotation together, so a
     // half-finished game neither reshuffles nor double-reports.
-    var rightOrder: List<Int> by rememberSaveable(
-        scene.id,
-        saver = Saver<List<Int>, String>(
-            save = { list: List<Int> -> list.joinToString(",") },
-            restore = { saved: String ->
-                if (saved.isEmpty()) emptyList()
-                else saved.split(",").mapNotNull { it.toIntOrNull() }
-            },
-        ),
-    ) { pairs.indices.shuffled() }
+    // Encoded as plain String states (no custom saver): comma-joined
+    // ints; "" = empty. Initial rightOrder is the shuffled indices.
+    var rightOrderEncoded by rememberSaveable(scene.id) {
+        mutableStateOf(pairs.indices.shuffled().joinToString(","))
+    }
+    val rightOrder: List<Int> =
+        if (rightOrderEncoded.isEmpty()) emptyList()
+        else rightOrderEncoded.split(",").mapNotNull { it.toIntOrNull() }
     var selectedLeft by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
-    var matched: Set<Int> by rememberSaveable(
-        scene.id,
-        saver = Saver<Set<Int>, String>(
-            save = { set: Set<Int> -> set.joinToString(",") },
-            restore = { saved: String ->
-                if (saved.isEmpty()) emptySet()
-                else saved.split(",").mapNotNull { it.toIntOrNull() }.toSet()
-            },
-        ),
-    ) { emptySet() }
+    var matchedEncoded by rememberSaveable(scene.id) { mutableStateOf("") }
+    fun encodeMatched(value: Set<Int>): String = value.joinToString(",")
+    val matched: Set<Int> =
+        if (matchedEncoded.isEmpty()) emptySet()
+        else matchedEncoded.split(",").mapNotNull { it.toIntOrNull() }.toSet()
     var mistakes by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     var wrongRight by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
     var reported by rememberSaveable(scene.id) { mutableStateOf(false) }
@@ -1090,7 +1072,7 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
                             val left = selectedLeft
                             if (!done && left != null) {
                                 if (left == pairIndex) {
-                                    matched = matched + pairIndex
+                                    matchedEncoded = encodeMatched(matched + pairIndex)
                                     selectedLeft = null
                                     wrongRight = null
                                     if (matched.size == pairs.size && !reported) {
@@ -1117,7 +1099,7 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
                         color = AtelierTheme.colors.onSecondaryContainer,
                     )
                     OutlinedButton(onClick = {
-                        matched = emptySet()
+                        matchedEncoded = encodeMatched(emptySet())
                         selectedLeft = null
                         mistakes = 0
                         wrongRight = null
