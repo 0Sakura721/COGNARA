@@ -2,8 +2,6 @@ package com.cognara.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cognara.app.data.Course
@@ -43,7 +38,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 全新「成长」复习页：仪表盘 + 错题诊断卡 + 课后报告 + 掌握度雷达列表 */
+/** 「成长」复习页（工作台式）：顶栏 + 统计网格 + 课后报告 + 错题本 + 掌握度网格 + 作答记录。 */
 @Composable
 fun ReviewScreen(
     viewModel: CognaraViewModel,
@@ -89,20 +84,20 @@ fun ReviewScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            Box(Modifier.padding(horizontal = 20.dp)) {
-                AtelierHeader(
-                    eyebrow = "GROWTH · 成长档案",
-                    title = "温故而知新",
-                    subtitle = "每一次作答，都在让下一次课堂更精准。",
+            Box(Modifier.padding(horizontal = WorkbenchGutter).padding(top = 10.dp)) {
+                WorkbenchTopBar(
+                    title = "复习成长",
+                    subtitle = "温故而知新 · 每一次作答，都让下一次课堂更精准",
                 )
             }
         }
 
         item {
-            Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.padding(horizontal = WorkbenchGutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                WorkbenchSectionHeader("学习概览", trailingText = "连续 ${streak} 天")
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatCard("连续学习", "$streak 天", Modifier.weight(1f))
                     StatCard("总正确率", "$accuracy%", Modifier.weight(1f))
@@ -116,7 +111,7 @@ fun ReviewScreen(
 
                 PaperCard(onClick = { showKnowledge = true }) {
                     Row(
-                        Modifier.fillMaxWidth().padding(16.dp),
+                        Modifier.fillMaxWidth().padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         AtelierIconTile("library", size = 46.dp)
@@ -138,16 +133,16 @@ fun ReviewScreen(
 
         if (reportCourse != null) {
             item {
-                Box(Modifier.padding(horizontal = 20.dp)) {
-                    SectionHeader("课后报告", "target")
+                Box(Modifier.padding(horizontal = WorkbenchGutter)) {
+                    WorkbenchSectionHeader("课后报告", trailingText = "最近一节课")
                 }
             }
             item {
-                Box(Modifier.padding(horizontal = 20.dp)) {
+                Box(Modifier.padding(horizontal = WorkbenchGutter)) {
                     PaperCard {
                         Column {
-                            CourseCover(reportCourse, height = 88.dp)
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CourseCover(reportCourse, height = 84.dp)
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         reportCourse.title,
@@ -195,13 +190,13 @@ fun ReviewScreen(
         }
 
         item {
-            Box(Modifier.padding(horizontal = 20.dp)) {
-                SectionHeader("错题本", "quiz")
+            Box(Modifier.padding(horizontal = WorkbenchGutter)) {
+                WorkbenchSectionHeader("错题本", count = wrongBook.size, trailingText = "点按回到错题场景重练")
             }
         }
         if (wrongBook.isEmpty()) {
             item {
-                Box(Modifier.padding(horizontal = 20.dp)) {
+                Box(Modifier.padding(horizontal = WorkbenchGutter)) {
                     AtelierEmptyState(
                         icon = if (attempts.isEmpty()) "quiz" else "trophy",
                         title = if (attempts.isEmpty()) "错题本还是空的" else "暂时没有错题",
@@ -216,7 +211,7 @@ fun ReviewScreen(
         }
         items(wrongBook, key = { "wrong-" + it.id }) { attempt ->
             val course = courses.firstOrNull { it.id == attempt.courseId }
-            Box(Modifier.padding(horizontal = 20.dp)) {
+            Box(Modifier.padding(horizontal = WorkbenchGutter)) {
                 PaperCard(
                     onClick = if (course != null) {
                         {
@@ -240,7 +235,7 @@ fun ReviewScreen(
                     },
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(16.dp),
+                        Modifier.fillMaxWidth().padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
@@ -273,63 +268,83 @@ fun ReviewScreen(
 
         if (courses.isNotEmpty()) {
             item {
-                Box(Modifier.padding(horizontal = 20.dp)) {
-                    Text("课程掌握度", style = AtelierTheme.text.titleLarge, color = t.ink)
+                Box(Modifier.padding(horizontal = WorkbenchGutter)) {
+                    WorkbenchSectionHeader("课程掌握度", count = courses.size, trailingText = "点按打开课程")
                 }
             }
-            items(courses, key = { "mastery-" + it.id }) { course ->
-                Box(Modifier.padding(horizontal = 20.dp)) {
-                    PaperCard(onClick = { onOpenCourse(course) }) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(10.dp).clip(CircleShape).background(coverBrush(course.coverSeed)))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    course.title,
-                                    style = AtelierTheme.text.titleSmall,
-                                    color = t.ink,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    if (course.mastery > 0) "${course.mastery}%" else "未测验",
-                                    color = t.accent,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            AtelierProgressBar(progress = course.mastery / 100f, height = 6.dp)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "学习时长 ${formatStudyDuration(course.studySeconds)}",
-                                    style = AtelierTheme.text.bodySmall,
-                                    color = t.softInk,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = {
-                                    shareReportImage(context, scope, viewModel, course, attempts)
-                                }) { Text("分享报告") }
+            items(courses.chunked(2), key = { row -> "mastery-" + row.first().id }) { rowCourses ->
+                Row(
+                    modifier = Modifier.padding(horizontal = WorkbenchGutter),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    rowCourses.forEach { course ->
+                        Box(Modifier.weight(1f)) {
+                            PaperCard(onClick = { onOpenCourse(course) }) {
+                                Column {
+                                    CourseCover(course, height = 54.dp)
+                                    Column(
+                                        Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            course.title,
+                                            style = AtelierTheme.text.titleSmall,
+                                            color = t.ink,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                if (course.mastery > 0) "掌握 ${course.mastery}%" else "未测验",
+                                                style = AtelierTheme.text.labelLarge,
+                                                color = t.accent,
+                                                maxLines = 1,
+                                            )
+                                            Spacer(Modifier.weight(1f))
+                                            AtelierIconButton(
+                                                icon = "share",
+                                                label = "分享报告",
+                                                onClick = {
+                                                    shareReportImage(context, scope, viewModel, course, attempts)
+                                                },
+                                            )
+                                        }
+                                        AtelierProgressBar(progress = course.mastery / 100f, height = 4.dp)
+                                        Text(
+                                            "${course.scenes.size} 个场景 · 学习 ${formatStudyDuration(course.studySeconds)}",
+                                            style = AtelierTheme.text.bodySmall,
+                                            color = t.softInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                    if (rowCourses.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("作答记录", style = AtelierTheme.text.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
-                if (attempts.isNotEmpty()) {
-                    TextButton(onClick = { showClearConfirm = true }) { Text("清空") }
+            Box(Modifier.padding(horizontal = WorkbenchGutter)) {
+                WorkbenchSectionHeader("作答记录", count = attempts.size) {
+                    if (attempts.isNotEmpty()) {
+                        AtelierSecondaryButton(
+                            text = "清空",
+                            icon = "trash",
+                            onClick = { showClearConfirm = true },
+                            shape = AtelierButtonShape.Pill,
+                            compact = true,
+                        )
+                    }
                 }
             }
         }
         if (attempts.isEmpty()) {
             item {
-                Box(Modifier.padding(horizontal = 20.dp)) {
+                Box(Modifier.padding(horizontal = WorkbenchGutter)) {
                     AtelierEmptyState(
                         icon = "chart",
                         title = "还没有作答记录",
@@ -339,9 +354,9 @@ fun ReviewScreen(
             }
         }
         items(attempts.take(visibleAttempts), key = { it.id }) { attempt ->
-            Box(Modifier.padding(horizontal = 20.dp)) {
+            Box(Modifier.padding(horizontal = WorkbenchGutter)) {
                 PaperCard {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.size(40.dp).clip(CircleShape).background(t.accentSoft),
                             contentAlignment = Alignment.Center,
@@ -372,7 +387,7 @@ fun ReviewScreen(
         }
         if (attempts.size > visibleAttempts) {
             item {
-                Box(Modifier.padding(horizontal = 20.dp)) {
+                Box(Modifier.padding(horizontal = WorkbenchGutter)) {
                     AtelierSecondaryButton(
                         text = "加载更多（已显示 $visibleAttempts / ${attempts.size}）",
                         onClick = { visibleAttempts += 50 },
@@ -421,12 +436,12 @@ internal fun StatCard(label: String, value: String, modifier: Modifier = Modifie
     }
     PaperCard(modifier = modifier, containerColor = t.card) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AtelierIconTile(icon, size = 30.dp)
-                Spacer(Modifier.width(8.dp))
+                CognaraIcon(icon, size = 16.dp, tint = t.accent)
+                Spacer(Modifier.width(6.dp))
                 Text(label, style = AtelierTheme.text.labelMedium, color = t.softInk, maxLines = 1)
             }
             Text(

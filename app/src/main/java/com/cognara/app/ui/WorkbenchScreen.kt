@@ -40,6 +40,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
@@ -68,10 +69,9 @@ import java.util.Locale
 private data class PlanStep(val label: String, val done: Boolean, val active: Boolean = false)
 
 /**
- * Agent 工作台（编辑器式对话）：
- * 与规划智能体聊出大纲，也能多轮改已有课程。整页不再套卡片：
- * 上方是对话流，底部固定一个宽输入台（语音 / 思考强度 / 发送），
- * 操作记录与计划复选框按需展开，给内容留出呼吸空间。
+ * Agent 工作台（工作台式对话）：
+ * 顶部品牌栏 + 课程选择胶囊 + 对话流，底部固定宽输入台
+ * （语音 / 思考强度 / 发送）；计划与工作记录按需展开。
  */
 @Composable
 fun WorkbenchPanel(
@@ -277,36 +277,25 @@ fun WorkbenchPanel(
     val activeModel = settings.outlineModel.ifBlank { settings.model }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // —— 简短状态条，不再用大标题占满上半屏 ——
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = AtelierSpace.gutter),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    "Agent 工作台",
-                    style = AtelierTheme.text.titleMedium,
-                    color = t.ink,
-                )
-                Text(
-                    if (hasKey) {
-                        "$activeModel · 思考 ${effort.label} · 可直接说「把第 3 页改简单点」"
-                    } else {
-                        "本地脚本规划 · 填入 API Key 后由模型实时共创"
-                    },
-                    style = AtelierTheme.text.bodySmall,
-                    color = t.softInk,
-                    maxLines = 2,
-                )
-            }
-            if (messages.isNotEmpty()) {
-                AtelierSecondaryButton(
-                    text = "清空",
-                    icon = "trash",
-                    onClick = { viewModel.clearWorkbench() },
-                    shape = AtelierButtonShape.Plain,
-                    compact = true,
-                )
+        // —— 顶部品牌栏：标题 + 模型状态 + 清空 ——
+        Box(Modifier.padding(horizontal = WorkbenchGutter)) {
+            WorkbenchTopBar(
+                title = "Agent 工作台",
+                subtitle = if (hasKey) {
+                    "${activeModel} · 思考 ${effort.label} · 可直接说「把第 3 页改简单点」"
+                } else {
+                    "本地脚本规划 · 填入 API Key 后由模型实时共创"
+                },
+            ) {
+                if (messages.isNotEmpty()) {
+                    AtelierSecondaryButton(
+                        text = "清空",
+                        icon = "trash",
+                        onClick = { viewModel.clearWorkbench() },
+                        shape = AtelierButtonShape.Pill,
+                        compact = true,
+                    )
+                }
             }
         }
 
@@ -314,20 +303,20 @@ fun WorkbenchPanel(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             state = listState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = AtelierSpace.gutter,
-                end = AtelierSpace.gutter,
-                top = 20.dp,
-                bottom = 16.dp,
+                start = WorkbenchGutter,
+                end = WorkbenchGutter,
+                top = 14.dp,
+                bottom = 14.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             if (courses.isNotEmpty()) {
                 item(key = "course-picker") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
+                        WorkbenchSectionHeader(
                             "要改的课程",
-                            style = AtelierTheme.text.labelMedium,
-                            color = t.softInk,
+                            count = courses.size,
+                            trailingText = "点选后说改哪一页",
                         )
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -335,13 +324,11 @@ fun WorkbenchPanel(
                         ) {
                             courses.sortedByDescending { it.updatedAt }.take(8).forEach { course ->
                                 key(course.id) {
-                                    AtelierSecondaryButton(
-                                        text = "${course.title} · ${course.scenes.size} 页",
-                                        onClick = { selectedCourseId = course.id },
-                                        active = editCourse?.id == course.id,
-                                        compact = true,
-                                        shape = AtelierButtonShape.Pill,
-                                    )
+                                    WorkbenchChip(
+                                        label = "${course.title} · ${course.scenes.size} 页",
+                                        icon = "courses",
+                                        selected = editCourse?.id == course.id,
+                                    ) { selectedCourseId = course.id }
                                 }
                             }
                         }
@@ -458,32 +445,13 @@ fun WorkbenchPanel(
                     it.role.equals("user", ignoreCase = true)
                 }?.content.orEmpty()
                 item(key = "use-topic") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(50))
-                            .background(t.card)
-                            .border(1.dp, t.hairline, RoundedCornerShape(50))
-                            .heightIn(min = 48.dp)
-                            .semantics {
-                                contentDescription = "用上面的需求去经典模式生成大纲"
-                                role = Role.Button
-                            }
-                            .clickable(enabled = !busy && !generating) {
-                                onUseTopic(lastUser)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        CognaraIcon("wand", size = 17.dp, tint = t.accent)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "用上面的需求去经典模式生成大纲",
-                            style = AtelierTheme.text.labelLarge,
-                            color = t.ink,
-                        )
-                    }
+                    AtelierSecondaryButton(
+                        text = "用上面的需求去经典模式生成大纲",
+                        icon = "wand",
+                        onClick = { onUseTopic(lastUser) },
+                        enabled = !busy && !generating,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -493,7 +461,7 @@ fun WorkbenchPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = AtelierSpace.gutter)
+                    .padding(horizontal = WorkbenchGutter)
                     .padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -518,7 +486,7 @@ fun WorkbenchPanel(
 
         // —— 底部固定输入台 ——
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = AtelierSpace.gutter),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = WorkbenchGutter),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // 已引用资料 / 正在 @ 选资料
@@ -613,7 +581,7 @@ fun WorkbenchPanel(
             }
 
             // 宽输入台：整行输入，不再被拆成窄窄一条
-            val composerShape = RoundedCornerShape(22.dp)
+            val composerShape = RoundedCornerShape(18.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -700,7 +668,7 @@ fun WorkbenchPanel(
         }
 
         if (generating) {
-            Box(Modifier.padding(horizontal = AtelierSpace.gutter)) {
+            Box(Modifier.padding(horizontal = WorkbenchGutter)) {
                 GenerationControls(viewModel)
             }
             Spacer(Modifier.height(10.dp))
@@ -721,15 +689,16 @@ fun WorkbenchPanel(
     }
 }
 
-/** 智能体头像：墨蓝底 + 四芒星，矢量绘制。 */
+/** 智能体头像：星环蓝紫渐变底 + 四芒星，矢量绘制。 */
 @Composable
 private fun AgentMark(size: androidx.compose.ui.unit.Dp) {
     val t = cognaraTokens()
     Box(
-        Modifier.size(size).clip(CircleShape).background(t.accent),
+        Modifier.size(size).clip(CircleShape)
+            .background(Brush.linearGradient(listOf(CognaraBrand.blue, CognaraBrand.violet))),
         contentAlignment = Alignment.Center,
     ) {
-        CognaraIcon("spark", size = size * 0.56f, tint = t.onAccent)
+        CognaraIcon("spark", size = size * 0.56f, tint = Color.White)
     }
 }
 
@@ -742,15 +711,17 @@ private fun WorkbenchWelcome(onPick: (String) -> Unit) {
         "把《陋室铭》讲成一节互动课，加入配对游戏和讨论",
         "零基础学 Python 递归，要有能直接运行的代码演示",
     )
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AgentMark(size = 30.dp)
             Spacer(Modifier.width(10.dp))
             Text("规划智能体", style = AtelierTheme.text.titleSmall, color = t.accent)
+            Spacer(Modifier.width(8.dp))
+            TintPill("Agent 模式", icon = "sparkles")
         }
         Text(
-            "想学什么，\n从一句话开始。",
-            style = AtelierTheme.text.displaySmall,
+            "想学什么，从一句话开始。",
+            style = AtelierTheme.text.headlineMedium,
             color = t.ink,
         )
         Text(
@@ -759,33 +730,30 @@ private fun WorkbenchWelcome(onPick: (String) -> Unit) {
             style = AtelierTheme.text.bodyMedium,
             color = t.softInk,
         )
-        Column(Modifier.fillMaxWidth()) {
-            Text(
-                "试着这样说",
-                style = AtelierTheme.text.labelMedium,
-                color = t.softInk,
-                modifier = Modifier.padding(bottom = 4.dp),
-            )
-            examples.forEach { example ->
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
+        WorkbenchSectionHeader("试着这样说", trailingText = "点按直接发送")
+        examples.chunked(2).forEach { rowExamples ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                rowExamples.forEach { example ->
+                    val shape = RoundedCornerShape(14.dp)
+                    Column(
+                        modifier = Modifier.weight(1f).clip(shape).background(t.card)
+                            .border(1.dp, t.hairline, shape)
+                            .semantics {
+                                contentDescription = example
+                                role = Role.Button
+                            }
                             .clickable { onPick(example) }
-                            .padding(vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            example,
-                            style = AtelierTheme.text.bodyLarge,
-                            color = t.ink,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        CognaraIcon("arrow_up_right", size = 18.dp, tint = t.accent)
+                        CognaraIcon("arrow_up_right", size = 17.dp, tint = t.accent)
+                        Text(example, style = AtelierTheme.text.bodyMedium, color = t.ink)
                     }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
                 }
+                if (rowExamples.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -1073,9 +1041,9 @@ fun GenerationControls(viewModel: CognaraViewModel) {
 
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(t.card)
-            .border(1.dp, t.hairline, RoundedCornerShape(18.dp))
+            .border(1.dp, t.hairline, RoundedCornerShape(16.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1183,9 +1151,9 @@ fun GenerationChecklistCard(
     if (steps.isEmpty()) return
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(t.card)
-            .border(1.dp, t.hairline, RoundedCornerShape(18.dp))
+            .border(1.dp, t.hairline, RoundedCornerShape(16.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1278,9 +1246,9 @@ fun GenerationFailureCard(viewModel: CognaraViewModel) {
     val busyNow = generating || workbenchBusy
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(t.card)
-            .border(1.dp, AtelierTheme.colors.error.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+            .border(1.dp, AtelierTheme.colors.error.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

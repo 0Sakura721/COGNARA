@@ -38,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
@@ -47,7 +46,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,8 +57,9 @@ import com.cognara.app.net.ReasoningEffort
 import kotlinx.coroutines.launch
 
 /**
- * 全新「工坊」创建页：不再是表单堆叠，而是「灵感 → 剧本 → 开演」三幕工作台。
- * 支持经典两段式与 Agent 共创，完整保留大纲编辑、材料导入、联网调研、知识库引用。
+ * 「工坊」创建页（工作台式）：顶部品牌栏 + 经典/Agent 双模式入口卡，
+ * 经典模式为「主题与素材 → 大纲剧本」两步面板。
+ * 完整保留大纲编辑、材料导入、联网调研、知识库引用与生成流程。
  */
 @Composable
 fun CreateScreen(
@@ -145,8 +144,8 @@ fun CreateScreen(
     // 只留顶部模式切换，其余空间全给消息流与固定输入台。
     if (mode == 1) {
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.padding(horizontal = AtelierSpace.gutter).padding(top = 12.dp)) {
-                StudioModeToggle(mode = mode, onSelect = { mode = it })
+            Box(Modifier.padding(horizontal = WorkbenchGutter).padding(top = 10.dp)) {
+                StudioModeToggle(mode = mode, onSelect = { mode = it }, compact = true)
             }
             Spacer(Modifier.height(10.dp))
             WorkbenchPanel(
@@ -164,21 +163,16 @@ fun CreateScreen(
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(horizontal = AtelierSpace.gutter),
-        verticalArrangement = Arrangement.spacedBy(AtelierSpace.section),
+            .padding(horizontal = WorkbenchGutter).padding(top = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        AtelierHeader(
-            eyebrow = "STUDIO · 课堂工坊",
-            title = "把灵感排成一堂课",
-            subtitle = "一句话开讲，或与规划 Agent 一起打磨剧本。",
+        WorkbenchTopBar(
+            title = "创建课堂",
+            subtitle = "一句话开讲，或与规划 Agent 一起打磨剧本",
         )
 
-        // 双模式胶囊切换
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            StudioModeToggle(mode = mode, onSelect = { mode = it })
-        }
+        // 创建入口：经典 / Agent 双模式卡（工作台式）
+        StudioModeToggle(mode = mode, onSelect = { mode = it })
 
         if (!hasKey) {
             PaperCard(containerColor = t.accentSoft) {
@@ -200,19 +194,17 @@ fun CreateScreen(
             }
         }
 
-        // 第一幕：主题与材料
+        // 第一步：主题与素材
         PaperCard {
-            Column(Modifier.padding(AtelierSpace.card), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TintPill("第一幕", icon = "compass")
-                    Spacer(Modifier.width(8.dp))
-                    Text("定主题与素材", style = AtelierTheme.text.titleMedium, color = t.ink)
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                WorkbenchStepHeader(step = "1", title = "主题与素材") {
+                    TintPill("经典模式", icon = "wand")
                 }
 
                 AtelierTextField(
                     value = topic,
                     onValueChange = { topic = it },
-                    label = "课程主题",
+                    label = "课程主题（一句话即可）",
                     placeholder = "例如：二次函数的顶点与最值",
                     leadingIcon = "spark",
                     singleLine = true,
@@ -223,26 +215,7 @@ fun CreateScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     listOf("二次函数", "光合作用", "牛顿第二定律", "陋室铭", "英语过去时").forEach { example ->
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(if (topic == example) t.accentSoft else t.paper)
-                                .semantics {
-                                    contentDescription = "示例主题：$example"
-                                    role = Role.Button
-                                    selected = topic == example
-                                }
-                                .clickable { topic = example }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                example,
-                                style = AtelierTheme.text.labelMedium,
-                                color = if (topic == example) t.onAccentSoft else t.softInk,
-                            )
-                        }
+                        WorkbenchChip(label = example, selected = topic == example) { topic = example }
                     }
                 }
 
@@ -255,7 +228,7 @@ fun CreateScreen(
                         compact = true,
                     )
                     AtelierSecondaryButton(
-                        text = "网页链",
+                        text = "网页链接",
                         icon = "link",
                         active = showLinkRow,
                         onClick = { showLinkRow = !showLinkRow },
@@ -263,7 +236,7 @@ fun CreateScreen(
                         compact = true,
                     )
                     AtelierSecondaryButton(
-                        text = "引资料",
+                        text = "引用资料",
                         icon = "at",
                         active = showKnowledge || selectedDocIds.isNotEmpty(),
                         onClick = { showKnowledge = !showKnowledge },
@@ -408,17 +381,15 @@ fun CreateScreen(
             }
         }
 
-        // 第二幕：大纲剧本
+        // 第二步：大纲剧本
         outline?.let { current ->
             PaperCard {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TintPill("第二幕", icon = "list")
-                            Spacer(Modifier.width(8.dp))
+                        WorkbenchStepHeader(step = "2", title = "大纲剧本") {
                             SourceTag(if (outlineFromModel) "模型大纲" else "本地模板大纲")
                         }
-                        Text(current.title, style = AtelierTheme.text.headlineSmall, color = t.ink)
+                        Text(current.title, style = AtelierTheme.text.titleLarge, color = t.ink)
                         if (current.summary.isNotBlank()) {
                             Text(current.summary, style = AtelierTheme.text.bodyMedium, color = t.softInk)
                         }
@@ -535,7 +506,7 @@ fun CreateScreen(
                 }
             }
         }
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(28.dp))
     }
 
     if (showReasoning) {
@@ -550,62 +521,85 @@ fun CreateScreen(
     }
 }
 
-/** 经典一键 / Agent 共创 的共用顶部切换。 */
+/**
+ * 创建入口双模式：经典模式（主题→大纲→整课）与 Agent 模式（对话共创）。
+ * 经典页用双入口卡，Agent 页用紧凑分段切换给对话留高度。
+ */
 @Composable
-private fun StudioModeToggle(mode: Int, onSelect: (Int) -> Unit) {
+private fun StudioModeToggle(mode: Int, onSelect: (Int) -> Unit, compact: Boolean = false) {
     val t = cognaraTokens()
-    val shape = RoundedCornerShape(50)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(t.card)
-            .border(1.dp, t.hairline, shape)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        listOf(0 to ("wand" to "经典一键"), 1 to ("sparkles" to "Agent 共创")).forEach { (value, pair) ->
-            val selected = mode == value
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        if (selected) {
-                            Brush.horizontalGradient(listOf(t.accentSoft, t.brandViolet.copy(alpha = if (t.dark) 0.36f else 0.18f)))
-                        } else {
-                            Brush.horizontalGradient(
-                                listOf(
-                                    androidx.compose.ui.graphics.Color.Transparent,
-                                    androidx.compose.ui.graphics.Color.Transparent,
-                                ),
-                            )
-                        },
+    val entries = listOf(
+        Triple(0, "wand" to "经典模式", "一句话或材料，先大纲后整课"),
+        Triple(1, "sparkles" to "Agent 模式", "与规划智能体对话共创、改课"),
+    )
+    if (compact) {
+        val shape = RoundedCornerShape(50)
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(shape).background(t.card)
+                .border(1.dp, t.hairline, shape).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            entries.forEach { (value, pair, _) ->
+                val selected = mode == value
+                Row(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(50))
+                        .background(if (selected) t.accent else androidx.compose.ui.graphics.Color.Transparent)
+                        .heightIn(min = 48.dp)
+                        .semantics {
+                            contentDescription = pair.second
+                            role = Role.Tab
+                            this.selected = selected
+                        }
+                        .clickable { onSelect(value) }
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CognaraIcon(pair.first, size = 16.dp, tint = if (selected) t.onAccent else t.softInk)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        pair.second,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = AtelierTheme.text.labelLarge,
+                        color = if (selected) t.onAccent else t.softInk,
                     )
-                    .heightIn(min = 48.dp)
-                    .clickable { onSelect(value) }
+                }
+            }
+        }
+        return
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        entries.forEach { (value, pair, desc) ->
+            val selected = mode == value
+            val shape = RoundedCornerShape(16.dp)
+            Column(
+                modifier = Modifier.weight(1f).clip(shape)
+                    .background(if (selected) t.accentSoft else t.card)
+                    .border(if (selected) 2.dp else 1.dp, if (selected) t.accent else t.hairline, shape)
                     .semantics {
-                        contentDescription = pair.second
+                        contentDescription = pair.second + "：" + desc
                         role = Role.Tab
                         this.selected = selected
                     }
-                    .padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
+                    .clickable { onSelect(value) }
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                CognaraIcon(
-                    pair.first,
-                    size = 16.dp,
-                    tint = if (selected) t.onAccentSoft else t.softInk,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    pair.second,
-                    maxLines = 1,
-                    softWrap = false,
-                    style = AtelierTheme.text.labelLarge,
-                    color = if (selected) t.onAccentSoft else t.softInk,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AtelierIconTile(pair.first, size = 38.dp)
+                    Spacer(Modifier.weight(1f))
+                    if (selected) {
+                        Box(
+                            Modifier.size(22.dp).clip(CircleShape).background(t.accent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CognaraIcon("check", size = 13.dp, tint = t.onAccent)
+                        }
+                    }
+                }
+                Text(pair.second, style = AtelierTheme.text.titleMedium, color = t.ink, maxLines = 1)
+                Text(desc, style = AtelierTheme.text.bodySmall, color = t.softInk, maxLines = 2)
             }
         }
     }

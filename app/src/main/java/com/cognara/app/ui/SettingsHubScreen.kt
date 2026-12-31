@@ -26,8 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,7 +48,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,8 +64,8 @@ import com.cognara.app.net.ModelConfigValidator
 import kotlinx.coroutines.launch
 
 /**
- * 全新「我的」设置中心：顶部分类标签切换，避免一整页无尽表单。
- * 概览（档案 + 外观）/ 模型（BYOK + 路由 + 用量）/ 课堂与语音 / 同步与档案 / 数据备份。
+ * 「我的」设置中心（工作台式）：顶部品牌栏 + 分类胶囊切换，
+ * 概览（档案 + 外观）/ 模型（BYOK + 路由 + 用量）/ 课堂与语音 / 档案与同步 / 数据。
  */
 @Composable
 fun SettingsScreen(viewModel: CognaraViewModel) {
@@ -105,43 +102,34 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
     var showClearConfirm by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = WorkbenchGutter).padding(top = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        AtelierHeader(
-            eyebrow = "ATELIER · 我的空间",
+        WorkbenchTopBar(
             title = "我的",
             subtitle = "${activeProfile?.name ?: "默认档案"} · ${courses.size} 门课程 · ${docs.size} 份资料",
-        )
+        ) {
+            ProfileAvatar(
+                name = activeProfile?.name ?: "默认档案",
+                colorSeed = activeProfile?.colorSeed ?: 0,
+                size = 42.dp,
+            )
+        }
 
-        // 分类分段标签（固定一行横向滚动，不换行不跳动）
+        // 分类胶囊（图标 + 标签，固定一行横向滚动，不换行不跳动）
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf("概览", "模型", "课堂", "档案与同步", "数据").forEach { cat ->
-                val selected = category == cat
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selected) t.accent else t.card)
-                        .border(1.dp, if (selected) t.accent else t.hairline, RoundedCornerShape(50))
-                        .semantics {
-                            contentDescription = "设置分类：$cat"
-                            role = Role.Tab
-                            this.selected = selected
-                        }
-                        .clickable { category = cat }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        cat,
-                        style = AtelierTheme.text.labelLarge,
-                        color = if (selected) t.onAccent else t.ink,
-                    )
-                }
+            listOf(
+                "概览" to "grid",
+                "模型" to "spark",
+                "课堂" to "classroom",
+                "档案与同步" to "users",
+                "数据" to "data",
+            ).forEach { (cat, icon) ->
+                WorkbenchChip(label = cat, icon = icon, selected = category == cat) { category = cat }
             }
         }
 
@@ -149,29 +137,42 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
             "概览" -> {
                 // 学习档案概览卡
                 PaperCard(containerColor = t.accentSoft) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        CognaraBrandMark(size = 52.dp, onDark = t.dark)
-                        Spacer(Modifier.width(14.dp))
-                        ProfileAvatar(
-                            name = activeProfile?.name ?: "默认档案",
-                            colorSeed = activeProfile?.colorSeed ?: 0,
-                            size = 56.dp,
-                        )
-                        Spacer(Modifier.width(16.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                activeProfile?.name ?: "默认档案",
-                                style = AtelierTheme.text.headlineSmall,
-                                color = t.onAccentSoft,
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CognaraBrandMark(size = 48.dp, onDark = t.dark)
+                            Spacer(Modifier.width(12.dp))
+                            ProfileAvatar(
+                                name = activeProfile?.name ?: "默认档案",
+                                colorSeed = activeProfile?.colorSeed ?: 0,
+                                size = 52.dp,
                             )
-                            Text(
-                                "本地加密存储 · 可开启 WebDAV 多端同步",
-                                style = AtelierTheme.text.bodySmall,
-                                color = t.onAccentSoft.copy(alpha = 0.8f),
-                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    activeProfile?.name ?: "默认档案",
+                                    style = AtelierTheme.text.titleLarge,
+                                    color = t.onAccentSoft,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "本地加密存储 · 可开启 WebDAV 多端同步",
+                                    style = AtelierTheme.text.bodySmall,
+                                    color = t.onAccentSoft.copy(alpha = 0.8f),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TintPill("${courses.size} 门课程", icon = "courses")
+                            TintPill("${docs.size} 份资料", icon = "folder")
+                            TintPill("${profiles.size} 个档案", icon = "users")
+                            TintPill(if (hasKey) "模型已配置" else "本地模板模式", icon = "spark")
                         }
                     }
                 }
@@ -245,9 +246,9 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(if (selected) t.accentSoft else t.paper)
-                                        .border(1.dp, if (selected) t.accent else t.hairline, RoundedCornerShape(12.dp))
+                                        .border(if (selected) 2.dp else 1.dp, if (selected) t.accent else t.hairline, RoundedCornerShape(14.dp))
                                         .clickable {
                                             baseUrl = preset.baseUrl
                                             model = preset.defaultModel
@@ -555,7 +556,8 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                     courses.forEach { course ->
                         PaperCard(containerColor = t.paper) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(course.title, style = AtelierTheme.text.titleSmall, color = t.ink, maxLines = 1)
+                                Text(course.title, style = AtelierTheme.text.titleSmall, color = t.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${course.scenes.size} 个场景", style = AtelierTheme.text.bodySmall, color = t.softInk)
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(onClick = { exportCourseZip(context, scope, viewModel, course) }) { Text("ZIP") }
                                     TextButton(onClick = { exportCoursePptx(context, scope, viewModel, course) }) { Text("PPTX") }
@@ -591,7 +593,7 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 }
             }
         }
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(28.dp))
     }
 
     if (showClearConfirm) {
@@ -821,17 +823,18 @@ internal fun SettingsSection(
 ) {
     val t = cognaraTokens()
     PaperCard {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AtelierIconTile(icon, size = 36.dp)
+                    AtelierIconTile(icon, size = 34.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text(title, style = AtelierTheme.text.titleLarge, color = t.ink)
+                    Text(title, style = AtelierTheme.text.titleMedium, color = t.ink, maxLines = 1)
                 }
                 if (subtitle.isNotBlank()) {
-                    Text(subtitle, style = AtelierTheme.text.bodySmall, color = t.softInk, modifier = Modifier.padding(top = 6.dp))
+                    Text(subtitle, style = AtelierTheme.text.bodySmall, color = t.softInk)
                 }
             }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
             content()
         }
     }

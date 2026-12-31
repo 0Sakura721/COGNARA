@@ -449,12 +449,12 @@ fun StageSpeechBubble(
     teacher: Boolean = false,
     speaking: Boolean = false,
     raisedHand: Boolean = false,
-    enterDelayMillis: Int = 0,
+    staggerMillis: Int = 0,
 ) {
     val t = cognaraTokens()
     val enter = remember(name, text) { Animatable(0f) }
     LaunchedEffect(name, text) {
-        if (enterDelayMillis > 0) delay(enterDelayMillis.toLong())
+        if (staggerMillis > 0) delay(staggerMillis.toLong())
         enter.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
     }
     Row(

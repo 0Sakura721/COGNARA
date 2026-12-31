@@ -26,8 +26,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,12 +63,11 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -79,7 +84,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -87,6 +91,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -95,6 +100,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
@@ -176,6 +183,11 @@ fun ClassroomScreen(
     var showEditor by remember { mutableStateOf(false) }
     var deleteSceneTarget by remember { mutableStateOf<Scene?>(null) }
     var showZipConfirm by remember { mutableStateOf(false) }
+    var showClassSettings by remember { mutableStateOf(false) }
+    // Original-classroom-style chrome state: discussion panel expand/collapse and
+    // the landscape scene rail. Plain booleans, saveable across rotation.
+    var panelExpanded by rememberSaveable { mutableStateOf(true) }
+    var railVisible by rememberSaveable { mutableStateOf(true) }
     // anchorSceneId (declared above) captures the current scene before
     // a directory delete/move so playback re-anchors to the same scene
     // id afterwards instead of drifting to the old index.
@@ -377,6 +389,16 @@ fun ClassroomScreen(
         showEditor = true
     }
 
+    fun setSpeed(value: Float) {
+        speedOverride = value
+        viewModel.updateSettings { it.copy(playbackSpeed = value) }
+    }
+
+    fun cycleSpeed() {
+        val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+        setSpeed(speeds.firstOrNull { it > speed + 0.01f } ?: speeds.first())
+    }
+
     // Action sequencer: speak / board / spotlight / laser / pause / ask,
     // executed in ActionEngine order. Pausing or skipping cancels the
     // current delay because the effect keys change.
@@ -508,17 +530,18 @@ fun ClassroomScreen(
         drawerState = drawerState,
         gesturesEnabled = drawerState.isOpen,
         drawerContent = {
-            ModalDrawerSheet {
+            // Scene directory drawer (portrait): thumbnail list like the
+            // original left rail, plus scene management actions.
+            ModalDrawerSheet(Modifier.width(324.dp)) {
                 Column(
-                    Modifier.fillMaxHeight().verticalScroll(rememberScrollState())
-                        .padding(16.dp),
+                    Modifier.fillMaxHeight().padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CognaraIcon("list", size = 20.dp, tint = AtelierTheme.colors.primary)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "课堂目录",
+                            "场景目录",
                             style = AtelierTheme.text.titleLarge,
                             modifier = Modifier.weight(1f),
                         )
@@ -530,6 +553,8 @@ fun ClassroomScreen(
                         currentCourse.title,
                         style = AtelierTheme.text.bodyMedium,
                         color = AtelierTheme.colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     SmoothClassProgress(
                         fraction = PlaybackRhythm.smoothProgress(
@@ -550,123 +575,56 @@ fun ClassroomScreen(
                         style = AtelierTheme.text.bodySmall,
                         color = AtelierTheme.colors.onSurfaceVariant,
                     )
-                    currentCourse.scenes.forEachIndexed { index, s ->
-                        val isCurrent = index == playback.sceneIndex && !playback.finished
-                        val isDone = playback.finished || index < playback.sceneIndex ||
-                            currentCourse.completed
-                        val tokens = cognaraTokens()
-                        val rowBg by androidx.compose.animation.animateColorAsState(
-                            when {
-                                isCurrent -> tokens.accentSoft
-                                isDone -> tokens.accentSoft.copy(alpha = 0.35f)
-                                else -> tokens.paper
-                            },
-                            tween(300),
-                            label = "directoryRowBg",
-                        )
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(rowBg)
-                                .border(
-                                    if (isCurrent) 2.dp else 1.dp,
-                                    if (isCurrent) tokens.accent else tokens.hairline.copy(alpha = 0.6f),
-                                    RoundedCornerShape(14.dp),
-                                )
-                                .semantics {
-                                    contentDescription =
-                                        "第 ${index + 1} 个场景：${s.title}（${s.type.label}）" +
-                                            when {
-                                                isCurrent -> "，当前场景"
-                                                isDone -> "，已完成"
-                                                else -> "，未开始"
-                                            }
-                                    role = Role.Button
-                                    this.selected = isCurrent
-                                }
-                                .clickable {
-                                    jumpTo(index)
-                                    scope.launch { drawerState.close() }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // Number badge flips to a check once done.
-                            Box(
-                                Modifier.size(30.dp).clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isCurrent -> tokens.accent
-                                            isDone -> tokens.accent.copy(alpha = 0.75f)
-                                            else -> tokens.accentSoft
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isDone && !isCurrent) {
-                                    CognaraIcon("check", size = 16.dp, tint = tokens.onAccent)
-                                } else {
-                                    Text(
-                                        "${index + 1}",
-                                        style = AtelierTheme.text.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isCurrent) tokens.onAccent else tokens.onAccentSoft,
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            CognaraIcon(sceneTypeIcon(s.type), size = 18.dp, tint = tokens.accent)
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    s.title,
-                                    style = AtelierTheme.text.bodyLarge,
-                                    color = if (isDone && !isCurrent) tokens.softInk else tokens.ink,
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    s.type.label + when {
-                                        isCurrent -> " · 正在讲"
-                                        isDone -> " · 已完成"
-                                        else -> ""
+                    LazyColumn(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        itemsIndexed(
+                            currentCourse.scenes,
+                            key = { _, item -> item.id },
+                        ) { index, item ->
+                            val isCurrent = index == playback.sceneIndex && !playback.finished
+                            val isDone = playback.finished || index < playback.sceneIndex ||
+                                currentCourse.completed
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                SceneThumbnail(
+                                    scene = item,
+                                    index = index,
+                                    isCurrent = isCurrent,
+                                    isDone = isDone,
+                                    playing = isCurrent && playback.playing,
+                                    compact = true,
+                                    onClick = {
+                                        jumpTo(index)
+                                        scope.launch { drawerState.close() }
                                     },
-                                    style = AtelierTheme.text.bodySmall,
-                                    color = if (isCurrent) tokens.accent else tokens.softInk,
                                 )
-                            }
-                            if (isCurrent) {
-                                if (playback.playing) {
-                                    TypingDots(tokens.accent)
-                                } else {
-                                    CognaraIcon("play", size = 16.dp, tint = tokens.accent)
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconAction("edit", "编辑场景") {
+                                        jumpTo(index)
+                                        openEditor()
+                                        scope.launch { drawerState.close() }
+                                    }
+                                    if (index > 0) {
+                                        IconAction("up", "上移场景") {
+                                            anchorSceneId = scene?.id
+                                            viewModel.moveScene(currentCourse, item.id, -1)
+                                        }
+                                    }
+                                    if (index < currentCourse.scenes.size - 1) {
+                                        IconAction("down", "下移场景") {
+                                            anchorSceneId = scene?.id
+                                            viewModel.moveScene(currentCourse, item.id, 1)
+                                        }
+                                    }
+                                    IconAction("trash", "删除场景") {
+                                        deleteSceneTarget = item
+                                    }
                                 }
-                            }
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 36.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconAction("edit", "编辑场景") {
-                                jumpTo(index)
-                                openEditor()
-                                scope.launch { drawerState.close() }
-                            }
-                            if (index > 0) {
-                                IconAction("up", "上移场景") {
-                                    anchorSceneId = scene?.id
-                                    viewModel.moveScene(currentCourse, s.id, -1)
-                                }
-                            }
-                            if (index < currentCourse.scenes.size - 1) {
-                                IconAction("down", "下移场景") {
-                                    anchorSceneId = scene?.id
-                                    viewModel.moveScene(currentCourse, s.id, 1)
-                                }
-                            }
-                            IconAction("trash", "删除场景") {
-                                deleteSceneTarget = s
                             }
                         }
                     }
@@ -683,286 +641,365 @@ fun ClassroomScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
                 }
             }
         },
     ) {
-        Column(Modifier.fillMaxSize().background(cognaraTokens().paper)) {
-            // Top bar
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconAction("back", "返回") {
-                    tts.stop()
-                    flushStudy(completed = playback.finished)
-                    onBack()
+        // Original-classroom-style classroom chrome: top bar, scene rail (landscape)
+        // or directory drawer (portrait), 16:9 stage in the middle,
+        // discussion panel on the right / below, playback bar at the
+        // bottom. All playback, ask and discussion logic is unchanged.
+        BoxWithConstraints(Modifier.fillMaxSize().background(cognaraTokens().paper)) {
+            val landscape = maxWidth > maxHeight && maxWidth >= 640.dp
+            val wide = maxWidth >= 1024.dp
+            Column(Modifier.fillMaxSize()) {
+                ClassroomTopBar(
+                    courseTitle = currentCourse.title,
+                    sceneTitle = when {
+                        playback.finished -> "课堂完成"
+                        scene != null -> scene.title
+                        else -> "还没有场景"
+                    },
+                    sceneIndex = playback.sceneIndex,
+                    sceneCount = currentCourse.scenes.size,
+                    completed = currentCourse.completed,
+                    immersive = immersive,
+                    landscape = landscape,
+                    railVisible = railVisible,
+                    onBack = {
+                        tts.stop()
+                        flushStudy(completed = playback.finished)
+                        onBack()
+                    },
+                    onDirectory = {
+                        if (landscape) {
+                            railVisible = !railVisible
+                        } else {
+                            scope.launch { drawerState.open() }
+                        }
+                    },
+                    onEdit = { openEditor() },
+                    onSettings = { showClassSettings = true },
+                    onToggleFullscreen = { immersiveOverride = !immersive },
+                )
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        playback.finished -> {
+                            Box(
+                                Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.TopCenter,
+                            ) {
+                                Column(
+                                    Modifier.widthIn(max = 760.dp).fillMaxHeight()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                ) {
+                                    FinishedSummary(
+                                        course = currentCourse,
+                                        quizSummary = quizSummary,
+                                        onRestart = {
+                                            actionIndex = 0
+                                            playback = PlaybackState(playing = true)
+                                            sceneEnteredAt = System.currentTimeMillis()
+                                        },
+                                        onBack = onBack,
+                                    )
+                                }
+                            }
+                        }
+                        scene == null -> {
+                            Column(
+                                Modifier.fillMaxSize().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                CognaraIcon(
+                                    "classroom", size = 44.dp,
+                                    tint = cognaraTokens().accent,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    "这节课还没有场景",
+                                    style = AtelierTheme.text.titleLarge,
+                                    color = cognaraTokens().ink,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "打开场景目录，添加第一个场景开始上课。",
+                                    style = AtelierTheme.text.bodyMedium,
+                                    color = cognaraTokens().softInk,
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                AtelierPrimaryButton("打开场景目录", "list", onClick = {
+                                    scope.launch { drawerState.open() }
+                                })
+                            }
+                        }
+                        else -> {
+                            val activeScene = scene
+                            val stage: @Composable (Modifier) -> Unit = { stageModifier ->
+                                Box(stageModifier) {
+                                    // Scene transition: direction-aware slide
+                                    // with a soft fade; the incoming stage is
+                                    // clickable immediately (no gating).
+                                    AnimatedContent(
+                                        targetState = activeScene.id,
+                                        transitionSpec = {
+                                            val fromIndex = currentCourse.scenes
+                                                .indexOfFirst { it.id == initialState }
+                                            val toIndex = currentCourse.scenes
+                                                .indexOfFirst { it.id == targetState }
+                                            val forward = toIndex >= fromIndex
+                                            (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                                                slideInHorizontally(
+                                                    tween(320, easing = FastOutSlowInEasing),
+                                                ) { if (forward) it / 9 else -it / 9 })
+                                                .togetherWith(
+                                                    fadeOut(tween(180)) +
+                                                        slideOutHorizontally(
+                                                            tween(240, easing = FastOutSlowInEasing),
+                                                        ) { if (forward) -it / 14 else it / 14 },
+                                                )
+                                        },
+                                        label = "sceneTransition",
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) { sceneId ->
+                                        val stageScene = currentCourse.scenes
+                                            .firstOrNull { it.id == sceneId } ?: activeScene
+                                        StageCard(
+                                            course = currentCourse,
+                                            scene = stageScene,
+                                            playback = playback,
+                                            settingsSpotlight = settings.spotlightEnabled,
+                                            showBoard = showBoard,
+                                            boardReveal = boardReveal,
+                                            laserEnabled = settings.laserEnabled &&
+                                                playback.playing,
+                                            laserPos = laserPos,
+                                            highlightIndices = highlightIndices,
+                                            underlineIndices = underlineIndices,
+                                            circleIndices = circleIndices,
+                                            arrows = stageArrows,
+                                            table = stageTable,
+                                            codeHighlightLine = codeHighlightLine,
+                                            quizPrompt = quizPromptText,
+                                            summaryCard = summaryCardText,
+                                            discussionTopic = discussionTopic,
+                                            onQuizSubmit = { correct, total ->
+                                                quizSummary = correct to total
+                                                viewModel.recordAttempt(
+                                                    currentCourse, stageScene, correct, total,
+                                                )
+                                            },
+                                            onToggleMilestone = { milestoneIndex ->
+                                                val updatedScene = stageScene.copy(
+                                                    milestones = stageScene.milestones
+                                                        .mapIndexed { mi, m ->
+                                                            if (mi == milestoneIndex) {
+                                                                m.copy(done = !m.done)
+                                                            } else {
+                                                                m
+                                                            }
+                                                        },
+                                                )
+                                                viewModel.updateScene(currentCourse, updatedScene)
+                                            },
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                    // Subtitle sits on the stage bottom edge,
+                                    // like the original classroom.
+                                    if (subtitleOn && subtitleText.isNotBlank()) {
+                                        val spokenRange by tts.spokenRange.collectAsState()
+                                        SubtitleBar(
+                                            teacherName = settings.teacherName,
+                                            text = subtitleText,
+                                            playing = playback.playing,
+                                            speaking = ttsSpeaking,
+                                            durationMillis = (
+                                                PlaybackRhythm.speakMillis(subtitleText) / speed
+                                                ).toLong().coerceAtLeast(900L),
+                                            spokenFraction = spokenRange
+                                                ?.takeIf { subtitleText.isNotEmpty() }
+                                                ?.let {
+                                                    (it.last.toFloat() / subtitleText.length)
+                                                        .coerceIn(0f, 1f)
+                                                },
+                                            modifier = Modifier.align(Alignment.BottomCenter)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            val discussionPanel: @Composable (Modifier) -> Unit = { panelModifier ->
+                                DiscussionSidePanel(
+                                    teacherName = settings.teacherName,
+                                    narration = activeScene.narration,
+                                    playing = playback.playing,
+                                    speaking = ttsSpeaking,
+                                    ttsEnabled = settings.ttsEnabled,
+                                    onSpeak = { tts.speak(activeScene.narration) },
+                                    zoom = stageZoom,
+                                    zoomFocusText = stageZoom?.let { zoom ->
+                                        activeScene.bullets.getOrNull(zoom.bulletIndex) ?: zoom.text
+                                    } ?: "",
+                                    annotate = stageAnnotate,
+                                    poll = stagePoll,
+                                    timer = stageTimer,
+                                    classmatesEnabled = settings.classmatesEnabled,
+                                    discussion = discussion,
+                                    discussionFromModel = discussionFromModel,
+                                    discussionBusy = discussionBusy,
+                                    onLoadDiscussion = { viewModel.loadDiscussion(activeScene) },
+                                    sceneTitle = activeScene.title,
+                                    expanded = panelExpanded,
+                                    onToggleExpanded = { panelExpanded = !panelExpanded },
+                                    onAsk = { openAsk(voice = false) },
+                                    onVoiceAsk = { openAsk(voice = true) },
+                                    modifier = panelModifier,
+                                )
+                            }
+                            if (landscape) {
+                                Row(Modifier.fillMaxSize()) {
+                                    if (railVisible) {
+                                        SceneRail(
+                                            course = currentCourse,
+                                            currentIndex = playback.sceneIndex,
+                                            playing = playback.playing,
+                                            finished = playback.finished,
+                                            onJump = { jumpTo(it) },
+                                            onEditCurrent = { openEditor() },
+                                            onAddScene = {
+                                                scope.launch { drawerState.open() }
+                                            },
+                                            modifier = Modifier
+                                                .width(if (wide) 188.dp else 156.dp)
+                                                .fillMaxHeight(),
+                                        )
+                                        Box(
+                                            Modifier.width(1.dp).fillMaxHeight()
+                                                .background(cognaraTokens().hairline),
+                                        )
+                                    }
+                                    Box(
+                                        Modifier.weight(1f).fillMaxHeight()
+                                            .padding(12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (activeScene.type == SceneType.SLIDE) {
+                                            BoxWithConstraints(
+                                                Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                val stageWidth = minOf(
+                                                    maxWidth, maxHeight * 16f / 9f,
+                                                )
+                                                stage(
+                                                    Modifier.width(stageWidth)
+                                                        .aspectRatio(16f / 9f),
+                                                )
+                                            }
+                                        } else {
+                                            stage(Modifier.fillMaxSize())
+                                        }
+                                    }
+                                    Box(
+                                        Modifier.width(1.dp).fillMaxHeight()
+                                            .background(cognaraTokens().hairline),
+                                    )
+                                    if (panelExpanded) {
+                                        discussionPanel(
+                                            Modifier.width(if (wide) 324.dp else 288.dp)
+                                                .fillMaxHeight(),
+                                        )
+                                    } else {
+                                        SlimParticipantColumn(
+                                            teacherName = settings.teacherName,
+                                            speaking = ttsSpeaking || playback.playing,
+                                            classmatesEnabled = settings.classmatesEnabled,
+                                            onExpand = { panelExpanded = true },
+                                            onAsk = { openAsk(voice = false) },
+                                            modifier = Modifier.width(64.dp).fillMaxHeight(),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(Modifier.fillMaxSize()) {
+                                    Box(
+                                        Modifier.fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        if (activeScene.type == SceneType.SLIDE) {
+                                            stage(
+                                                Modifier.fillMaxWidth()
+                                                    .aspectRatio(16f / 9f),
+                                            )
+                                        } else {
+                                            stage(
+                                                Modifier.fillMaxWidth().height(
+                                                    if (panelExpanded) 440.dp else 520.dp,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    discussionPanel(
+                                        Modifier.weight(1f).fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(currentCourse.title, style = AtelierTheme.text.titleMedium, color = cognaraTokens().ink, maxLines = 1)
+                if (settings.ttsEnabled && ttsChineseAvailable == false) {
                     Text(
-                        "场景 ${playback.sceneIndex + 1} / ${currentCourse.scenes.size} · ${currentCourse.source}" +
-                            if (currentCourse.completed) " · 已完成" else "",
+                        "这台设备没有可用的中文语音，老师朗读已降级为只看字幕；" +
+                            "可在系统设置里安装中文语音包后重试。",
                         style = AtelierTheme.text.bodySmall,
-                        color = AtelierTheme.colors.onSurfaceVariant,
+                        color = AtelierTheme.colors.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
-                IconAction("edit", "编辑当前场景") { openEditor() }
-                IconAction("list", "目录") { scope.launch { drawerState.open() } }
-                IconAction("expand", "沉浸全屏", active = immersive) {
-                    immersiveOverride = !immersive
-                }
-                IconAction("share", "导出 ZIP 课程包") {
-                    showZipConfirm = true
-                }
-            }
-            SmoothClassProgress(
-                fraction = PlaybackRhythm.smoothProgress(
-                    sceneIndex = playback.sceneIndex,
-                    actionIndex = actionIndex,
-                    actionCount = actions.size,
-                    sceneCount = currentCourse.scenes.size,
-                    finished = playback.finished,
-                ),
-                sceneCount = currentCourse.scenes.size,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val landscape = maxWidth > 840.dp ||
-                    (maxWidth > maxHeight && maxWidth > 700.dp)
-                if (playback.finished) {
-                    Column(
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        FinishedSummary(
-                            course = currentCourse,
-                            quizSummary = quizSummary,
-                            onRestart = {
-                                actionIndex = 0
-                                playback = PlaybackState(playing = true)
-                                sceneEnteredAt = System.currentTimeMillis()
-                            },
-                            onBack = onBack,
-                        )
-                    }
-                } else if (scene != null) {
-                    val stage: @Composable (Modifier) -> Unit = { stageModifier ->
-                        // Scene transition: quick fade+rise, no stagger and
-                        // the incoming stage is clickable immediately.
-                        AnimatedContent(
-                            targetState = scene.id,
-                            transitionSpec = {
-                                // Direction-aware: forward slides in from
-                                // the right, back from the left, with a
-                                // soft scale settle. Incoming stage is
-                                // clickable immediately (no gating).
-                                val fromIndex = currentCourse.scenes
-                                    .indexOfFirst { it.id == initialState }
-                                val toIndex = currentCourse.scenes
-                                    .indexOfFirst { it.id == targetState }
-                                val forward = toIndex >= fromIndex
-                                (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
-                                    slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) {
-                                        if (forward) it / 9 else -it / 9
-                                    } +
-                                    slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it / 36 })
-                                    .togetherWith(
-                                        fadeOut(tween(180)) +
-                                            slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) {
-                                                if (forward) -it / 14 else it / 14
-                                            },
-                                    )
-                            },
-                            label = "sceneTransition",
-                            modifier = stageModifier,
-                        ) { sceneId ->
-                        // Render the scene for this animated state so the
-                        // outgoing/incoming stages show their own content.
-                        val stageScene = currentCourse.scenes
-                            .firstOrNull { it.id == sceneId } ?: scene
-                        StageCard(
-                            course = currentCourse,
-                            scene = stageScene,
-                            playback = playback,
-                            settingsSpotlight = settings.spotlightEnabled,
-                            showBoard = showBoard,
-                            boardReveal = boardReveal,
-                            laserEnabled = settings.laserEnabled && playback.playing,
-                            laserPos = laserPos,
-                            highlightIndices = highlightIndices,
-                            underlineIndices = underlineIndices,
-                            circleIndices = circleIndices,
-                            arrows = stageArrows,
-                            table = stageTable,
-                            codeHighlightLine = codeHighlightLine,
-                            quizPrompt = quizPromptText,
-                            summaryCard = summaryCardText,
-                            discussionTopic = discussionTopic,
-                            onQuizSubmit = { correct, total ->
-                                quizSummary = correct to total
-                                viewModel.recordAttempt(currentCourse, stageScene, correct, total)
-                            },
-                            onToggleMilestone = { milestoneIndex ->
-                                val updatedScene = stageScene.copy(
-                                    milestones = stageScene.milestones.mapIndexed { mi, m ->
-                                        if (mi == milestoneIndex) m.copy(done = !m.done) else m
-                                    },
-                                )
-                                viewModel.updateScene(currentCourse, updatedScene)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        }
-                    }
-                    val sidePanel: @Composable (Modifier) -> Unit = { panelModifier ->
-                        Column(
-                            panelModifier.verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            TeacherCard(
-                                teacherName = settings.teacherName,
-                                narration = scene.narration,
-                                playing = ttsSpeaking,
-                                onSpeak = { tts.speak(scene.narration) },
-                                ttsEnabled = settings.ttsEnabled,
-                            )
-                            stageZoom?.let { zoom ->
-                                ActionZoomCard(
-                                    zoom,
-                                    scene.bullets.getOrNull(zoom.bulletIndex) ?: zoom.text,
-                                )
-                            }
-                            stageAnnotate?.let { ActionAnnotateCard(it) }
-                            stagePoll?.let { ActionPollCard(it) }
-                            stageTimer?.let { ActionTimerCard(it) }
-                            if (settings.classmatesEnabled) {
-                                DiscussionPanel(
-                                    discussion = discussion,
-                                    fromModel = discussionFromModel,
-                                    busy = discussionBusy,
-                                    onLoad = { viewModel.loadDiscussion(scene) },
-                                    sceneTitle = scene.title,
-                                )
-                            }
-                        }
-                    }
-                    if (landscape) {
-                        Row(Modifier.fillMaxSize()) {
-                            Box(
-                                Modifier.weight(1.65f).fillMaxHeight()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(start = 16.dp, top = 14.dp, bottom = 14.dp),
-                            ) {
-                                stage(Modifier.fillMaxWidth())
-                            }
-                            sidePanel(Modifier.weight(1f).fillMaxHeight())
-                        }
-                    } else {
-                        Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            stage(Modifier.fillMaxWidth())
-                            TeacherCard(
-                                teacherName = settings.teacherName,
-                                narration = scene.narration,
-                                playing = ttsSpeaking,
-                                onSpeak = { tts.speak(scene.narration) },
-                                ttsEnabled = settings.ttsEnabled,
-                            )
-                            // Portrait gets the same action cards as the
-                            // landscape side panel.
-                            stageZoom?.let { zoom ->
-                                ActionZoomCard(
-                                    zoom,
-                                    scene.bullets.getOrNull(zoom.bulletIndex) ?: zoom.text,
-                                )
-                            }
-                            stageAnnotate?.let { ActionAnnotateCard(it) }
-                            stagePoll?.let { ActionPollCard(it) }
-                            stageTimer?.let { ActionTimerCard(it) }
-                            if (settings.classmatesEnabled) {
-                                DiscussionPanel(
-                                    discussion = discussion,
-                                    fromModel = discussionFromModel,
-                                    busy = discussionBusy,
-                                    onLoad = { viewModel.loadDiscussion(scene) },
-                                    sceneTitle = scene.title,
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                        }
-                    }
-                }
-            }
-
-            // Subtitle bar: soft themed bubble, not an inverted strip.
-            if (subtitleOn && !playback.finished && subtitleText.isNotBlank()) {
-                val spokenRange by tts.spokenRange.collectAsState()
-                SubtitleBar(
-                    teacherName = settings.teacherName,
-                    text = subtitleText,
+                PlaybackBar(
                     playing = playback.playing,
-                    speaking = ttsSpeaking,
-                    durationMillis = (PlaybackRhythm.speakMillis(subtitleText) / speed)
-                        .toLong().coerceAtLeast(900L),
-                    spokenFraction = spokenRange
-                        ?.takeIf { subtitleText.isNotEmpty() }
-                        ?.let { (it.last.toFloat() / subtitleText.length).coerceIn(0f, 1f) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    speed = speed,
+                    subtitleOn = subtitleOn,
+                    showBoard = showBoard,
+                    statusText = if (playback.finished) {
+                        "本课已完成"
+                    } else {
+                        "动作 ${minOf(actionIndex + 1, maxOf(actions.size, 1))} / ${actions.size}" +
+                            (actions.getOrNull(actionIndex)?.let { " · ${actionLabel(it)}" } ?: "") +
+                            if (playback.playing) " · 播放中" else " · 已暂停，点播放继续"
+                    },
+                    progressFraction = PlaybackRhythm.smoothProgress(
+                        sceneIndex = playback.sceneIndex,
+                        actionIndex = actionIndex,
+                        actionCount = actions.size,
+                        sceneCount = currentCourse.scenes.size,
+                        finished = playback.finished,
+                    ),
+                    sceneIndex = playback.sceneIndex,
+                    sceneCount = currentCourse.scenes.size,
+                    immersive = immersive,
+                    onPrev = { goPrev() },
+                    onTogglePlay = { togglePlay() },
+                    onNext = { goNext() },
+                    onSkip = {
+                        tts.stop()
+                        if (actionIndex < actions.size) actionIndex++
+                    },
+                    onSpeed = { cycleSpeed() },
+                    onToggleSubtitle = { subtitleOverride = !subtitleOn },
+                    onToggleBoard = { showBoard = !showBoard },
+                    onAsk = { openAsk(voice = false) },
+                    onVoiceAsk = { openAsk(voice = true) },
+                    onSeekScene = { jumpTo(it) },
+                    onToggleFullscreen = { immersiveOverride = !immersive },
+                    modifier = Modifier.navigationBarsPadding(),
                 )
             }
-
-            if (settings.ttsEnabled && ttsChineseAvailable == false) {
-                Text(
-                    "这台设备没有可用的中文语音，老师朗读已降级为只看字幕；" +
-                        "可在系统设置里安装中文语音包后重试。",
-                    style = AtelierTheme.text.bodySmall,
-                    color = AtelierTheme.colors.error,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-
-            // Playback controls: grouped transport + folded tool row.
-            PlaybackBar(
-                playing = playback.playing,
-                speed = speed,
-                subtitleOn = subtitleOn,
-                showBoard = showBoard,
-                statusText = if (playback.finished) {
-                    "本课已完成"
-                } else {
-                    "动作 ${minOf(actionIndex + 1, maxOf(actions.size, 1))} / ${actions.size}" +
-                        (actions.getOrNull(actionIndex)?.let { " · ${actionLabel(it)}" } ?: "") +
-                        if (playback.playing) " · 播放中" else " · 已暂停，点播放继续"
-                },
-                onPrev = { goPrev() },
-                onTogglePlay = { togglePlay() },
-                onNext = { goNext() },
-                onSkip = {
-                    tts.stop()
-                    if (actionIndex < actions.size) actionIndex++
-                },
-                onSpeed = {
-                    val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
-                    val next = speeds.firstOrNull { it > speed + 0.01f } ?: speeds.first()
-                    speedOverride = next
-                    viewModel.updateSettings { it.copy(playbackSpeed = next) }
-                },
-                onToggleSubtitle = { subtitleOverride = !subtitleOn },
-                onToggleBoard = { showBoard = !showBoard },
-                onAsk = { openAsk(voice = false) },
-                onVoiceAsk = { openAsk(voice = true) },
-                modifier = Modifier.navigationBarsPadding(),
-            )
         }
     }
-
     deleteSceneTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteSceneTarget = null },
@@ -1005,6 +1042,122 @@ fun ClassroomScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showZipConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showClassSettings) {
+        // Classroom settings from the top bar, like the original:
+        // subtitle / whiteboard / spotlight / laser / classmates /
+        // narration / autoplay / fullscreen, plus speed and export.
+        AlertDialog(
+            onDismissRequest = { showClassSettings = false },
+            title = { Text("课堂设置") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AtelierSwitchRow("字幕", "舞台底部显示老师字幕", subtitleOn) {
+                        subtitleOverride = it
+                    }
+                    AtelierSwitchRow("老师白板", "在舞台上叠加白板板书", showBoard) {
+                        showBoard = it
+                    }
+                    AtelierSwitchRow(
+                        "聚光灯", "讲解时聚焦当前要点", settings.spotlightEnabled,
+                    ) { value ->
+                        viewModel.updateSettings { it.copy(spotlightEnabled = value) }
+                    }
+                    AtelierSwitchRow(
+                        "激光笔", "老师讲解时显示激光指示", settings.laserEnabled,
+                    ) { value ->
+                        viewModel.updateSettings { it.copy(laserEnabled = value) }
+                    }
+                    AtelierSwitchRow(
+                        "AI 同学讨论", "小满、阿澈、团团陪你一起想",
+                        settings.classmatesEnabled,
+                    ) { value ->
+                        viewModel.updateSettings { it.copy(classmatesEnabled = value) }
+                    }
+                    AtelierSwitchRow(
+                        "老师朗读", "用语音朗读讲解稿", settings.ttsEnabled,
+                    ) { value ->
+                        viewModel.updateSettings { it.copy(ttsEnabled = value) }
+                    }
+                    AtelierSwitchRow(
+                        "自动连播", "一个场景讲完自动进入下一个", settings.autoPlay,
+                    ) { value ->
+                        viewModel.updateSettings { it.copy(autoPlay = value) }
+                    }
+                    AtelierSwitchRow("沉浸全屏", "隐藏系统栏专注上课", immersive) {
+                        immersiveOverride = it
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "播放速度",
+                        style = AtelierTheme.text.labelLarge,
+                        color = cognaraTokens().ink,
+                    )
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
+                            val selected = kotlin.math.abs(speed - value) < 0.01f
+                            val tokens = cognaraTokens()
+                            Row(
+                                Modifier.height(44.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(
+                                        if (selected) tokens.accentSoft else tokens.card,
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (selected) tokens.accent else tokens.hairline,
+                                        RoundedCornerShape(22.dp),
+                                    )
+                                    .semantics {
+                                        contentDescription = "播放速度 ${value} 倍"
+                                        role = Role.Button
+                                        this.selected = selected
+                                    }
+                                    .clickable { setSpeed(value) }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${value}x",
+                                    style = AtelierTheme.text.labelLarge,
+                                    color = if (selected) tokens.accent else tokens.ink,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AtelierSecondaryButton(
+                            "编辑当前场景", "edit",
+                            onClick = {
+                                showClassSettings = false
+                                openEditor()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        AtelierSecondaryButton(
+                            "导出课程包", "share",
+                            onClick = {
+                                showClassSettings = false
+                                showZipConfirm = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showClassSettings = false }) { Text("完成") }
             },
         )
     }
@@ -1207,8 +1360,590 @@ fun ClassroomScreen(
 
 
 /**
- * Teacher subtitle as a speech bubble with karaoke pacing: the
- * sentence being spoken fills in accent character by character.
+ * Classroom top bar, original layout: back, scene-directory button,
+ * course name with the current scene under it, then edit / settings /
+ * fullscreen on the right. Flat card surface with a hairline below.
+ */
+@Composable
+private fun ClassroomTopBar(
+    courseTitle: String,
+    sceneTitle: String,
+    sceneIndex: Int,
+    sceneCount: Int,
+    completed: Boolean,
+    immersive: Boolean,
+    landscape: Boolean,
+    railVisible: Boolean,
+    onBack: () -> Unit,
+    onDirectory: () -> Unit,
+    onEdit: () -> Unit,
+    onSettings: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+) {
+    val t = cognaraTokens()
+    Column(Modifier.fillMaxWidth().background(t.card)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconAction("back", "返回") { onBack() }
+            Row(
+                Modifier.height(44.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(if (landscape && railVisible) t.accentSoft else t.paper)
+                    .border(1.dp, t.hairline, RoundedCornerShape(22.dp))
+                    .semantics {
+                        contentDescription = if (landscape) {
+                            if (railVisible) "收起场景目录" else "展开场景目录"
+                        } else {
+                            "打开场景目录"
+                        }
+                        role = Role.Button
+                        this.selected = landscape && railVisible
+                    }
+                    .clickable { onDirectory() }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CognaraIcon("list", size = 17.dp, tint = t.accent)
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    "目录",
+                    style = AtelierTheme.text.labelLarge,
+                    color = t.ink,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                if (sceneCount > 0) {
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "${sceneIndex + 1}/$sceneCount",
+                        style = AtelierTheme.text.labelMedium,
+                        color = t.softInk,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    courseTitle,
+                    style = AtelierTheme.text.titleMedium,
+                    color = t.ink,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    sceneTitle + if (completed) " · 已完成" else "",
+                    style = AtelierTheme.text.bodySmall,
+                    color = t.softInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconAction("edit", "编辑当前场景") { onEdit() }
+            IconAction("settings", "课堂设置") { onSettings() }
+            IconAction(
+                if (immersive) "compress" else "expand",
+                if (immersive) "退出沉浸全屏" else "沉浸全屏",
+                active = immersive,
+            ) { onToggleFullscreen() }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
+    }
+}
+
+/**
+ * One scene thumbnail, original left-rail style: a 16:9 mini slide
+ * with the type tag, page number, scene title and first point.
+ * [compact] is the wider, shorter drawer variant.
+ */
+@Composable
+private fun SceneThumbnail(
+    scene: Scene,
+    index: Int,
+    isCurrent: Boolean,
+    isDone: Boolean,
+    playing: Boolean,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val t = cognaraTokens()
+    val shape = RoundedCornerShape(10.dp)
+    val bg by androidx.compose.animation.animateColorAsState(
+        when {
+            isCurrent -> t.accentSoft
+            isDone -> t.accentSoft.copy(alpha = 0.35f)
+            else -> t.card
+        },
+        tween(260),
+        label = "thumbnailBg",
+    )
+    Box(
+        Modifier.fillMaxWidth()
+            .then(if (compact) Modifier.height(88.dp) else Modifier.aspectRatio(16f / 9f))
+            .clip(shape)
+            .background(bg)
+            .border(
+                if (isCurrent) 2.dp else 1.dp,
+                if (isCurrent) t.accent else t.hairline,
+                shape,
+            )
+            .semantics {
+                contentDescription =
+                    "第 ${index + 1} 个场景：${scene.title}（${scene.type.label}）" +
+                        when {
+                            isCurrent -> "，当前场景"
+                            isDone -> "，已完成"
+                            else -> "，未开始"
+                        }
+                role = Role.Button
+                this.selected = isCurrent
+            }
+            .clickable { onClick() },
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            drawCircle(
+                t.accent.copy(alpha = 0.08f), size.minDimension * 0.52f,
+                Offset(size.width * 0.96f, -size.height * 0.22f),
+            )
+            drawCircle(
+                t.warm.copy(alpha = 0.10f), size.minDimension * 0.26f,
+                Offset(size.width * 0.82f, size.height * 1.08f),
+            )
+        }
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CognaraIcon(sceneTypeIcon(scene.type), size = 14.dp, tint = t.accent)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    scene.type.label,
+                    style = AtelierTheme.text.labelSmall,
+                    color = t.accent,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.weight(1f))
+                if (isDone && !isCurrent) {
+                    Box(
+                        Modifier.size(18.dp).clip(CircleShape)
+                            .background(t.accent.copy(alpha = 0.8f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CognaraIcon("check", size = 11.dp, tint = t.onAccent)
+                    }
+                } else {
+                    Text(
+                        "${index + 1}",
+                        style = AtelierTheme.text.labelMedium,
+                        color = if (isCurrent) t.accent else t.softInk,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    scene.title,
+                    style = AtelierTheme.text.labelLarge,
+                    color = if (isDone && !isCurrent) t.softInk else t.ink,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val preview = scene.bullets.firstOrNull { it.isNotBlank() }
+                    ?: scene.body.lineSequence().firstOrNull { it.isNotBlank() }
+                if (!preview.isNullOrBlank()) {
+                    Text(
+                        preview,
+                        style = AtelierTheme.text.labelSmall,
+                        color = t.softInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isCurrent) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (playing) {
+                            TypingDots(t.accent)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "正在讲",
+                                style = AtelierTheme.text.labelSmall,
+                                color = t.accent,
+                            )
+                        } else {
+                            CognaraIcon("play", size = 12.dp, tint = t.accent)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "当前场景",
+                                style = AtelierTheme.text.labelSmall,
+                                color = t.accent,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Landscape left rail: scene thumbnail list that follows playback,
+ * with edit / add-scene actions pinned at the bottom.
+ */
+@Composable
+private fun SceneRail(
+    course: Course,
+    currentIndex: Int,
+    playing: Boolean,
+    finished: Boolean,
+    onJump: (Int) -> Unit,
+    onEditCurrent: () -> Unit,
+    onAddScene: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val t = cognaraTokens()
+    val listState = rememberLazyListState()
+    LaunchedEffect(currentIndex) {
+        if (course.scenes.isNotEmpty()) {
+            listState.animateScrollToItem(
+                currentIndex.coerceIn(0, course.scenes.size - 1),
+            )
+        }
+    }
+    Column(modifier.background(t.card).padding(horizontal = 10.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CognaraIcon("list", size = 16.dp, tint = t.accent)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "场景目录",
+                style = AtelierTheme.text.labelLarge,
+                color = t.ink,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+            )
+            Text(
+                "${course.scenes.size}",
+                style = AtelierTheme.text.labelMedium,
+                color = t.softInk,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            itemsIndexed(course.scenes, key = { _, item -> item.id }) { index, item ->
+                SceneThumbnail(
+                    scene = item,
+                    index = index,
+                    isCurrent = index == currentIndex && !finished,
+                    isDone = finished || index < currentIndex || course.completed,
+                    playing = index == currentIndex && playing && !finished,
+                    onClick = { onJump(index) },
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AtelierSecondaryButton(
+                "编辑", "edit", onClick = onEditCurrent,
+                modifier = Modifier.weight(1f), compact = true,
+            )
+            AtelierSecondaryButton(
+                "添加", "plus", onClick = onAddScene,
+                modifier = Modifier.weight(1f), compact = true,
+            )
+        }
+    }
+}
+
+/**
+ * Raise-hand input bar pinned at the discussion panel bottom, like the
+ * original: hand button, question field look, voice button. Tapping
+ * opens the ask dialog (playback pauses there), so the keyboard only
+ * ever opens inside that one dialog and never flickers here.
+ */
+@Composable
+private fun AskInputBar(
+    teacherName: String,
+    onAsk: () -> Unit,
+    onVoiceAsk: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val t = cognaraTokens()
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.weight(1f).height(48.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(t.inputContainer)
+                .border(1.dp, t.hairline, RoundedCornerShape(24.dp))
+                .semantics {
+                    contentDescription = "举手提问"
+                    role = Role.Button
+                }
+                .clickable { onAsk() }
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).background(t.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                CognaraIcon("hand", size = 18.dp, tint = t.onAccentSoft)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "举手问${teacherName}…",
+                style = AtelierTheme.text.bodyMedium,
+                color = t.inputPlaceholder,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        AtelierIconButton("mic", "语音提问", onVoiceAsk)
+    }
+}
+
+/**
+ * Discussion panel: header with the participant avatar stack and an
+ * expand/collapse chevron, teacher card, action cards, classmate
+ * discussion bubbles, and the raise-hand input pinned at the bottom.
+ * Portrait places it under the stage; landscape on the right.
+ */
+@Composable
+private fun DiscussionSidePanel(
+    teacherName: String,
+    narration: String,
+    playing: Boolean,
+    speaking: Boolean,
+    ttsEnabled: Boolean,
+    onSpeak: () -> Unit,
+    zoom: ClassroomAction.Zoom?,
+    zoomFocusText: String,
+    annotate: ClassroomAction.Annotate?,
+    poll: ClassroomAction.Poll?,
+    timer: ClassroomAction.Timer?,
+    classmatesEnabled: Boolean,
+    discussion: List<Pair<String, String>>,
+    discussionFromModel: Boolean,
+    discussionBusy: Boolean,
+    onLoadDiscussion: () -> Unit,
+    sceneTitle: String,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onAsk: () -> Unit,
+    onVoiceAsk: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val t = cognaraTokens()
+    val scrollState = rememberScrollState()
+    LaunchedEffect(discussion.size, discussionBusy) {
+        if (expanded && discussion.isNotEmpty() &&
+            scrollState.maxValue != Int.MAX_VALUE
+        ) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+    Column(modifier.background(t.card)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
+        Row(
+            Modifier.fillMaxWidth()
+                .semantics {
+                    contentDescription = if (expanded) "收起讨论面板" else "展开讨论面板"
+                    role = Role.Button
+                    this.selected = expanded
+                }
+                .clickable { onToggleExpanded() }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Participant avatar stack: teacher first, then classmates.
+            Box {
+                PersonaAvatar(
+                    teacherName, 34.dp,
+                    speaking = speaking || playing, teacher = true,
+                )
+                if (classmatesEnabled) {
+                    Classmates.all.forEachIndexed { index, mate ->
+                        PersonaAvatar(
+                            mate.name, 30.dp,
+                            modifier = Modifier.offset(x = (26 + index * 22).dp, y = 2.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(if (classmatesEnabled) 78.dp else 10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "课堂讨论",
+                    style = AtelierTheme.text.titleSmall,
+                    color = t.ink,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                Text(
+                    when {
+                        speaking -> "${teacherName}正在讲解"
+                        discussionBusy -> "同学们正在想…"
+                        discussion.isNotEmpty() -> "同学讨论进行中"
+                        playing -> "讲解中，随时举手提问"
+                        else -> "已暂停，随时举手提问"
+                    },
+                    style = AtelierTheme.text.labelSmall,
+                    color = t.softInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (speaking || discussionBusy) {
+                TypingDots(t.accent)
+                Spacer(Modifier.width(8.dp))
+            }
+            CognaraIcon(
+                if (expanded) "down" else "up", size = 20.dp, tint = t.softInk,
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
+        if (expanded) {
+            Column(
+                Modifier.weight(1f).verticalScroll(scrollState)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                TeacherCard(
+                    teacherName = teacherName,
+                    narration = narration,
+                    playing = speaking,
+                    onSpeak = onSpeak,
+                    ttsEnabled = ttsEnabled,
+                )
+                zoom?.let { ActionZoomCard(it, zoomFocusText) }
+                annotate?.let { ActionAnnotateCard(it) }
+                poll?.let { ActionPollCard(it) }
+                timer?.let { ActionTimerCard(it) }
+                if (classmatesEnabled) {
+                    DiscussionPanel(
+                        discussion = discussion,
+                        fromModel = discussionFromModel,
+                        busy = discussionBusy,
+                        onLoad = onLoadDiscussion,
+                        sceneTitle = sceneTitle,
+                    )
+                } else {
+                    Text(
+                        "AI 同学讨论已在课堂设置里关闭，打开后小满、阿澈、团团会陪你一起想。",
+                        style = AtelierTheme.text.bodySmall,
+                        color = t.softInk,
+                    )
+                }
+            }
+        } else {
+            // Collapsed: keep the latest line visible as a preview.
+            val preview = discussion.lastOrNull()
+            Column(
+                Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (preview != null) {
+                    StageSpeechBubble(
+                        name = preview.first,
+                        text = preview.second.take(160),
+                    )
+                } else if (narration.isNotBlank()) {
+                    StageSpeechBubble(
+                        name = teacherName, text = narration.take(160), teacher = true,
+                        speaking = speaking || playing,
+                    )
+                }
+                Text(
+                    "点上方标题展开老师讲解与同学讨论。",
+                    style = AtelierTheme.text.bodySmall,
+                    color = t.softInk,
+                )
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
+        AskInputBar(
+            teacherName = teacherName,
+            onAsk = onAsk,
+            onVoiceAsk = onVoiceAsk,
+        )
+    }
+}
+
+/**
+ * Collapsed landscape discussion panel: a slim participant avatar
+ * column with expand and raise-hand actions, original-style.
+ */
+@Composable
+private fun SlimParticipantColumn(
+    teacherName: String,
+    speaking: Boolean,
+    classmatesEnabled: Boolean,
+    onExpand: () -> Unit,
+    onAsk: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val t = cognaraTokens()
+    Column(
+        modifier.background(t.card).padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AtelierIconButton("chat", "展开讨论面板", onExpand, active = true)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            PersonaAvatar(teacherName, 40.dp, speaking = speaking, teacher = true)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                teacherName,
+                style = AtelierTheme.text.labelSmall,
+                color = t.ink,
+                maxLines = 1,
+            )
+        }
+        if (classmatesEnabled) {
+            Classmates.all.forEach { mate ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PersonaAvatar(mate.name, 38.dp)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        mate.name,
+                        style = AtelierTheme.text.labelSmall,
+                        color = t.softInk,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).background(t.accentSoft)
+                .semantics {
+                    contentDescription = "举手提问"
+                    role = Role.Button
+                }
+                .clickable { onAsk() },
+            contentAlignment = Alignment.Center,
+        ) {
+            CognaraIcon("hand", size = 22.dp, tint = t.onAccentSoft)
+        }
+    }
+}
+
+/**
+ * Teacher subtitle overlaid on the stage bottom edge, original
+ * position: teacher avatar plus a themed bubble with karaoke pacing.
  * Progress prefers the real TTS word range ([spokenFraction]) and
  * falls back to the rhythm estimate; pausing freezes the fill.
  */
@@ -1252,25 +1987,30 @@ internal fun SubtitleBar(
         modifier = modifier.fillMaxWidth()
             .graphicsLayer {
                 alpha = enter.value
-                translationY = (1f - enter.value) * 18f
-            },
+                translationY = (1f - enter.value) * 14f
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .background(t.card.copy(alpha = 0.94f))
+            .border(1.dp, t.hairline, RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Top,
     ) {
         PersonaAvatar(
-            teacherName, 42.dp,
+            teacherName, 34.dp,
             speaking = speaking || playing,
             teacher = true,
         )
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     teacherName,
                     style = AtelierTheme.text.labelMedium,
                     color = t.accent,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(7.dp))
                 Text(
                     when {
                         speaking -> "正在讲解"
@@ -1279,113 +2019,82 @@ internal fun SubtitleBar(
                     },
                     style = AtelierTheme.text.labelSmall,
                     color = t.softInk,
+                    maxLines = 1,
                 )
                 if (speaking || playing) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(7.dp))
                     TypingDots(t.accent)
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            Column(
-                Modifier.fillMaxWidth()
-                    .clip(
-                        RoundedCornerShape(
-                            topStart = 4.dp, topEnd = 18.dp,
-                            bottomStart = 18.dp, bottomEnd = 18.dp,
-                        ),
-                    )
-                    .background(t.bubbleIn)
-                    .border(
-                        1.dp, t.hairline,
-                        RoundedCornerShape(
-                            topStart = 4.dp, topEnd = 18.dp,
-                            bottomStart = 18.dp, bottomEnd = 18.dp,
-                        ),
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+            KaraokeText(
+                text = text,
+                progress = shownProgress,
+                style = AtelierTheme.text.bodyMedium,
+                spokenColor = t.ink,
+                currentColor = t.accent,
+                upcomingColor = t.softInk,
+            )
+            Box(
+                Modifier.fillMaxWidth().height(3.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(t.hairline.copy(alpha = 0.55f)),
             ) {
-                KaraokeText(
-                    text = text,
-                    progress = shownProgress,
-                    style = AtelierTheme.text.bodyLarge,
-                    spokenColor = t.onBubbleIn,
-                    currentColor = t.accent,
-                    upcomingColor = t.softInk,
-                )
-                // Sentence-progress hairline under the bubble text.
                 Box(
-                    Modifier.fillMaxWidth().height(3.dp)
+                    Modifier.fillMaxWidth(shownProgress.coerceIn(0f, 1f))
+                        .height(3.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(t.hairline.copy(alpha = 0.55f)),
-                ) {
-                    Box(
-                        Modifier.fillMaxWidth(shownProgress.coerceIn(0f, 1f))
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(t.accent),
-                    )
-                }
+                        .background(t.accent),
+                )
             }
         }
     }
 }
 
 /**
- * Flat themed scene header: type tag + page pill over a serif title,
- * with quiet backdrop rings and an accent rule under the title.
- * Gradients are reserved for the home hero and course covers.
+ * Slim slide header inside the stage frame: type tag, scene title on
+ * one line, page pill on the right, hairline underneath. Keeps the
+ * 16:9 stage mostly for the slide itself.
  */
 @Composable
 internal fun SceneStageHeader(scene: Scene, courseTitle: String, pageLabel: String) {
     val t = cognaraTokens()
-    Box(Modifier.fillMaxWidth()) {
-        Canvas(Modifier.matchParentSize()) {
-            drawCircle(
-                t.accent.copy(alpha = 0.07f), size.minDimension * 0.55f,
-                Offset(size.width * 0.94f, -size.height * 0.25f),
-            )
-            drawCircle(
-                t.accent.copy(alpha = 0.10f), size.minDimension * 0.34f,
-                Offset(size.width * 0.94f, -size.height * 0.25f),
-                style = Stroke(width = 2f),
-            )
-            drawCircle(
-                t.warm.copy(alpha = 0.08f), size.minDimension * 0.22f,
-                Offset(size.width * 0.80f, size.height * 1.05f),
-            )
-        }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SceneTypeTag(scene)
-                Spacer(Modifier.width(8.dp))
-                TintPill(pageLabel, icon = "classroom")
-                Spacer(Modifier.weight(1f))
-                Text(courseTitle.take(14), style = AtelierTheme.text.labelSmall, color = t.softInk, maxLines = 1)
-            }
+            SceneTypeTag(scene)
+            Spacer(Modifier.width(10.dp))
             Text(
                 scene.title,
-                style = AtelierTheme.text.headlineMedium,
+                style = AtelierTheme.text.titleMedium,
                 color = t.ink,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            Box(
-                Modifier.width(46.dp).height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(t.accent),
+            Spacer(Modifier.width(10.dp))
+            Text(
+                courseTitle.take(10),
+                style = AtelierTheme.text.labelSmall,
+                color = t.softInk,
+                maxLines = 1,
             )
+            Spacer(Modifier.width(8.dp))
+            TintPill(pageLabel, icon = "classroom")
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
 }
 
 /**
- * Playback bar, grouped: transport controls | speed | raise-hand, with
- * subtitle / whiteboard / voice-ask folded into an expandable tool row
- * so the main row breathes. Every target is at least 48dp.
+ * Bottom playback bar, original arrangement: a seekable progress
+ * track on the top edge, then previous scene / play-pause / next
+ * scene / skip action, scene position and status, speed, subtitle,
+ * whiteboard, voice ask, fullscreen and raise hand. Narrow portrait
+ * folds the tool icons onto a second row instead of hiding them.
+ * Every target is at least 44dp and responds immediately.
  */
 @Composable
 internal fun PlaybackBar(
@@ -1404,172 +2113,278 @@ internal fun PlaybackBar(
     onAsk: () -> Unit,
     onVoiceAsk: () -> Unit,
     modifier: Modifier = Modifier,
+    progressFraction: Float = 0f,
+    sceneIndex: Int = 0,
+    sceneCount: Int = 0,
+    immersive: Boolean = false,
+    onSeekScene: (Int) -> Unit = {},
+    onToggleFullscreen: () -> Unit = {},
 ) {
     val t = cognaraTokens()
-    var toolsOpen by remember { mutableStateOf(false) }
-    Column(
-        Modifier.fillMaxWidth().background(t.paper).then(modifier),
-    ) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(t.hairline))
-        // Live status: what the teacher is doing right now, with a
-        // breathing dot while playing.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Column(Modifier.fillMaxWidth().background(t.card).then(modifier)) {
+        // Seekable whole-course progress on the bar top edge; tapping
+        // jumps to the scene at that position.
+        val animatedProgress by animateFloatAsState(
+            targetValue = progressFraction.coerceIn(0f, 1f),
+            animationSpec = tween(650, easing = FastOutSlowInEasing),
+            label = "playbackProgress",
+        )
+        Box(
+            Modifier.fillMaxWidth().height(20.dp)
+                .semantics {
+                    contentDescription =
+                        "课堂进度，场景 ${sceneIndex + 1} / $sceneCount，点按跳转场景"
+                    role = Role.Button
+                }
+                .pointerInput(sceneCount) {
+                    detectTapGestures { offset ->
+                        if (sceneCount > 0 && size.width > 0) {
+                            val target = (offset.x / size.width * sceneCount)
+                                .toInt().coerceIn(0, sceneCount - 1)
+                            onSeekScene(target)
+                        }
+                    }
+                },
+            contentAlignment = Alignment.CenterStart,
         ) {
-            if (playing) {
-                val transition = rememberInfiniteTransition(label = "statusDot")
-                val pulse by transition.animateFloat(
-                    initialValue = 0.35f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        tween(900, easing = FastOutSlowInEasing),
-                        RepeatMode.Reverse,
-                    ),
-                    label = "statusDotAlpha",
-                )
-                Box(
-                    Modifier.size(8.dp).clip(CircleShape)
-                        .background(t.accent.copy(alpha = pulse)),
-                )
-            } else {
-                Box(
-                    Modifier.size(8.dp).clip(CircleShape)
-                        .background(t.softInk.copy(alpha = 0.5f)),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                statusText,
-                style = AtelierTheme.text.labelMedium,
-                color = t.softInk,
-                maxLines = 1,
+            Box(
+                Modifier.fillMaxWidth().height(4.dp)
+                    .background(t.hairline.copy(alpha = 0.7f)),
             )
-        }
-        AnimatedVisibility(
-            visible = toolsOpen,
-            enter = expandVertically(tween(280, easing = FastOutSlowInEasing)) +
-                fadeIn(tween(220)),
-            exit = shrinkVertically(tween(220)) + fadeOut(tween(160)),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlaybackToolChip("subtitle", if (subtitleOn) "字幕开" else "字幕关", subtitleOn, "字幕开关", onToggleSubtitle)
-                PlaybackToolChip("board", if (showBoard) "白板开" else "白板关", showBoard, "白板开关", onToggleBoard)
-                PlaybackToolChip("mic", "语音提问", false, "语音提问", onVoiceAsk)
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AtelierIconButton(if (toolsOpen) "down" else "sliders", "播放工具", { toolsOpen = !toolsOpen }, active = toolsOpen)
-            Spacer(Modifier.width(4.dp))
-            AtelierIconButton("prev", "上一页", onPrev)
-            val playPop = remember(playing) { Animatable(0.88f) }
-            LaunchedEffect(playing) {
-                playPop.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 380f))
-            }
-            Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-                if (playing) {
-                    val transition = rememberInfiniteTransition(label = "playHalo")
-                    val halo by transition.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            tween(1600, easing = LinearEasing),
-                            RepeatMode.Restart,
-                        ),
-                        label = "playHaloPhase",
-                    )
-                    Box(
-                        Modifier.size((52f + 16f * halo).dp).clip(CircleShape)
-                            .background(t.accent.copy(alpha = 0.18f * (1f - halo))),
-                    )
+            Box(
+                Modifier.fillMaxWidth(animatedProgress).height(4.dp)
+                    .background(t.accent),
+            )
+            if (sceneCount > 1) {
+                Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                    for (i in 1 until sceneCount) {
+                        val x = size.width * i / sceneCount
+                        drawLine(
+                            t.card, Offset(x, 0f), Offset(x, size.height),
+                            strokeWidth = 2f,
+                        )
+                    }
                 }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
                 Box(
-                Modifier.size(52.dp)
-                    .graphicsLayer { scaleX = playPop.value; scaleY = playPop.value }
-                    .clip(CircleShape).background(t.accent)
-                    .semantics {
-                        contentDescription = if (playing) "暂停播放" else "播放"
-                        role = Role.Button
-                        selected = playing
+                    Modifier.offset(
+                        x = (maxWidth * animatedProgress - 7.dp)
+                            .coerceIn(0.dp, maxOf(maxWidth - 14.dp, 0.dp)),
+                    )
+                        .size(14.dp).clip(CircleShape)
+                        .background(t.accent)
+                        .border(2.dp, t.card, CircleShape),
+                )
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 600.dp
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AtelierIconButton("prev", "上一场景", onPrev)
+                    val playPop = remember(playing) { Animatable(0.88f) }
+                    LaunchedEffect(playing) {
+                        playPop.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 380f))
                     }
-                    .clickable { onTogglePlay() },
-                contentAlignment = Alignment.Center,
-            ) {
-                CognaraIcon(if (playing) "pause" else "play", size = 22.dp, tint = t.onAccent)
+                    Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) {
+                        if (playing) {
+                            val transition = rememberInfiniteTransition(label = "playHalo")
+                            val halo by transition.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    tween(1600, easing = LinearEasing),
+                                    RepeatMode.Restart,
+                                ),
+                                label = "playHaloPhase",
+                            )
+                            Box(
+                                Modifier.size((50f + 14f * halo).dp).clip(CircleShape)
+                                    .background(t.accent.copy(alpha = 0.18f * (1f - halo))),
+                            )
+                        }
+                        Box(
+                            Modifier.size(50.dp)
+                                .graphicsLayer {
+                                    scaleX = playPop.value
+                                    scaleY = playPop.value
+                                }
+                                .clip(CircleShape).background(t.accent)
+                                .semantics {
+                                    contentDescription = if (playing) "暂停播放" else "播放"
+                                    role = Role.Button
+                                    this.selected = playing
+                                }
+                                .clickable { onTogglePlay() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CognaraIcon(
+                                if (playing) "pause" else "play",
+                                size = 21.dp, tint = t.onAccent,
+                            )
+                        }
+                    }
+                    AtelierIconButton("next", "下一场景", onNext)
+                    AtelierIconButton("skip", "跳过当前动作", onSkip)
+                    if (!compact) {
+                        Spacer(Modifier.width(6.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (sceneCount > 0) {
+                                    "场景 ${sceneIndex + 1} / $sceneCount"
+                                } else {
+                                    "课堂"
+                                },
+                                style = AtelierTheme.text.labelLarge,
+                                color = t.ink,
+                                maxLines = 1,
+                            )
+                            Text(
+                                statusText,
+                                style = AtelierTheme.text.labelSmall,
+                                color = t.softInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Row(
+                        Modifier.height(44.dp).clip(RoundedCornerShape(22.dp))
+                            .background(t.paper)
+                            .border(1.dp, t.hairline, RoundedCornerShape(22.dp))
+                            .semantics {
+                                contentDescription = "播放速度，当前 ${speed} 倍，点按切换"
+                                role = Role.Button
+                            }
+                            .clickable { onSpeed() }
+                            .padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CognaraIcon("speed", size = 15.dp, tint = t.accent)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "${speed}x",
+                            style = AtelierTheme.text.labelLarge,
+                            color = t.ink,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    if (!compact) {
+                        AtelierIconButton(
+                            "subtitle",
+                            if (subtitleOn) "关闭字幕" else "打开字幕",
+                            onToggleSubtitle, active = subtitleOn,
+                        )
+                        AtelierIconButton(
+                            "board",
+                            if (showBoard) "关闭白板" else "打开白板",
+                            onToggleBoard, active = showBoard,
+                        )
+                        AtelierIconButton("mic", "语音提问", onVoiceAsk)
+                        AtelierIconButton(
+                            if (immersive) "compress" else "expand",
+                            if (immersive) "退出沉浸全屏" else "沉浸全屏",
+                            onToggleFullscreen, active = immersive,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Row(
+                        Modifier.height(44.dp).clip(RoundedCornerShape(22.dp))
+                            .background(t.accentSoft)
+                            .semantics {
+                                contentDescription = "举手提问"
+                                role = Role.Button
+                            }
+                            .clickable { onAsk() }
+                            .padding(horizontal = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CognaraIcon("hand", size = 17.dp, tint = t.onAccentSoft)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "举手",
+                            style = AtelierTheme.text.labelLarge,
+                            color = t.onAccentSoft,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
-            }
-            AtelierIconButton("next", "下一页", onNext)
-            AtelierIconButton("skip", "跳过当前动作", onSkip)
-            Spacer(Modifier.weight(1f))
-            Row(
-                Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(t.card)
-                    .border(1.dp, t.hairline, RoundedCornerShape(24.dp))
-                    .semantics {
-                        contentDescription = "播放速度，当前 ${speed} 倍，点按切换"
-                        role = Role.Button
+                if (compact) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (playing) {
+                            val transition =
+                                rememberInfiniteTransition(label = "statusDot")
+                            val pulse by transition.animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    tween(900, easing = FastOutSlowInEasing),
+                                    RepeatMode.Reverse,
+                                ),
+                                label = "statusDotAlpha",
+                            )
+                            Box(
+                                Modifier.size(8.dp).clip(CircleShape)
+                                    .background(t.accent.copy(alpha = pulse)),
+                            )
+                        } else {
+                            Box(
+                                Modifier.size(8.dp).clip(CircleShape)
+                                    .background(t.softInk.copy(alpha = 0.5f)),
+                            )
+                        }
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            statusText,
+                            style = AtelierTheme.text.labelMedium,
+                            color = t.softInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AtelierIconButton(
+                            "subtitle",
+                            if (subtitleOn) "关闭字幕" else "打开字幕",
+                            onToggleSubtitle, active = subtitleOn,
+                        )
+                        AtelierIconButton(
+                            "board",
+                            if (showBoard) "关闭白板" else "打开白板",
+                            onToggleBoard, active = showBoard,
+                        )
+                        AtelierIconButton("mic", "语音提问", onVoiceAsk)
+                        AtelierIconButton(
+                            if (immersive) "compress" else "expand",
+                            if (immersive) "退出沉浸全屏" else "沉浸全屏",
+                            onToggleFullscreen, active = immersive,
+                        )
                     }
-                    .clickable { onSpeed() }.padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CognaraIcon("speed", size = 16.dp, tint = t.accent)
-                Spacer(Modifier.width(4.dp))
-                Text("${speed}x", style = AtelierTheme.text.labelLarge, color = t.ink)
-            }
-            Spacer(Modifier.width(6.dp))
-            Row(
-                Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(t.accentSoft)
-                    .semantics {
-                        contentDescription = "举手提问"
-                        role = Role.Button
-                    }
-                    .clickable { onAsk() }.padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CognaraIcon("hand", size = 17.dp, tint = t.onAccentSoft)
-                Spacer(Modifier.width(4.dp))
-                Text("举手", style = AtelierTheme.text.labelMedium, color = t.onAccentSoft, maxLines = 1, softWrap = false)
+                }
             }
         }
     }
 }
 
-@Composable
-private fun PlaybackToolChip(
-    icon: String,
-    label: String,
-    active: Boolean,
-    description: String,
-    onClick: () -> Unit,
-) {
-    val t = cognaraTokens()
-    Row(
-        modifier = Modifier.height(48.dp).clip(RoundedCornerShape(24.dp))
-            .background(if (active) t.accentSoft else t.card)
-            .border(1.dp, t.hairline, RoundedCornerShape(24.dp))
-            .semantics {
-                contentDescription = description
-                role = Role.Button
-                selected = active
-            }
-            .clickable { onClick() }.padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CognaraIcon(icon, size = 16.dp, tint = if (active) t.accent else t.softInk)
-        Spacer(Modifier.width(6.dp))
-        Text(label, style = AtelierTheme.text.labelLarge, color = if (active) t.accent else t.ink)
-    }
-}
-
-
-
-/** The slide stage: flat themed header + scene content + board overlay. */
+/**
+ * The central stage: a framed slide surface (16:9 for slides, full
+ * height for interactive scenes) with the slim scene header, the
+ * scene renderer scrolling inside, arrow marks, the whiteboard
+ * overlay rising from the bottom, a spotlight indicator and the
+ * teacher laser dot gliding over the slide.
+ */
 @Composable
 private fun StageCard(
     course: Course,
@@ -1594,15 +2409,37 @@ private fun StageCard(
     modifier: Modifier = Modifier,
 ) {
     val t = cognaraTokens()
-    PaperCard(modifier = modifier, containerColor = t.card) {
-        Column {
-            SceneStageHeader(scene = scene, courseTitle = course.title, pageLabel = "第 ${playback.sceneIndex + 1} 页")
-            Box(Modifier.fillMaxWidth().heightIn(min = 240.dp)) {
-                Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp)) {
+    val spotlightOn = settingsSpotlight && playback.spotlightIndex >= 0
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier.clip(shape)
+            .background(t.card)
+            .border(
+                if (spotlightOn) 2.dp else 1.dp,
+                if (spotlightOn) t.accent.copy(alpha = 0.65f) else t.hairline,
+                shape,
+            ),
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                val boardHeight = (maxHeight * 0.68f).coerceIn(118.dp, 216.dp)
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CompositionLocalProvider(
+                        LocalSlideFooter provides SlideFooterInfo(
+                            course.title,
+                            "第 ${playback.sceneIndex + 1} 页",
+                        ),
+                    ) {
                     when (scene.type) {
                         SceneType.SLIDE -> SlideScene(
                             scene, playback.spotlightIndex, settingsSpotlight,
-                            highlightIndices = highlightIndices, underlineIndices = underlineIndices, circleIndices = circleIndices,
+                            highlightIndices = highlightIndices,
+                            underlineIndices = underlineIndices,
+                            circleIndices = circleIndices,
                         )
                         SceneType.QUIZ -> QuizScene(scene, onQuizSubmit)
                         SceneType.SIM -> SimScene(scene)
@@ -1611,10 +2448,32 @@ private fun StageCard(
                         SceneType.CODE -> CodeScene(scene, highlightLine = codeHighlightLine)
                         SceneType.GAME -> GameScene(scene, onQuizSubmit)
                     }
+                    }
+                    quizPrompt?.let {
+                        StageEnter(key = "quiz-$it") {
+                            ActionCard(icon = "quiz", title = "测验提示", text = it)
+                        }
+                    }
+                    discussionTopic?.let {
+                        StageEnter(key = "disc-$it", staggerMillis = 60) {
+                            ActionCard(icon = "chat", title = "同学讨论", text = it)
+                        }
+                    }
+                    table?.let {
+                        StageEnter(key = "table-${it.rows.hashCode()}", staggerMillis = 90) {
+                            ActionTableCard(it)
+                        }
+                    }
+                    summaryCard?.let {
+                        StageEnter(key = "summary-$it", staggerMillis = 120) {
+                            ActionCard(icon = "sparkles", title = "本页总结", text = it)
+                        }
+                    }
+                    // Room for the subtitle overlay at the stage bottom.
+                    Spacer(Modifier.height(52.dp))
                 }
                 if (arrows.isNotEmpty()) {
                     val arrowColor = AtelierTheme.colors.error
-                    // Arrows draw themselves across the stage, glow first.
                     val drawProgress = remember(scene.id, arrows.size) { Animatable(0f) }
                     LaunchedEffect(scene.id, arrows.size) {
                         drawProgress.snapTo(0f)
@@ -1640,7 +2499,9 @@ private fun StageCard(
                             )
                             drawCircle(arrowColor, 7f, from)
                             if (drawProgress.value > 0.85f) {
-                                val angle = kotlin.math.atan2(fullTo.y - from.y, fullTo.x - from.x)
+                                val angle = kotlin.math.atan2(
+                                    fullTo.y - from.y, fullTo.x - from.x,
+                                )
                                 listOf(2.65f, -2.65f).forEach { spread ->
                                     drawLine(
                                         arrowColor, fullTo,
@@ -1656,38 +2517,87 @@ private fun StageCard(
                         }
                     }
                 }
+                // Whiteboard overlay rising over the slide bottom.
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showBoard,
-                    enter = slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 3 } +
-                        fadeIn(tween(280)),
+                    enter = slideInVertically(tween(360, easing = FastOutSlowInEasing)) {
+                        it / 3
+                    } + fadeIn(tween(280)),
                     exit = slideOutHorizontally(tween(220)) { it / 6 } + fadeOut(tween(180)),
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
-                    Box(Modifier.fillMaxWidth().padding(14.dp)) {
-                        Whiteboard(scene = scene, laserEnabled = laserEnabled, revealCount = boardReveal, laserPos = laserPos)
+                    Box(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Whiteboard(
+                            scene = scene,
+                            laserEnabled = laserEnabled,
+                            revealCount = boardReveal,
+                            laserPos = laserPos,
+                            boardHeight = boardHeight,
+                        )
                     }
                 }
-            }
-            if (quizPrompt != null || discussionTopic != null || table != null || summaryCard != null) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    quizPrompt?.let {
-                        StageEnter(key = "quiz-$it") {
-                            ActionCard(icon = "quiz", title = "测验提示", text = it)
-                        }
+                if (spotlightOn) {
+                    Row(
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(t.accentSoft.copy(alpha = 0.92f))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CognaraIcon("eye", size = 13.dp, tint = t.onAccentSoft)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "聚光灯",
+                            style = AtelierTheme.text.labelSmall,
+                            color = t.onAccentSoft,
+                        )
                     }
-                    discussionTopic?.let {
-                        StageEnter(key = "disc-$it", staggerMillis = 60) {
-                            ActionCard(icon = "chat", title = "同学讨论", text = it)
-                        }
-                    }
-                    table?.let {
-                        StageEnter(key = "table-${it.rows.hashCode()}", staggerMillis = 90) {
-                            ActionTableCard(it)
-                        }
-                    }
-                    summaryCard?.let {
-                        StageEnter(key = "summary-$it", staggerMillis = 120) {
-                            ActionCard(icon = "sparkles", title = "本页总结", text = it)
+                }
+                // Laser dot gliding over the slide itself.
+                if (laserEnabled && laserPos != null) {
+                    val laserX by animateFloatAsState(
+                        laserPos.first.coerceIn(0f, 1f),
+                        tween(520, easing = FastOutSlowInEasing),
+                        label = "stageLaserX",
+                    )
+                    val laserY by animateFloatAsState(
+                        laserPos.second.coerceIn(0f, 1f),
+                        tween(520, easing = FastOutSlowInEasing),
+                        label = "stageLaserY",
+                    )
+                    val transition = rememberInfiniteTransition(label = "stageLaser")
+                    val pulse by transition.animateFloat(
+                        initialValue = 0.55f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            tween(700, easing = FastOutSlowInEasing),
+                            RepeatMode.Reverse,
+                        ),
+                        label = "stageLaserPulse",
+                    )
+                    Box(
+                        Modifier.offset(
+                            x = maxWidth * laserX - 13.dp,
+                            y = maxHeight * laserY - 13.dp,
+                        )
+                            .size(26.dp).clip(CircleShape)
+                            .background(
+                                AtelierTheme.colors.error.copy(alpha = 0.16f * pulse),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(11.dp).clip(CircleShape)
+                                .background(
+                                    AtelierTheme.colors.error.copy(alpha = 0.4f),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.size(6.dp).clip(CircleShape)
+                                    .background(AtelierTheme.colors.error),
+                            )
                         }
                     }
                 }
@@ -1779,32 +2689,57 @@ internal fun TeacherCard(
     // not a timed guess after a tap.
     val speaking = playing
     val t = cognaraTokens()
-    PaperCard(containerColor = t.paper) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PersonaAvatar(teacherName, 48.dp, speaking = speaking, teacher = true)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(teacherName, style = AtelierTheme.text.titleSmall, color = t.ink, fontWeight = FontWeight.Bold)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PersonaAvatar(teacherName, 46.dp, speaking = speaking, teacher = true)
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        teacherName,
+                        style = AtelierTheme.text.titleSmall,
+                        color = t.ink,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    TintPill(if (speaking) "正在讲解" else "AI 老师", icon = "voice")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (speaking) "跟着字幕一起听" else "讲解稿 · 点喇叭朗读",
+                        style = AtelierTheme.text.bodySmall,
+                        color = t.softInk,
+                        maxLines = 1,
+                    )
+                    if (speaking) {
                         Spacer(Modifier.width(8.dp))
-                        TintPill(if (speaking) "正在讲解" else "AI 老师", icon = "voice")
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (speaking) "跟着字幕一起听" else "讲解稿 · 点喇叭朗读",
-                            style = AtelierTheme.text.bodySmall,
-                            color = t.softInk,
-                        )
-                        if (speaking) {
-                            Spacer(Modifier.width(8.dp))
-                            TypingDots(t.accent)
-                        }
+                        TypingDots(t.accent)
                     }
                 }
-                if (ttsEnabled) IconAction("voice", "朗读讲解") { onSpeak() }
             }
-            Text(narration, style = AtelierTheme.text.bodyLarge, color = t.ink)
+            if (ttsEnabled) IconAction("voice", "朗读讲解") { onSpeak() }
+        }
+        // Narration as the teacher speech bubble in the panel.
+        Box(
+            Modifier.fillMaxWidth()
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 4.dp, topEnd = 16.dp,
+                        bottomStart = 16.dp, bottomEnd = 16.dp,
+                    ),
+                )
+                .background(t.bubbleIn)
+                .border(
+                    1.dp, t.hairline,
+                    RoundedCornerShape(
+                        topStart = 4.dp, topEnd = 16.dp,
+                        bottomStart = 16.dp, bottomEnd = 16.dp,
+                    ),
+                )
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+        ) {
+            Text(narration, style = AtelierTheme.text.bodyLarge, color = t.onBubbleIn)
         }
     }
 }
@@ -1825,6 +2760,7 @@ internal fun Whiteboard(
     laserEnabled: Boolean,
     revealCount: Int = -1,
     laserPos: Pair<Float, Float>? = null,
+    boardHeight: Dp = 176.dp,
 ) {
     val actions = remember(scene.id, scene.actions, scene.whiteboard) {
         ActionEngine.actionsFor(scene)
@@ -1920,7 +2856,7 @@ internal fun Whiteboard(
                 }
             }
             BoxWithConstraints(
-                Modifier.fillMaxWidth().height(176.dp)
+                Modifier.fillMaxWidth().height(boardHeight)
                     .clip(RoundedCornerShape(12.dp))
                     .background(t.paper)
                     .border(1.dp, t.hairline.copy(alpha = 0.7f), RoundedCornerShape(12.dp)),
@@ -2177,7 +3113,7 @@ internal fun Whiteboard(
                         Modifier
                             .offset(
                                 x = boardWidth * laserX.coerceIn(0f, 0.94f),
-                                y = 176.dp * laserY.coerceIn(0f, 0.90f),
+                                y = boardHeight * laserY.coerceIn(0f, 0.90f),
                             )
                             .size((26f + 8f * pulse).dp)
                             .clip(CircleShape)
@@ -2233,97 +3169,95 @@ internal fun DiscussionPanel(
         }
     }
     val lastSpeaker = discussion.lastOrNull()?.first
-    PaperCard {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("AI 同学讨论", style = AtelierTheme.text.titleLarge, color = t.ink)
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("AI 同学讨论", style = AtelierTheme.text.titleMedium, color = t.ink, fontWeight = FontWeight.Bold)
+                Text(
+                    when {
+                        busy -> "同学们正在想…"
+                        raisedHand != null -> "${raisedHand!!.first}举手了，等老师点名"
+                        discussion.isNotEmpty() -> "讨论进行中"
+                        else -> "三位同学陪你一起想"
+                    },
+                    style = AtelierTheme.text.bodySmall,
+                    color = t.softInk,
+                )
+            }
+            AtelierSecondaryButton(if (discussion.isEmpty()) "开始讨论" else "换一轮", "chat", onLoad, enabled = !busy)
+        }
+        // Classmate presence row: who is speaking / raising a hand.
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            Classmates.all.forEach { mate ->
+                val isRaised = raisedHand?.first == mate.name
+                val isSpeaking = busy && discussion.isEmpty() && mate.name == "小满" ||
+                    (!busy && lastSpeaker == mate.name && raisedHand == null)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PersonaAvatar(
+                        mate.name, 52.dp,
+                        speaking = isSpeaking,
+                        raisedHand = isRaised,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        mate.name,
+                        style = AtelierTheme.text.labelMedium,
+                        color = t.ink,
+                        fontWeight = if (isRaised || isSpeaking) {
+                            FontWeight.Bold
+                        } else {
+                            FontWeight.Normal
+                        },
+                    )
                     Text(
                         when {
-                            busy -> "同学们正在想…"
-                            raisedHand != null -> "${raisedHand!!.first}举手了，等老师点名"
-                            discussion.isNotEmpty() -> "讨论进行中"
-                            else -> "三位同学陪你一起想"
+                            isRaised -> "举手中"
+                            isSpeaking -> "发言中"
+                            else -> mate.persona.take(6)
                         },
-                        style = AtelierTheme.text.bodySmall,
-                        color = t.softInk,
+                        style = AtelierTheme.text.labelSmall,
+                        color = if (isRaised) t.warm else t.softInk,
                     )
                 }
-                AtelierSecondaryButton(if (discussion.isEmpty()) "开始讨论" else "换一轮", "chat", onLoad, enabled = !busy)
             }
-            // Classmate presence row: who is speaking / raising a hand.
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                Classmates.all.forEach { mate ->
-                    val isRaised = raisedHand?.first == mate.name
-                    val isSpeaking = busy && discussion.isEmpty() && mate.name == "小满" ||
-                        (!busy && lastSpeaker == mate.name && raisedHand == null)
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        PersonaAvatar(
-                            mate.name, 52.dp,
-                            speaking = isSpeaking,
-                            raisedHand = isRaised,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            mate.name,
-                            style = AtelierTheme.text.labelMedium,
-                            color = t.ink,
-                            fontWeight = if (isRaised || isSpeaking) {
-                                FontWeight.Bold
-                            } else {
-                                FontWeight.Normal
-                            },
-                        )
-                        Text(
-                            when {
-                                isRaised -> "举手中"
-                                isSpeaking -> "发言中"
-                                else -> mate.persona.take(6)
-                            },
-                            style = AtelierTheme.text.labelSmall,
-                            color = if (isRaised) t.warm else t.softInk,
-                        )
-                    }
-                }
+        }
+        // Turn-taking queue while a hand is up.
+        AnimatedVisibility(
+            visible = raisedHand != null,
+            enter = expandVertically(tween(300, easing = FastOutSlowInEasing)) +
+                fadeIn(tween(240)),
+            exit = shrinkVertically(tween(220)) + fadeOut(tween(160)),
+        ) {
+            val queue = listOfNotNull(raisedHand?.first) +
+                Classmates.all.map { it.name }.filter { it != raisedHand?.first }
+            HandQueueRow(queue)
+        }
+        raisedHand?.let { (name, line) ->
+            StageSpeechBubble(name = name, text = line, raisedHand = true)
+        }
+        AtelierSwitchRow("同学随机举手", "讨论时同学会随机提问互动", handsOn) { handsOn = it }
+        if (busy) {
+            // Someone is composing the next line.
+            val thinker = Classmates.all[
+                discussion.size % Classmates.all.size
+            ].name
+            StageSpeechBubble(name = thinker, text = "", speaking = true)
+        }
+        if (discussion.isEmpty() && !busy) {
+            Text("小满爱追问、阿澈爱举反例、团团爱联系生活。点「开始讨论」听听他们的想法。", style = AtelierTheme.text.bodySmall, color = t.softInk)
+        } else if (discussion.isNotEmpty()) {
+            discussion.forEachIndexed { index, (name, text) ->
+                StageSpeechBubble(
+                    name = name,
+                    text = text,
+                    speaking = index == discussion.lastIndex && !busy,
+                    staggerMillis = minOf(index * 90, 360),
+                )
             }
-            // Turn-taking queue while a hand is up.
-            AnimatedVisibility(
-                visible = raisedHand != null,
-                enter = expandVertically(tween(300, easing = FastOutSlowInEasing)) +
-                    fadeIn(tween(240)),
-                exit = shrinkVertically(tween(220)) + fadeOut(tween(160)),
-            ) {
-                val queue = listOfNotNull(raisedHand?.first) +
-                    Classmates.all.map { it.name }.filter { it != raisedHand?.first }
-                HandQueueRow(queue)
-            }
-            raisedHand?.let { (name, line) ->
-                StageSpeechBubble(name = name, text = line, raisedHand = true)
-            }
-            AtelierSwitchRow("同学随机举手", "讨论时同学会随机提问互动", handsOn) { handsOn = it }
-            if (busy) {
-                // Someone is composing the next line.
-                val thinker = Classmates.all[
-                    discussion.size % Classmates.all.size
-                ].name
-                StageSpeechBubble(name = thinker, text = "", speaking = true)
-            }
-            if (discussion.isEmpty() && !busy) {
-                Text("小满爱追问、阿澈爱举反例、团团爱联系生活。点「开始讨论」听听他们的想法。", style = AtelierTheme.text.bodySmall, color = t.softInk)
-            } else if (discussion.isNotEmpty()) {
-                discussion.forEachIndexed { index, (name, text) ->
-                    StageSpeechBubble(
-                        name = name,
-                        text = text,
-                        speaking = index == discussion.lastIndex && !busy,
-                        enterDelayMillis = minOf(index * 90, 360),
-                    )
-                }
-                Text(if (fromModel) "由模型实时生成" else "本地脚本讨论", style = AtelierTheme.text.labelSmall, color = t.softInk)
-            }
+            Text(if (fromModel) "由模型实时生成" else "本地脚本讨论", style = AtelierTheme.text.labelSmall, color = t.softInk)
         }
     }
 }
@@ -2440,7 +3374,7 @@ internal fun FinishedSummary(
                     "走完一整课就是进步。课后小结在下面，挑一页再学一遍也很好。"
             },
             teacher = true,
-            enterDelayMillis = 200,
+            staggerMillis = 200,
         )
         Text("课后小结", style = AtelierTheme.text.titleLarge, color = t.ink)
         course.scenes.forEachIndexed { index, scene ->

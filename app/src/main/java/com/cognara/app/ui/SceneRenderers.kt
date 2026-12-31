@@ -41,8 +41,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -124,8 +122,17 @@ fun SceneTypeTag(scene: Scene) {
     TintPill(text = scene.type.label, icon = icon)
 }
 
-/** Slide layout picked from the content shape, OpenMAIC-style variety. */
-private enum class SlideLayout { TITLE, TWO_COLUMN, DATA_CARDS, QUOTE, STANDARD }
+/**
+ * 幻灯片版式按内容形状自动匹配，像真 PPT 一样一页一个版式：
+ * 标题页、引用页、数据页、步骤页、双栏页、图文页、要点页。
+ */
+private enum class SlideLayout {
+    TITLE, QUOTE, DATA_CARDS, STEPS, TWO_COLUMN, IMAGE_TEXT, STANDARD,
+}
+
+private val SlideStepPrefix = Regex(
+    "^(第[一二三四五六七八九十\\d]+步|步骤\\s*\\d+|首先|其次|然后|接着|随后|最后|\\d+\\s*[.、)])\\s*[:：、，,]?\\s*",
+)
 
 private fun slideLayoutFor(scene: Scene): SlideLayout {
     val body = scene.body.trim()
@@ -140,13 +147,31 @@ private fun slideLayoutFor(scene: Scene): SlideLayout {
     if (bullets.size >= 2 && dataLike >= 2 && dataLike >= bullets.size - 1) {
         return SlideLayout.DATA_CARDS
     }
+    val stepLike = bullets.count { SlideStepPrefix.containsMatchIn(it.trim()) }
+    val stepTopic = listOf(scene.title, body).any {
+        it.contains("步骤") || it.contains("流程") || it.contains("做法")
+    }
+    if (bullets.size >= 3 && (stepLike >= bullets.size - 1 || (stepTopic && stepLike >= 1))) {
+        return SlideLayout.STEPS
+    }
     if (bullets.isEmpty() && scene.formula.isBlank() && body.length <= 90) {
         return SlideLayout.TITLE
     }
     if (bullets.size == 1 && body.isBlank() && scene.formula.isBlank()) {
         return SlideLayout.TITLE
     }
-    if (bullets.size >= 4 && bullets.all { it.length <= 40 }) {
+    val compareLike = (listOf(scene.title, body) + bullets).any {
+        it.contains("对比") || it.contains("区别") || it.contains("异同") ||
+            it.contains("优缺点") || it.contains("相同") || it.contains("不同")
+    }
+    if (bullets.size >= 4 && compareLike) return SlideLayout.TWO_COLUMN
+    val hasChart = (scene.whiteboard + scene.actions).any { it.trim().startsWith("chart:") }
+    if (bullets.size >= 2 && hasChart) return SlideLayout.IMAGE_TEXT
+    if (bullets.size in 2..4 && body.length >= 110) return SlideLayout.IMAGE_TEXT
+    if (bullets.size >= 3 && scene.formula.isNotBlank() && body.length >= 40) {
+        return SlideLayout.IMAGE_TEXT
+    }
+    if (bullets.size >= 4 && bullets.all { it.length <= 44 }) {
         return SlideLayout.TWO_COLUMN
     }
     return SlideLayout.STANDARD
@@ -161,287 +186,539 @@ fun SlideScene(
     underlineIndices: Set<Int> = emptySet(),
     circleIndices: Set<Int> = emptySet(),
 ) {
-    val t = cognaraTokens()
-    val layout = remember(scene.id, scene.body, scene.bullets, scene.formula) {
+    val layout = remember(scene.id, scene.body, scene.bullets, scene.formula, scene.whiteboard) {
         slideLayoutFor(scene)
     }
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        when (layout) {
-            SlideLayout.TITLE -> SlideTitlePage(scene)
-            SlideLayout.QUOTE -> SlideQuotePage(scene)
-            SlideLayout.DATA_CARDS -> {
-                if (scene.body.isNotBlank()) SlideLeadParagraph(scene.body)
-                SlideDataCards(scene, spotlightIndex, spotlightEnabled)
-            }
-            SlideLayout.TWO_COLUMN -> {
-                if (scene.body.isNotBlank()) SlideLeadParagraph(scene.body)
-                SlideTwoColumns(
-                    scene, spotlightIndex, spotlightEnabled,
-                    highlightIndices, underlineIndices, circleIndices,
-                )
-            }
-            SlideLayout.STANDARD -> {
-                if (scene.body.isNotBlank()) SlideLeadParagraph(scene.body)
-                scene.bullets.forEachIndexed { index, bullet ->
-                    StageEnter(
-                        key = scene.id to index,
-                        staggerMillis = minOf(index * 55, 275),
-                    ) {
-                        SlideBulletRow(
-                            bullet = bullet,
-                            index = index,
-                            spotlighted = spotlightEnabled && index == spotlightIndex,
-                            dimmed = spotlightEnabled && spotlightIndex >= 0 &&
-                                index != spotlightIndex,
-                            marked = index in highlightIndices,
-                            underlined = index in underlineIndices,
-                            circled = index in circleIndices,
+    when (layout) {
+        SlideLayout.TITLE -> SlideTitlePage(scene)
+        SlideLayout.QUOTE -> SlideQuotePage(scene)
+        else -> PptStage(
+            title = scene.title.ifBlank { "幻灯片" },
+            kicker = when (layout) {
+                SlideLayout.DATA_CARDS -> "幻灯片 · 数据"
+                SlideLayout.STEPS -> "幻灯片 · 步骤"
+                SlideLayout.TWO_COLUMN -> "幻灯片 · 双栏"
+                SlideLayout.IMAGE_TEXT -> "幻灯片 · 图文"
+                else -> "幻灯片 · 要点"
+            },
+            footerRight = "幻灯片",
+        ) { scale, p ->
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                when (layout) {
+                    SlideLayout.DATA_CARDS -> {
+                        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
+                        SlideDataCards(scene, spotlightIndex, spotlightEnabled, scale, p)
+                    }
+                    SlideLayout.STEPS -> {
+                        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
+                        SlideSteps(scene, spotlightIndex, spotlightEnabled, scale, p)
+                    }
+                    SlideLayout.TWO_COLUMN -> {
+                        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
+                        SlideTwoColumns(
+                            scene, spotlightIndex, spotlightEnabled,
+                            highlightIndices, underlineIndices, circleIndices, scale, p,
                         )
                     }
-                }
-            }
-        }
-        if (scene.formula.isNotBlank()) {
-            StageEnter(key = scene.id to "formula", staggerMillis = 120) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(t.accentSoft)
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.width(4.dp).heightIn(min = 34.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(t.accent),
+                    SlideLayout.IMAGE_TEXT -> SlideImageText(
+                        scene, spotlightIndex, spotlightEnabled,
+                        highlightIndices, underlineIndices, circleIndices, scale, p,
                     )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "公式",
-                            style = AtelierTheme.text.labelSmall,
-                            color = t.accent,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            scene.formula,
-                            style = AtelierTheme.text.titleLarge,
-                            fontFamily = FontFamily.Serif,
-                            color = t.onAccentSoft,
-                        )
+                    else -> {
+                        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            scene.bullets.forEachIndexed { index, bullet ->
+                                StageEnter(
+                                    key = scene.id to index,
+                                    staggerMillis = minOf(index * 55, 275),
+                                ) {
+                                    PptBulletRow(
+                                        bullet = bullet,
+                                        index = index,
+                                        p = p,
+                                        scale = scale,
+                                        spotlighted = spotlightEnabled && index == spotlightIndex,
+                                        dimmed = spotlightEnabled && spotlightIndex >= 0 &&
+                                            index != spotlightIndex,
+                                        marked = index in highlightIndices,
+                                        underlined = index in underlineIndices,
+                                        circled = index in circleIndices,
+                                        showDivider = index < scene.bullets.size - 1,
+                                    )
+                                }
+                            }
+                        }
                     }
-                    CognaraIcon("spark", size = 20.dp, tint = t.accent)
+                }
+                if (scene.formula.isNotBlank()) {
+                    StageEnter(key = scene.id to "formula", staggerMillis = 120) {
+                        PptFormulaBand(scene.formula, p, scale)
+                    }
                 }
             }
         }
     }
 }
 
-/** Lead paragraph with an accent rule, like a slide's opening line. */
-@Composable
-private fun SlideLeadParagraph(body: String) {
-    val t = cognaraTokens()
-    Row(verticalAlignment = Alignment.Top) {
-        Box(
-            Modifier.width(4.dp).heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(50))
-                .background(t.accent),
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            body,
-            style = AtelierTheme.text.bodyLarge,
-            color = t.softInk,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-/** Title page: big serif statement, accent rule, quiet backdrop rings. */
+/** 标题页：深蓝母版整页，大标题、导语与要点收成副标题区。 */
 @Composable
 private fun SlideTitlePage(scene: Scene) {
-    val t = cognaraTokens()
-    Box(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(t.accentSoft.copy(alpha = 0.55f)),
-    ) {
-        Canvas(Modifier.matchParentSize()) {
-            drawCircle(
-                t.accent.copy(alpha = 0.10f), size.minDimension * 0.42f,
-                Offset(size.width * 0.88f, size.height * 0.10f),
-            )
-            drawCircle(
-                t.accent.copy(alpha = 0.14f), size.minDimension * 0.26f,
-                Offset(size.width * 0.88f, size.height * 0.10f),
-                style = Stroke(width = 2f),
-            )
-            drawCircle(
-                t.warm.copy(alpha = 0.12f), size.minDimension * 0.20f,
-                Offset(size.width * 0.06f, size.height * 0.96f),
-            )
-        }
+    PptStage(darkMaster = true, footerRight = "标题页") { scale, p ->
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 34.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            Modifier.fillMaxWidth().heightIn(min = 190.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            CognaraIcon("sparkles", size = 26.dp, tint = t.accent)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CognaraBrandMark(size = 32.dp, onDark = true)
+                Spacer(Modifier.width(11.dp))
+                PptKicker("COGNARA 互动课堂", p)
+            }
+            Spacer(Modifier.height(10.dp))
             val statement = scene.body.ifBlank { scene.bullets.firstOrNull().orEmpty() }
-            if (statement.isNotBlank()) {
+            val headline = scene.title.ifBlank { statement }
+            Text(
+                headline,
+                fontSize = (scale.titleSp + if (scale.wide) 11f else 6f).sp,
+                lineHeight = (scale.titleSp + if (scale.wide) 19f else 13f).sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.4).sp,
+                color = Color.White,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.width(60.dp).height(5.dp).clip(RoundedCornerShape(3.dp))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(CognaraBrand.blue, CognaraBrand.violet, CognaraBrand.star),
+                            ),
+                        ),
+                )
+                Spacer(Modifier.width(12.dp))
+                Box(Modifier.width(110.dp).height(1.dp).background(Color.White.copy(alpha = 0.28f)))
+            }
+            if (statement.isNotBlank() && statement != headline) {
                 Text(
                     statement,
-                    style = AtelierTheme.text.headlineMedium,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Bold,
-                    color = t.ink,
+                    fontSize = (scale.leadSp + 1f).sp,
+                    lineHeight = (scale.leadSp * 1.65f).sp,
+                    color = Color.White.copy(alpha = 0.86f),
                 )
             }
-            Box(
-                Modifier.width(56.dp).height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(t.accent),
-            )
             val rest = if (scene.body.isNotBlank()) scene.bullets else scene.bullets.drop(1)
-            rest.forEach { bullet ->
-                Text(
-                    bullet,
-                    style = AtelierTheme.text.bodyLarge,
-                    color = t.softInk,
-                )
+            rest.take(3).forEach { bullet ->
+                Row(verticalAlignment = Alignment.Top) {
+                    Box(
+                        Modifier.padding(top = 8.dp).size(7.dp).clip(RoundedCornerShape(2.dp))
+                            .background(CognaraBrand.star),
+                    )
+                    Spacer(Modifier.width(11.dp))
+                    Text(
+                        bullet,
+                        fontSize = scale.bodySp.sp,
+                        lineHeight = (scale.bodySp * 1.55f).sp,
+                        color = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (scene.formula.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                PptFormulaBand(scene.formula, p, scale)
             }
         }
     }
 }
 
-/** Quote page: oversized quote mark, serif italic, attribution. */
+/** 引用页：左侧色块、大引号、衬线引文与出处，要点收在下方。 */
 @Composable
 private fun SlideQuotePage(scene: Scene) {
-    val t = cognaraTokens()
     val parts = scene.body.split("——", limit = 2)
     val quote = parts[0].trim().trim('“', '”', '「', '」', '『', '』')
     val attribution = parts.getOrNull(1)?.trim().orEmpty()
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(t.paper)
-            .border(1.dp, t.hairline, RoundedCornerShape(18.dp))
-            .padding(horizontal = 24.dp, vertical = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            "“",
-            style = AtelierTheme.text.displaySmall,
-            fontFamily = FontFamily.Serif,
-            color = t.accent,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            quote,
-            style = AtelierTheme.text.headlineSmall,
-            fontFamily = FontFamily.Serif,
-            fontStyle = FontStyle.Italic,
-            color = t.ink,
-        )
-        if (attribution.isNotBlank()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    PptStage(
+        title = scene.title,
+        kicker = "幻灯片 · 引言",
+        footerRight = "幻灯片",
+    ) { scale, p ->
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row {
                 Box(
-                    Modifier.width(28.dp).height(2.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(t.warm),
+                    Modifier.width(8.dp).heightIn(min = 150.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(p.accent, p.accent2, p.warm),
+                            ),
+                        ),
                 )
-                Spacer(Modifier.width(10.dp))
-                Text(attribution, style = AtelierTheme.text.bodyMedium, color = t.softInk)
+                Spacer(Modifier.width(20.dp))
+                Column(
+                    Modifier.weight(1f).padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "“",
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 48.sp,
+                        lineHeight = 34.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = p.accent,
+                    )
+                    Text(
+                        quote,
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = (scale.titleSp + 1f).sp,
+                        lineHeight = (scale.titleSp * 1.52f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.ink,
+                    )
+                    if (attribution.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.width(30.dp).height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(p.warm),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                attribution,
+                                fontSize = scale.bodySp.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.softInk,
+                            )
+                        }
+                    }
+                }
             }
-        }
-        scene.bullets.forEach { bullet ->
-            Row(verticalAlignment = Alignment.Top) {
-                CognaraIcon("check", size = 16.dp, tint = t.accent)
-                Spacer(Modifier.width(8.dp))
-                Text(bullet, style = AtelierTheme.text.bodyMedium, color = t.softInk, modifier = Modifier.weight(1f))
+            if (scene.bullets.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    scene.bullets.forEachIndexed { index, bullet ->
+                        PptBulletRow(
+                            bullet = bullet,
+                            index = index,
+                            p = p,
+                            scale = scale,
+                            showDivider = index < scene.bullets.size - 1,
+                        )
+                    }
+                }
+            }
+            if (scene.formula.isNotBlank()) {
+                PptFormulaBand(scene.formula, p, scale)
             }
         }
     }
 }
 
-/** Data cards: the number leads, the label explains, percent gets a bar. */
+/** 数据页：大数字数据块 + 百分比条，三个以上数值再配一张柱状图。 */
 @Composable
-private fun SlideDataCards(scene: Scene, spotlightIndex: Int, spotlightEnabled: Boolean) {
-    val t = cognaraTokens()
+private fun SlideDataCards(
+    scene: Scene,
+    spotlightIndex: Int,
+    spotlightEnabled: Boolean,
+    scale: PptScale,
+    p: PptPalette,
+) {
     val numberRegex = remember {
         Regex("\\d+(\\.\\d+)?\\s*(%|％|倍|亿|万|个|次|年|秒|米|kg|g|℃)?")
     }
-    scene.bullets.chunked(2).forEachIndexed { rowIndex, row ->
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            row.forEachIndexed { colIndex, bullet ->
-                val index = rowIndex * 2 + colIndex
-                val match = numberRegex.find(bullet)
-                val number = match?.value?.trim().orEmpty().ifBlank { "${index + 1}" }
-                val label = bullet.replace(number, "")
-                    .trim(' ', '：', ':', '，', ',', '、', '的')
-                    .ifBlank { bullet }
-                val percent = number.removeSuffix("%").removeSuffix("％")
-                    .toFloatOrNull()
-                    ?.takeIf { number.contains('%') || number.contains('％') }
-                val spotlighted = spotlightEnabled && index == spotlightIndex
-                val scale by animateFloatAsState(
-                    if (spotlighted) 1.03f else 1f,
-                    spring(dampingRatio = 0.7f, stiffness = 320f),
-                    label = "dataCardScale",
+    val stats = scene.bullets.mapIndexed { index, bullet ->
+        val match = numberRegex.find(bullet)
+        val number = match?.value?.trim().orEmpty().ifBlank { "${index + 1}" }
+        val label = bullet.replace(number, "")
+            .trim(' ', '：', ':', '，', ',', '、', '的')
+            .ifBlank { bullet }
+        val numeric = number.filter { it.isDigit() || it == '.' }.toFloatOrNull()
+        Triple(SlideStat(number, label), numeric, number.contains('%') || number.contains('％'))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (scale.wide && stats.size <= 4) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                stats.forEachIndexed { index, (stat, numeric, isPercent) ->
+                    StageEnter(
+                        key = scene.id to index,
+                        staggerMillis = minOf(index * 70, 280),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        PptStatBlock(
+                            stat = stat,
+                            p = p,
+                            scale = scale,
+                            barFraction = if (isPercent && numeric != null) {
+                                (numeric / 100f).coerceIn(0f, 1f)
+                            } else {
+                                null
+                            },
+                            spotlighted = spotlightEnabled && index == spotlightIndex,
+                            dimmed = spotlightEnabled && spotlightIndex >= 0 && index != spotlightIndex,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        } else {
+            stats.chunked(2).forEachIndexed { rowIndex, row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEachIndexed { colIndex, (stat, numeric, isPercent) ->
+                        val index = rowIndex * 2 + colIndex
+                        StageEnter(
+                            key = scene.id to index,
+                            staggerMillis = minOf(index * 70, 280),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            PptStatBlock(
+                                stat = stat,
+                                p = p,
+                                scale = scale,
+                                barFraction = if (isPercent && numeric != null) {
+                                    (numeric / 100f).coerceIn(0f, 1f)
+                                } else {
+                                    null
+                                },
+                                spotlighted = spotlightEnabled && index == spotlightIndex,
+                                dimmed = spotlightEnabled && spotlightIndex >= 0 &&
+                                    index != spotlightIndex,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+        val chartValues = stats.mapNotNull { (_, numeric, _) -> numeric }
+        if (chartValues.size >= 3) {
+            StageEnter(key = scene.id to "chart", staggerMillis = 200) {
+                PptPanel(p, Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PptPanelHeader("chart", "数据对比", p, trailing = "柱高按数值比例")
+                        SlideBarChart(
+                            values = chartValues,
+                            labels = stats.map { it.first.label.take(6) },
+                            p = p,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** PPT 柱状图：基线、渐变柱、数值与类目标签。 */
+@Composable
+private fun SlideBarChart(values: List<Float>, labels: List<String>, p: PptPalette) {
+    val maxValue = (values.maxOrNull() ?: 1f).coerceAtLeast(0.01f)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().height(132.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            values.forEachIndexed { index, value ->
+                val fraction by animateFloatAsState(
+                    (value / maxValue).coerceIn(0.04f, 1f),
+                    tween(720, easing = FastOutSlowInEasing),
+                    label = "pptBar",
                 )
+                Column(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom,
+                ) {
+                    Text(
+                        trimNum(value.toDouble()),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.accent,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Box(
+                        Modifier.fillMaxWidth(0.62f)
+                            .fillMaxHeight(fraction * 0.82f)
+                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                            .background(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    listOf(p.accent2, p.accent),
+                                ),
+                            ),
+                    )
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.5.dp).background(p.hairline))
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            labels.forEach { label ->
+                Text(
+                    label,
+                    fontSize = 11.sp,
+                    color = p.softInk,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** 步骤页：编号圆 + 连接线，宽屏横向流程、窄屏纵向时间线。 */
+@Composable
+private fun SlideSteps(
+    scene: Scene,
+    spotlightIndex: Int,
+    spotlightEnabled: Boolean,
+    scale: PptScale,
+    p: PptPalette,
+) {
+    val steps = scene.bullets.map { bullet ->
+        val cleaned = bullet.trim().replace(SlideStepPrefix, "").trim()
+        val (head, body) = pptHeadSplit(cleaned)
+        if (head != null) SlideStep(head, body) else SlideStep(cleaned)
+    }
+    if (scale.wide && steps.size <= 5) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            steps.forEachIndexed { index, step ->
+                val spotlighted = spotlightEnabled && index == spotlightIndex
+                val dimmed = spotlightEnabled && spotlightIndex >= 0 && index != spotlightIndex
                 StageEnter(
                     key = scene.id to index,
-                    staggerMillis = minOf(index * 70, 280),
+                    staggerMillis = minOf(index * 70, 320),
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(
                         Modifier.fillMaxWidth()
-                            .graphicsLayer { scaleX = scale; scaleY = scale }
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (spotlighted) t.accentSoft else t.paper)
-                            .border(
-                                if (spotlighted) 2.dp else 1.dp,
-                                if (spotlighted) t.accent else t.hairline,
-                                RoundedCornerShape(16.dp),
+                            .graphicsLayer { alpha = if (dimmed) 0.45f else 1f }
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (spotlighted) {
+                                    p.accent.copy(alpha = if (p.darkSlide) 0.16f else 0.09f)
+                                } else {
+                                    Color.Transparent
+                                },
                             )
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        Text(
-                            number,
-                            style = AtelierTheme.text.headlineMedium,
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Bold,
-                            color = t.accent,
-                        )
-                        Text(label, style = AtelierTheme.text.bodyMedium, color = t.ink)
-                        if (percent != null) {
-                            val barFraction by animateFloatAsState(
-                                (percent / 100f).coerceIn(0f, 1f),
-                                tween(800, easing = FastOutSlowInEasing),
-                                label = "dataBar",
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
-                                Modifier.fillMaxWidth().height(6.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(t.hairline.copy(alpha = 0.6f)),
+                                Modifier.size(36.dp).clip(CircleShape)
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.linearGradient(
+                                            listOf(p.accent, p.accent2),
+                                        ),
+                                    ),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    Modifier.fillMaxWidth(barFraction).height(6.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(t.accent),
+                                Text(
+                                    "${index + 1}",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                )
+                            }
+                            if (index < steps.size - 1) {
+                                Spacer(Modifier.width(8.dp))
+                                Box(Modifier.weight(1f).height(2.dp).background(p.hairline))
+                                CognaraIcon("chevron_right", size = 15.dp, tint = p.faint)
+                            }
+                        }
+                        Text(
+                            step.title,
+                            fontSize = scale.bodySp.sp,
+                            lineHeight = (scale.bodySp * 1.5f).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = p.ink,
+                        )
+                        if (step.body.isNotBlank()) {
+                            Text(
+                                step.body,
+                                fontSize = scale.smallSp.sp,
+                                lineHeight = (scale.smallSp * 1.6f).sp,
+                                color = p.softInk,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            steps.forEachIndexed { index, step ->
+                val spotlighted = spotlightEnabled && index == spotlightIndex
+                val dimmed = spotlightEnabled && spotlightIndex >= 0 && index != spotlightIndex
+                StageEnter(
+                    key = scene.id to index,
+                    staggerMillis = minOf(index * 60, 300),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .graphicsLayer { alpha = if (dimmed) 0.45f else 1f }
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (spotlighted) {
+                                    p.accent.copy(alpha = if (p.darkSlide) 0.16f else 0.09f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            )
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                Modifier.size(32.dp).clip(CircleShape)
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.linearGradient(
+                                            listOf(p.accent, p.accent2),
+                                        ),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "${index + 1}",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                )
+                            }
+                            if (index < steps.size - 1) {
+                                Box(Modifier.width(2.dp).height(22.dp).background(p.hairline))
+                            }
+                        }
+                        Column(
+                            Modifier.weight(1f).padding(top = 3.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                step.title,
+                                fontSize = scale.bodySp.sp,
+                                lineHeight = (scale.bodySp * 1.5f).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.ink,
+                            )
+                            if (step.body.isNotBlank()) {
+                                Text(
+                                    step.body,
+                                    fontSize = scale.smallSp.sp,
+                                    lineHeight = (scale.smallSp * 1.6f).sp,
+                                    color = p.softInk,
                                 )
                             }
                         }
                     }
                 }
             }
-            if (row.size == 1) Spacer(Modifier.weight(1f))
         }
     }
 }
 
-/** Two-column comparison / grid for four-plus short bullets. */
+/** 双栏页：要点平分左右两栏，栏顶色线 + 中间发丝分隔。 */
 @Composable
 private fun SlideTwoColumns(
     scene: Scene,
@@ -450,139 +727,224 @@ private fun SlideTwoColumns(
     highlightIndices: Set<Int>,
     underlineIndices: Set<Int>,
     circleIndices: Set<Int>,
+    scale: PptScale,
+    p: PptPalette,
 ) {
-    scene.bullets.chunked(2).forEachIndexed { rowIndex, row ->
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            row.forEachIndexed { colIndex, bullet ->
-                val index = rowIndex * 2 + colIndex
-                StageEnter(
-                    key = scene.id to index,
-                    staggerMillis = minOf(index * 55, 275),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    SlideBulletRow(
-                        bullet = bullet,
-                        index = index,
-                        spotlighted = spotlightEnabled && index == spotlightIndex,
-                        dimmed = spotlightEnabled && spotlightIndex >= 0 &&
-                            index != spotlightIndex,
-                        marked = index in highlightIndices,
-                        underlined = index in underlineIndices,
-                        circled = index in circleIndices,
-                    )
+    val half = (scene.bullets.size + 1) / 2
+    val columns = listOf(
+        scene.bullets.take(half).mapIndexed { i, b -> i to b },
+        scene.bullets.drop(half).mapIndexed { i, b -> (half + i) to b },
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        columns.forEachIndexed { colIndex, column ->
+            if (colIndex == 1) {
+                Box(Modifier.width(1.dp).heightIn(min = 120.dp).background(p.hairline))
+            }
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box(
+                    Modifier.width(30.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
+                        .background(if (colIndex == 0) p.accent else p.accent2),
+                )
+                Spacer(Modifier.height(6.dp))
+                column.forEachIndexed { rowIndex, (index, bullet) ->
+                    StageEnter(
+                        key = scene.id to index,
+                        staggerMillis = minOf(index * 55, 275),
+                    ) {
+                        PptBulletRow(
+                            bullet = bullet,
+                            index = index,
+                            p = p,
+                            scale = scale,
+                            spotlighted = spotlightEnabled && index == spotlightIndex,
+                            dimmed = spotlightEnabled && spotlightIndex >= 0 &&
+                                index != spotlightIndex,
+                            marked = index in highlightIndices,
+                            underlined = index in underlineIndices,
+                            circled = index in circleIndices,
+                            showDivider = rowIndex < column.size - 1,
+                        )
+                    }
                 }
             }
-            if (row.size == 1) Spacer(Modifier.weight(1f))
         }
     }
 }
 
 /**
- * One bullet card. Spotlight lifts it (scale + accent border + glow
- * ring) while siblings dim; highlight / underline / circle marks from
- * stage actions animate in instead of snapping.
+ * 图文页：左文右图。图区优先画白板图表，其次用要点词头拼一张
+ * SmartArt 式结构图示（中心概念 + 分支节点），没有真实图片也不空着。
  */
 @Composable
-private fun SlideBulletRow(
-    bullet: String,
-    index: Int,
-    spotlighted: Boolean,
-    dimmed: Boolean,
-    marked: Boolean,
-    underlined: Boolean,
-    circled: Boolean,
+private fun SlideImageText(
+    scene: Scene,
+    spotlightIndex: Int,
+    spotlightEnabled: Boolean,
+    highlightIndices: Set<Int>,
+    underlineIndices: Set<Int>,
+    circleIndices: Set<Int>,
+    scale: PptScale,
+    p: PptPalette,
 ) {
-    val t = cognaraTokens()
-    val targetBg = when {
-        marked -> t.warm.copy(alpha = 0.16f)
-        spotlighted -> t.accentSoft
-        else -> t.paper
+    val chartValues = remember(scene.id, scene.whiteboard, scene.actions) {
+        (scene.whiteboard + scene.actions)
+            .firstOrNull { it.trim().startsWith("chart:") }
+            ?.substringAfter("chart:")
+            ?.split(",")
+            ?.mapNotNull { it.trim().toFloatOrNull() }
+            ?.takeIf { it.size >= 2 }
     }
-    val bulletBg by animateColorAsState(targetBg, tween(300), label = "bulletBg")
-    val rowAlpha by animateFloatAsState(
-        if (dimmed) 0.5f else 1f, tween(320), label = "bulletAlpha",
-    )
-    val rowScale by animateFloatAsState(
-        if (spotlighted) 1.02f else 1f,
-        spring(dampingRatio = 0.72f, stiffness = 340f),
-        label = "bulletScale",
-    )
-    val underlineFraction by animateFloatAsState(
-        if (underlined) 0.85f else 0f,
-        tween(520, easing = FastOutSlowInEasing),
-        label = "bulletUnderline",
-    )
-    // "概念：解释" bullets get a bold head so the card scans like a slide.
-    val headParts = bullet.split("：", ":", limit = 2)
-    val head = if (headParts.size == 2 && headParts[0].length in 2..14) {
-        headParts[0].trim()
-    } else {
-        null
-    }
-    val bodyText = if (head != null) headParts[1].trim() else bullet
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                alpha = rowAlpha
-                scaleX = rowScale
-                scaleY = rowScale
+    val textBlock: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                scene.bullets.forEachIndexed { index, bullet ->
+                    StageEnter(
+                        key = scene.id to index,
+                        staggerMillis = minOf(index * 55, 275),
+                    ) {
+                        PptBulletRow(
+                            bullet = bullet,
+                            index = index,
+                            p = p,
+                            scale = scale,
+                            spotlighted = spotlightEnabled && index == spotlightIndex,
+                            dimmed = spotlightEnabled && spotlightIndex >= 0 &&
+                                index != spotlightIndex,
+                            marked = index in highlightIndices,
+                            underlined = index in underlineIndices,
+                            circled = index in circleIndices,
+                            showDivider = index < scene.bullets.size - 1,
+                        )
+                    }
+                }
             }
-            .clip(RoundedCornerShape(14.dp))
-            .background(bulletBg)
-            .border(
-                width = when {
-                    circled -> 2.dp
-                    spotlighted -> 2.dp
-                    else -> 1.dp
-                },
-                color = when {
-                    circled -> t.warm
-                    spotlighted -> t.accent
-                    else -> t.hairline.copy(alpha = 0.55f)
-                },
-                shape = RoundedCornerShape(14.dp),
-            )
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.Top,
+        }
+    }
+    val visualBlock: @Composable () -> Unit = {
+        PptPanel(p, Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PptPanelHeader(
+                    icon = if (chartValues != null) "chart" else "mind",
+                    label = if (chartValues != null) "图示 · 数据" else "图示 · 结构",
+                    p = p,
+                )
+                if (chartValues != null) {
+                    SlideBarChart(
+                        values = chartValues,
+                        labels = chartValues.indices.map { "${it + 1}" },
+                        p = p,
+                    )
+                } else {
+                    SlideSmartArt(scene, p, scale)
+                }
+            }
+        }
+    }
+    if (scale.wide) {
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Box(Modifier.weight(1.12f)) { textBlock() }
+            Box(Modifier.weight(1f)) { visualBlock() }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            textBlock()
+            visualBlock()
+        }
+    }
+}
+
+/** SmartArt 式图示：中心概念圆 + 要点词头节点，曲线相连。 */
+@Composable
+private fun SlideSmartArt(scene: Scene, p: PptPalette, scale: PptScale) {
+    val center = scene.title.substringAfter("：").substringAfter(":")
+        .trim().ifBlank { scene.title }.take(8).ifBlank { "核心概念" }
+    val nodes = scene.bullets.take(5).map { bullet ->
+        val (head, body) = pptHeadSplit(bullet)
+        (head ?: body).take(10)
+    }.ifEmpty { listOf("要点") }
+    val nodeColors = listOf(p.accent, p.accent2, p.warm, p.success, p.accent)
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().height(218.dp),
     ) {
+        val widthDp = maxWidth
+        val heightDp = maxHeight
+        val positions = nodes.indices.map { i ->
+            val angle = 2 * PI * i / maxOf(nodes.size, 1) - PI / 2
+            (0.5f + 0.34f * cos(angle).toFloat()) to (0.5f + 0.36f * sin(angle).toFloat())
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val centerOffset = Offset(size.width / 2, size.height / 2)
+            positions.forEachIndexed { i, (fx, fy) ->
+                val end = Offset(size.width * fx, size.height * fy)
+                val mid = Offset(
+                    (centerOffset.x + end.x) / 2f,
+                    (centerOffset.y + end.y) / 2f,
+                )
+                val control = Offset(
+                    mid.x + (end.y - centerOffset.y) * 0.12f,
+                    mid.y - (end.x - centerOffset.x) * 0.12f,
+                )
+                val path = Path().apply {
+                    moveTo(centerOffset.x, centerOffset.y)
+                    quadraticBezierTo(control.x, control.y, end.x, end.y)
+                }
+                drawPath(
+                    path,
+                    nodeColors[i % nodeColors.size].copy(alpha = 0.7f),
+                    style = Stroke(width = 3.5f, cap = StrokeCap.Round),
+                )
+            }
+        }
         Box(
-            Modifier.size(26.dp).clip(CircleShape)
-                .background(if (spotlighted || marked) t.accent else t.accentSoft),
+            Modifier.offset(x = widthDp * 0.5f - 52.dp, y = heightDp * 0.5f - 27.dp)
+                .size(width = 104.dp, height = 54.dp)
+                .clip(RoundedCornerShape(27.dp))
+                .background(
+                    androidx.compose.ui.graphics.Brush.linearGradient(listOf(p.accent, p.accent2)),
+                )
+                .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            if (spotlighted) {
-                CognaraIcon("target", size = 15.dp, tint = t.onAccent)
-            } else {
-                Text(
-                    "${index + 1}",
-                    color = if (marked) t.onAccent else t.onAccentSoft,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+            Text(
+                center,
+                color = Color.White,
+                fontSize = scale.smallSp.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (head != null) {
+        nodes.forEachIndexed { i, node ->
+            val (fx, fy) = positions[i]
+            val color = nodeColors[i % nodeColors.size]
+            Box(
+                Modifier.offset(x = widthDp * fx - 43.dp, y = heightDp * fy - 21.dp)
+                    .size(width = 86.dp, height = 42.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(p.bg)
+                    .border(1.6.dp, color.copy(alpha = 0.75f), RoundedCornerShape(9.dp))
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
-                    head,
-                    style = AtelierTheme.text.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = t.ink,
+                    node,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.ink,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
-            Text(bodyText, style = AtelierTheme.text.bodyLarge, color = t.ink)
-            if (underlineFraction > 0.01f) {
-                Box(
-                    Modifier.fillMaxWidth(underlineFraction).height(3.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(t.warm),
-                )
-            }
-        }
-        if (circled) {
-            CognaraIcon("spark", size = 16.dp, tint = t.warm)
         }
     }
 }
@@ -619,7 +981,6 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
     var scoreCorrect by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     var scoreTotal by rememberSaveable(scene.id) { mutableIntStateOf(0) }
     val score = scoreCorrect to scoreTotal
-    val t = cognaraTokens()
     val answeredCount = scene.questions.count { q ->
         if (q.kind.uppercase() == "FILL") {
             fills[q.id]?.isNotBlank() == true
@@ -628,11 +989,21 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
         }
     }
 
+    PptStage(
+        title = scene.title.ifBlank { "随堂测验" },
+        kicker = "测验 · QUIZ",
+        headerTrailing = if (scene.questions.isNotEmpty()) {
+            "共 ${scene.questions.size} 题"
+        } else {
+            ""
+        },
+        footerRight = "测验",
+    ) { scale, p ->
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
+        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
         if (scene.questions.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CognaraIcon("quiz", size = 18.dp, tint = t.accent)
+                CognaraIcon("quiz", size = 18.dp, tint = p.accent)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (submitted) {
@@ -640,22 +1011,33 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                     } else {
                         "已答 $answeredCount / ${scene.questions.size} 题"
                     },
-                    style = AtelierTheme.text.labelLarge,
-                    color = t.ink,
+                    fontSize = scale.smallSp.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = p.ink,
                     modifier = Modifier.weight(1f),
                 )
                 if (!submitted && answeredCount == scene.questions.size) {
-                    TintPill("可以提交了", icon = "check")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CognaraIcon("check", size = 15.dp, tint = p.success)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "可以提交了",
+                            fontSize = scale.smallSp.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = p.success,
+                        )
+                    }
                 }
             }
-            LinearProgressCompat(
-                if (submitted && score.second > 0) {
+            PptProgressBar(
+                fraction = if (submitted && score.second > 0) {
                     score.first.toFloat() / score.second
                 } else if (scene.questions.isEmpty()) {
                     0f
                 } else {
                     answeredCount.toFloat() / scene.questions.size
                 },
+                p = p,
             )
         }
         scene.questions.forEachIndexed { qi, question ->
@@ -663,52 +1045,67 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                 question, selected[question.id] ?: emptySet(), fills[question.id] ?: "",
             )
             StageEnter(key = scene.id to qi, staggerMillis = minOf(qi * 60, 240)) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = t.card),
-                    shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    modifier = Modifier.fillMaxWidth()
-                        .border(
-                            if (submitted) 2.dp else 1.dp,
-                            when {
-                                submitted && questionCorrect -> t.accent.copy(alpha = 0.55f)
-                                submitted -> AtelierTheme.colors.error.copy(alpha = 0.5f)
-                                else -> t.hairline
-                            },
-                            RoundedCornerShape(16.dp),
-                        ),
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "第 ${qi + 1} 题 · " + when (question.kind.uppercase()) {
-                                    "MULTI" -> "多选"
-                                    "JUDGE" -> "判断"
-                                    "FILL" -> "填空"
-                                    else -> "单选"
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(if (submitted) 2.5.dp else 1.5.dp)
+                            .background(
+                                when {
+                                    submitted && questionCorrect -> p.success
+                                    submitted -> p.error
+                                    else -> p.hairline
                                 },
-                                style = AtelierTheme.text.labelLarge,
-                                color = t.accent,
-                                modifier = Modifier.weight(1f),
-                            )
+                            ),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Q${qi + 1}",
+                            fontFamily = FontFamily.Serif,
+                            fontSize = (scale.titleSp - 2f).sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = p.accent,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            when (question.kind.uppercase()) {
+                                "MULTI" -> "多选题"
+                                "JUDGE" -> "判断题"
+                                "FILL" -> "填空题"
+                                else -> "单选题"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.6.sp,
+                            color = p.faint,
+                            modifier = Modifier.weight(1f),
+                        )
                             if (submitted) {
                                 if (questionCorrect) {
                                     PopCheck(trigger = true, size = 16.dp)
                                 } else {
                                     Box(
                                         Modifier.size(26.dp).clip(CircleShape)
-                                            .background(AtelierTheme.colors.error),
+                                            .background(p.error),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         CognaraIcon(
                                             "close", size = 14.dp,
-                                            tint = AtelierTheme.colors.onError,
+                                            tint = Color.White,
                                         )
                                     }
                                 }
                             }
                         }
-                        Text(question.prompt, style = AtelierTheme.text.titleMedium, color = t.ink)
+                        Text(
+                            question.prompt,
+                            fontSize = (scale.bodySp + 1.5f).sp,
+                            lineHeight = (scale.bodySp * 1.6f).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = p.ink,
+                        )
                         if (question.kind.uppercase() == "FILL") {
                             OutlinedTextField(
                                 value = fills[question.id] ?: "",
@@ -721,8 +1118,8 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                             if (submitted && !questionCorrect && question.fillAnswer.isNotBlank()) {
                                 Text(
                                     "参考答案：${question.fillAnswer}",
-                                    style = AtelierTheme.text.bodyMedium,
-                                    color = t.accent,
+                                    fontSize = scale.bodySp.sp,
+                                    color = p.accent,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -732,10 +1129,10 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                 val isAnswer = question.answer.contains(oi)
                                 val wrongPick = submitted && isSelected && !isAnswer
                                 val targetBg = when {
-                                    submitted && isAnswer -> t.accentSoft
-                                    wrongPick -> AtelierTheme.colors.error.copy(alpha = 0.14f)
-                                    isSelected -> t.accentSoft.copy(alpha = 0.6f)
-                                    else -> t.paper
+                                    submitted && isAnswer -> p.success.copy(alpha = 0.12f)
+                                    wrongPick -> p.error.copy(alpha = 0.10f)
+                                    isSelected -> p.accent.copy(alpha = if (p.darkSlide) 0.18f else 0.09f)
+                                    else -> Color.Transparent
                                 }
                                 val optionBg by animateColorAsState(
                                     targetBg, tween(300), label = "optionBg",
@@ -752,17 +1149,17 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                                 scaleX = optionScale
                                                 scaleY = optionScale
                                             }
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(optionBg)
                                             .border(
-                                                if (isSelected || (submitted && isAnswer)) 2.dp else 1.dp,
+                                                if (isSelected || (submitted && isAnswer)) 1.6.dp else 1.dp,
                                                 when {
-                                                    submitted && isAnswer -> t.accent
-                                                    wrongPick -> AtelierTheme.colors.error
-                                                    isSelected -> t.accent.copy(alpha = 0.6f)
-                                                    else -> t.hairline.copy(alpha = 0.6f)
+                                                    submitted && isAnswer -> p.success
+                                                    wrongPick -> p.error
+                                                    isSelected -> p.accent
+                                                    else -> p.hairline
                                                 },
-                                                RoundedCornerShape(12.dp),
+                                                RoundedCornerShape(8.dp),
                                             )
                                             .semantics {
                                                 contentDescription =
@@ -786,33 +1183,39 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Box(
-                                            Modifier.size(30.dp).clip(CircleShape)
+                                            Modifier.size(30.dp)
+                                                .clip(RoundedCornerShape(7.dp))
                                                 .background(
                                                     when {
-                                                        submitted && isAnswer -> t.accent
-                                                        wrongPick -> AtelierTheme.colors.error
-                                                        isSelected -> t.accent
-                                                        else -> t.accentSoft
+                                                        submitted && isAnswer -> p.success
+                                                        wrongPick -> p.error
+                                                        isSelected -> p.accent
+                                                        else -> p.accent.copy(
+                                                            alpha = if (p.darkSlide) 0.20f else 0.10f,
+                                                        )
                                                     },
                                                 ),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
                                                 "${'A' + oi}",
-                                                color = if (isSelected || (submitted && isAnswer)) {
-                                                    t.onAccent
+                                                color = if (
+                                                    isSelected || (submitted && isAnswer) || wrongPick
+                                                ) {
+                                                    Color.White
                                                 } else {
-                                                    t.onAccentSoft
+                                                    p.accent
                                                 },
                                                 fontSize = 13.sp,
-                                                fontWeight = FontWeight.Bold,
+                                                fontWeight = FontWeight.ExtraBold,
                                             )
                                         }
                                         Spacer(Modifier.width(10.dp))
                                         Text(
                                             option,
-                                            style = AtelierTheme.text.bodyLarge,
-                                            color = t.ink,
+                                            fontSize = scale.bodySp.sp,
+                                            lineHeight = (scale.bodySp * 1.5f).sp,
+                                            color = p.ink,
                                             modifier = Modifier.weight(1f),
                                         )
                                         if (question.kind.uppercase() == "MULTI") {
@@ -823,7 +1226,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                         } else if (wrongPick) {
                                             CognaraIcon(
                                                 "close", size = 18.dp,
-                                                tint = AtelierTheme.colors.error,
+                                                tint = p.error,
                                             )
                                         }
                                     }
@@ -838,15 +1241,15 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                         ) {
                             Column(
                                 Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(
                                         if (questionCorrect) {
-                                            t.accentSoft.copy(alpha = 0.65f)
+                                            p.success.copy(alpha = 0.10f)
                                         } else {
-                                            AtelierTheme.colors.error.copy(alpha = 0.09f)
+                                            p.error.copy(alpha = 0.08f)
                                         },
                                     )
-                                    .padding(12.dp),
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -854,33 +1257,33 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                         if (questionCorrect) "sparkles" else "search",
                                         size = 16.dp,
                                         tint = if (questionCorrect) {
-                                            t.accent
+                                            p.accent
                                         } else {
-                                            AtelierTheme.colors.error
+                                            p.error
                                         },
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         if (questionCorrect) "回答正确，漂亮！" else "这题没答对，看解析",
                                         color = if (questionCorrect) {
-                                            t.accent
+                                            p.accent
                                         } else {
-                                            AtelierTheme.colors.error
+                                            p.error
                                         },
                                         fontWeight = FontWeight.Bold,
-                                        style = AtelierTheme.text.bodyMedium,
+                                        fontSize = scale.bodySp.sp,
                                     )
                                 }
                                 if (question.explanation.isNotBlank()) {
                                     Text(
                                         "解析：${question.explanation}",
-                                        style = AtelierTheme.text.bodyMedium,
-                                        color = t.ink,
+                                        fontSize = scale.bodySp.sp,
+                                        lineHeight = (scale.bodySp * 1.6f).sp,
+                                        color = p.ink,
                                     )
                                 }
                             }
                         }
-                    }
                 }
             }
         }
@@ -897,7 +1300,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                     onSubmit(result.first, result.second)
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(10.dp),
             ) {
                 CognaraIcon("send", size = 17.dp, tint = AtelierTheme.colors.onPrimary)
                 Spacer(Modifier.width(8.dp))
@@ -911,12 +1314,14 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
             }
         } else {
             Box {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = t.accentSoft),
-                    shape = RoundedCornerShape(16.dp),
+                Box(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.accent.copy(alpha = if (p.darkSlide) 0.16f else 0.08f))
+                        .border(1.dp, p.accent.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(16.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -942,14 +1347,16 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                         "不错，错题解析再看一遍"
                                     else -> "别灰心，回到讲解再学一遍"
                                 },
-                                style = AtelierTheme.text.titleMedium,
-                                color = t.onAccentSoft,
+                                fontSize = (scale.bodySp + 2f).sp,
+                                lineHeight = (scale.bodySp * 1.55f).sp,
+                                color = p.ink,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 "得分已记入复习记录，错题会进入错题本。",
-                                style = AtelierTheme.text.bodySmall,
-                                color = t.onAccentSoft,
+                                fontSize = scale.smallSp.sp,
+                                lineHeight = (scale.smallSp * 1.6f).sp,
+                                color = p.softInk,
                             )
                         }
                     }
@@ -964,13 +1371,14 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
             Button(
                 onClick = { submitted = false },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(10.dp),
             ) {
                 CognaraIcon("refresh", size = 17.dp, tint = AtelierTheme.colors.onPrimary)
                 Spacer(Modifier.width(8.dp))
                 Text("再做一次")
             }
         }
+    }
     }
 }
 
@@ -980,18 +1388,24 @@ fun SimScene(scene: Scene) {
     // fixed template so a model-generated sim runs even though simKind
     // normalisation maps "dsl" to "function" on older data paths.
     val dsl = remember(scene.id, scene.body, scene.simKind) { SimDsl.parseScene(scene) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    PptStage(
+        title = scene.title.ifBlank { "交互仿真" },
+        kicker = "仿真 · SIM",
+        footerRight = "仿真",
+    ) { scale, p ->
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         val explanation = SimDsl.stripFromBody(scene.body)
-        if (explanation.isNotBlank()) Text(explanation, style = AtelierTheme.text.bodyLarge)
+        if (explanation.isNotBlank()) PptLead(explanation, p, scale)
         when (dsl) {
             is SimDslResult.Ready -> DslSim(dsl.spec)
             is SimDslResult.Broken -> {
-                Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.errorContainer)) {
+                PptPanel(p, Modifier.fillMaxWidth()) {
                     Text(
                         "仿真 DSL 解析失败，已降级为函数仿真模板。原因：" + dsl.reason,
-                        modifier = Modifier.padding(14.dp),
-                        style = AtelierTheme.text.bodyMedium,
-                        color = AtelierTheme.colors.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                        fontSize = scale.bodySp.sp,
+                        lineHeight = (scale.bodySp * 1.6f).sp,
+                        color = p.error,
                     )
                 }
                 FunctionSim()
@@ -1008,27 +1422,36 @@ fun SimScene(scene: Scene) {
             }
         }
         if (scene.bullets.isNotEmpty()) {
-            scene.bullets.forEach { bullet ->
-                Row(verticalAlignment = Alignment.Top) {
-                    CognaraIcon("check", size = 16.dp, tint = AtelierTheme.colors.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(bullet, style = AtelierTheme.text.bodyMedium, modifier = Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                scene.bullets.forEachIndexed { index, bullet ->
+                    PptBulletRow(
+                        bullet = bullet,
+                        index = index,
+                        p = p,
+                        scale = scale,
+                        showDivider = index < scene.bullets.size - 1,
+                    )
                 }
             }
         }
+    }
     }
 }
 
 @Composable
 private fun SimCard(content: @Composable () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.surface)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+    // 仿真区是幻灯片上的图表/实验面板：浅底、发丝边、小圆角。
+    PptPanel(pptPalette(), Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) { content() }
     }
 }
 
 @Composable
 private fun ParamSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, format: String, onChange: (Float) -> Unit) {
-    val t = cognaraTokens()
+    val p = pptPalette()
     var dragging by remember { mutableStateOf(false) }
     val chipScale by animateFloatAsState(
         if (dragging) 1.12f else 1f,
@@ -1036,7 +1459,7 @@ private fun ParamSlider(label: String, value: Float, range: ClosedFloatingPointR
         label = "sliderChip",
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, modifier = Modifier.width(86.dp), style = AtelierTheme.text.bodyMedium, color = t.ink)
+        Text(label, modifier = Modifier.width(86.dp), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
         Slider(
             value = value,
             onValueChange = { dragging = true; onChange(it) },
@@ -1047,8 +1470,11 @@ private fun ParamSlider(label: String, value: Float, range: ClosedFloatingPointR
         Box(
             Modifier.width(58.dp)
                 .graphicsLayer { scaleX = chipScale; scaleY = chipScale }
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (dragging) t.accent else t.accentSoft)
+                .clip(RoundedCornerShape(7.dp))
+                .background(
+                    if (dragging) p.accent
+                    else p.accent.copy(alpha = if (p.darkSlide) 0.20f else 0.10f),
+                )
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1056,7 +1482,7 @@ private fun ParamSlider(label: String, value: Float, range: ClosedFloatingPointR
                 String.format(format, value),
                 style = AtelierTheme.text.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (dragging) t.onAccent else t.onAccentSoft,
+                color = if (dragging) Color.White else p.accent,
                 maxLines = 1,
             )
         }
@@ -1297,27 +1723,31 @@ private fun PendulumSim() {
 
 @Composable
 fun MindmapScene(scene: Scene) {
-    val t = cognaraTokens()
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
+    PptStage(
+        title = scene.title.ifBlank { "思维导图" },
+        kicker = "导图 · MINDMAP",
+        footerRight = "思维导图",
+    ) { scale, p ->
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
         val nodes = scene.mindNodes.ifEmpty { listOf(scene.title) }
         val center = nodes.first()
         val branches = nodes.drop(1)
         val branchColors = listOf(
-            t.accent, t.warm, Color(0xFF4C9A52), Color(0xFF2F5FD0),
-            Color(0xFF9E4C7E), Color(0xFFC08A1E),
+            p.accent, p.accent2, p.warm, p.success,
+            Color(0xFF9E4C7E), Color(0xFF2F5FD0),
         )
         BoxWithConstraints(
             Modifier.fillMaxWidth().height(330.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(t.paper)
-                .border(1.dp, t.hairline, RoundedCornerShape(18.dp)),
+                .clip(RoundedCornerShape(12.dp))
+                .background(p.panel)
+                .border(1.dp, p.hairline, RoundedCornerShape(12.dp)),
         ) {
             val widthDp = maxWidth
             val heightDp = maxHeight
             val positions = branches.indices.map { i ->
                 val angle = 2 * PI * i / maxOf(branches.size, 1) - PI / 2
-                (0.5f + 0.37f * cos(angle).toFloat()) to (0.5f + 0.37f * sin(angle).toFloat())
+                (0.5f + 0.35f * cos(angle).toFloat()) to (0.5f + 0.37f * sin(angle).toFloat())
             }
             Canvas(Modifier.fillMaxWidth().height(330.dp)) {
                 // soft dotted backdrop
@@ -1325,7 +1755,7 @@ fun MindmapScene(scene: Scene) {
                 while (gx < size.width) {
                     var gy = 26f
                     while (gy < size.height) {
-                        drawCircle(t.hairline.copy(alpha = 0.5f), 2.2f, Offset(gx, gy))
+                        drawCircle(p.hairline.copy(alpha = 0.65f), 2.2f, Offset(gx, gy))
                         gy += 44f
                     }
                     gx += 44f
@@ -1362,14 +1792,18 @@ fun MindmapScene(scene: Scene) {
                 Box(
                     Modifier.size(width = 116.dp, height = 58.dp)
                         .clip(RoundedCornerShape(29.dp))
-                        .background(t.accent)
-                        .border(3.dp, t.accentSoft, RoundedCornerShape(29.dp)),
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(p.accent, p.accent2),
+                            ),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        center, color = t.onAccent,
-                        style = AtelierTheme.text.labelLarge,
-                        fontWeight = FontWeight.Bold,
+                        center, color = Color.White,
+                        fontSize = scale.bodySp.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         modifier = Modifier.padding(horizontal = 10.dp),
                     )
                 }
@@ -1380,94 +1814,120 @@ fun MindmapScene(scene: Scene) {
                 StageEnter(
                     key = scene.id to i,
                     staggerMillis = minOf(90 + i * 70, 500),
-                    modifier = Modifier.offset(x = widthDp * fx - 50.dp, y = heightDp * fy - 24.dp),
+                    modifier = Modifier.offset(x = widthDp * fx - 46.dp, y = heightDp * fy - 24.dp),
                 ) {
                     Box(
-                        Modifier.size(width = 100.dp, height = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(t.card)
-                            .border(2.dp, color.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                        Modifier.size(width = 92.dp, height = 48.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(p.bg)
+                            .border(1.6.dp, color.copy(alpha = 0.75f), RoundedCornerShape(9.dp))
                             .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            node, style = AtelierTheme.text.bodySmall,
-                            color = t.ink,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                            node,
+                            fontSize = scale.smallSp.sp,
+                        lineHeight = (scale.smallSp * 1.45f).sp,
+                        color = p.ink,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
                     }
+                }
+            }
+        }
+        if (scene.bullets.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                scene.bullets.forEachIndexed { index, bullet ->
+                    PptBulletRow(
+                        bullet = bullet,
+                        index = index,
+                        p = p,
+                        scale = scale,
+                        showDivider = index < scene.bullets.size - 1,
+                    )
                 }
             }
         }
         if (branches.isNotEmpty()) {
             Text(
                 "中心是「$center」，四周 ${branches.size} 个分支是它的组成部分。",
-                style = AtelierTheme.text.bodySmall,
-                color = t.softInk,
+                fontSize = scale.smallSp.sp,
+                lineHeight = (scale.smallSp * 1.6f).sp,
+                color = p.softInk,
             )
         }
+    }
     }
 }
 
 @Composable
 fun CodeScene(scene: Scene, highlightLine: Int = -1) {
-    val tokens = cognaraTokens()
     var output by remember(scene.id) { mutableStateOf<String?>(null) }
     var running by remember(scene.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    PptStage(
+        title = scene.title.ifBlank { "代码讲解" },
+        kicker = "代码 · CODE",
+        headerTrailing = scene.codeLanguage,
+        footerRight = "代码讲解",
+    ) { scale, p ->
     Column(
         Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
-        // Code card fills the stage width and keeps a tall minimum so
-        // short snippets do not leave the page mostly blank.
-        Card(
-            colors = CardDefaults.cardColors(containerColor = tokens.card),
-            shape = RoundedCornerShape(16.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            modifier = Modifier.fillMaxWidth().flatCardBorder(),
+        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
+        // 代码区是页面上的深色编辑器块：白底幻灯片上压一块深蓝，
+        // 深色主题下同理，行号与高亮行都按深底配色。
+        Box(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF0D1330))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp)),
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CognaraIcon("code", size = 20.dp, tint = AtelierTheme.colors.primary)
+                    CognaraIcon("code", size = 18.dp, tint = CognaraBrand.lavender)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         scene.codeLanguage,
-                        style = AtelierTheme.text.labelLarge,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        color = Color.White,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
                         "${scene.code.lines().size} 行",
-                        style = AtelierTheme.text.bodySmall,
-                        color = AtelierTheme.colors.onSurfaceVariant,
+                        fontSize = 11.5.sp,
+                        color = Color(0xFF8B96BE),
                     )
                 }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(tokens.divider))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.14f)))
                 Column(
-                    Modifier.fillMaxWidth().heightIn(min = 200.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(tokens.chatBackground)
-                        .padding(12.dp)
+                    Modifier.fillMaxWidth().heightIn(min = 190.dp)
                         .horizontalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     if (scene.code.isBlank()) {
                         Text(
                             "这一页还没有代码。",
-                            style = AtelierTheme.text.bodyMedium,
-                            color = AtelierTheme.colors.onSurfaceVariant,
+                            fontSize = scale.bodySp.sp,
+                            color = Color(0xFF8B96BE),
                         )
                     }
                     scene.code.lines().forEachIndexed { lineIndex, line ->
                         val active = lineIndex == highlightLine
                         val lineBg by animateColorAsState(
-                            if (active) tokens.accentSoft else Color.Transparent,
+                            if (active) Color.White.copy(alpha = 0.12f) else Color.Transparent,
                             tween(320),
                             label = "codeLineBg",
                         )
                         Row(
-                            Modifier.clip(RoundedCornerShape(8.dp))
+                            Modifier.clip(RoundedCornerShape(6.dp))
                                 .background(lineBg)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1476,18 +1936,18 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
                                 Modifier.width(3.dp).heightIn(min = 18.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(
-                                        if (active) tokens.accent else Color.Transparent,
+                                        if (active) CognaraBrand.star else Color.Transparent,
                                     ),
                             )
                             Spacer(Modifier.width(7.dp))
                             Text(
                                 "${lineIndex + 1}",
                                 fontFamily = FontFamily.Monospace,
-                                style = AtelierTheme.text.bodySmall,
+                                fontSize = 12.sp,
                                 color = if (active) {
-                                    tokens.accent
+                                    CognaraBrand.star
                                 } else {
-                                    AtelierTheme.colors.onSurfaceVariant
+                                    Color(0xFF8B96BE)
                                 },
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier.width(32.dp),
@@ -1495,11 +1955,12 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
                             Text(
                                 line.ifEmpty { " " },
                                 fontFamily = FontFamily.Monospace,
-                                style = AtelierTheme.text.bodyMedium,
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp,
                                 color = if (active) {
-                                    tokens.onAccentSoft
+                                    Color.White
                                 } else {
-                                    AtelierTheme.colors.onSurface
+                                    Color(0xFFDCE3FF)
                                 },
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                             )
@@ -1520,7 +1981,7 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
                 }
             },
             enabled = !running && scene.code.isNotBlank(),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             if (running) {
@@ -1540,71 +2001,66 @@ fun CodeScene(scene: Scene, highlightLine: Int = -1) {
         val result = output
         if (result == null) {
             Column(
-                Modifier.fillMaxWidth().heightIn(min = 112.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(tokens.chatBackground)
-                    .border(1.dp, tokens.divider, RoundedCornerShape(16.dp))
+                Modifier.fillMaxWidth().heightIn(min = 104.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.panel)
+                    .border(1.dp, p.hairline, RoundedCornerShape(12.dp))
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                CognaraIcon(
-                    "play",
-                    size = 28.dp,
-                    tint = AtelierTheme.colors.onSurfaceVariant,
-                )
+                CognaraIcon("play", size = 26.dp, tint = p.faint)
                 Text(
                     "还没有运行结果",
-                    style = AtelierTheme.text.titleSmall,
-                    color = AtelierTheme.colors.onSurfaceVariant,
+                    fontSize = scale.bodySp.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = p.softInk,
                 )
                 Text(
                     "点上方「运行代码」，输出会显示在这里。",
-                    style = AtelierTheme.text.bodySmall,
-                    color = AtelierTheme.colors.onSurfaceVariant,
+                    fontSize = scale.smallSp.sp,
+                    color = p.faint,
                 )
             }
         } else {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = tokens.bubbleIn),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                modifier = Modifier.fillMaxWidth().flatCardBorder(),
+            Box(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.success.copy(alpha = 0.08f))
+                    .border(1.dp, p.success.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
             ) {
                 Column(
-                    Modifier.fillMaxWidth().heightIn(min = 112.dp).padding(16.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 104.dp)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon("code", size = 20.dp, tint = tokens.nameAccent)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "运行输出",
-                            style = AtelierTheme.text.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.nameAccent,
-                        )
-                    }
+                    PptPanelHeader("code", "运行输出", p)
                     Text(
                         result.ifBlank { "（没有输出）" },
                         fontFamily = FontFamily.Monospace,
-                        style = AtelierTheme.text.bodyMedium,
-                        color = tokens.onBubbleIn,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                        color = p.ink,
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     )
                 }
             }
         }
         if (scene.bullets.isNotEmpty()) {
-            Text("讲解要点", style = AtelierTheme.text.titleMedium)
-            scene.bullets.forEach { bullet ->
-                Row(verticalAlignment = Alignment.Top) {
-                    CognaraIcon("check", size = 20.dp, tint = AtelierTheme.colors.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(bullet, style = AtelierTheme.text.bodyMedium, modifier = Modifier.weight(1f))
+            PptKicker("讲解要点", p)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                scene.bullets.forEachIndexed { index, bullet ->
+                    PptBulletRow(
+                        bullet = bullet,
+                        index = index,
+                        p = p,
+                        scale = scale,
+                        showDivider = index < scene.bullets.size - 1,
+                    )
                 }
             }
         }
+    }
     }
 }
 
@@ -1618,55 +2074,128 @@ fun PblScene(scene: Scene, onToggleMilestone: (Int) -> Unit) {
         "对照目标复盘：做成了什么？下次怎么改进？",
     )
     var stage by remember(scene.id) { mutableStateOf(scene.pblStage.coerceIn(0, 3)) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    PptStage(
+        title = scene.title.ifBlank { "项目制学习" },
+        kicker = "项目 · PBL",
+        headerTrailing = "第 ${stage + 1} 阶段",
+        footerRight = "项目制学习",
+    ) { scale, p ->
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 四阶段流程条：PPT 的 chevron 进程图，选中段点亮。
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             stages.forEachIndexed { index, label ->
-                FilterChip(
-                    selected = stage == index,
-                    onClick = { stage = index },
-                    label = { Text("${index + 1}. $label") },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                )
+                val selectedStage = stage == index
+                val doneStage = index < stage
+                Box(
+                    Modifier.weight(1f).heightIn(min = 50.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            when {
+                                selectedStage -> p.accent
+                                doneStage -> p.accent.copy(alpha = if (p.darkSlide) 0.22f else 0.12f)
+                                else -> p.panel
+                            },
+                        )
+                        .border(
+                            1.dp,
+                            if (selectedStage) p.accent else p.hairline,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .semantics {
+                            contentDescription = "阶段 ${index + 1}：$label"
+                            role = Role.Tab
+                            this.selected = selectedStage
+                        }
+                        .clickable { stage = index }
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "${index + 1}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (selectedStage) Color.White else p.accent,
+                        )
+                        Text(
+                            label,
+                            fontSize = scale.smallSp.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selectedStage) Color.White else p.ink,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
-        Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.tertiaryContainer)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(p.accent.copy(alpha = if (p.darkSlide) 0.14f else 0.07f))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            CognaraIcon("sparkles", size = 17.dp, tint = p.accent)
+            Spacer(Modifier.width(9.dp))
             Text(
                 stageHints[stage],
-                modifier = Modifier.padding(14.dp),
-                style = AtelierTheme.text.bodyMedium,
-                color = AtelierTheme.colors.onTertiaryContainer,
+                fontSize = scale.bodySp.sp,
+                lineHeight = (scale.bodySp * 1.6f).sp,
+                color = p.ink,
+                modifier = Modifier.weight(1f),
             )
         }
-        if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
+        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
         val doneCount = scene.milestones.count { it.done }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "里程碑进度 $doneCount / ${scene.milestones.size}",
-                style = AtelierTheme.text.titleMedium,
-                color = AtelierTheme.colors.primary,
+                fontSize = scale.bodySp.sp,
+                fontWeight = FontWeight.Bold,
+                color = p.ink,
                 modifier = Modifier.weight(1f),
             )
             if (scene.milestones.isNotEmpty() && doneCount == scene.milestones.size) {
-                TintPill("全部完成", icon = "sparkles")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CognaraIcon("trophy", size = 16.dp, tint = p.warm)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "全部完成",
+                        fontSize = scale.smallSp.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.success,
+                    )
+                }
             }
         }
-        LinearProgressCompat(
-            if (scene.milestones.isEmpty()) 0f
+        PptProgressBar(
+            fraction = if (scene.milestones.isEmpty()) 0f
             else doneCount.toFloat() / scene.milestones.size,
+            p = p,
         )
         scene.milestones.forEachIndexed { index, milestone ->
             val milestoneBg by animateColorAsState(
                 if (milestone.done) {
-                    AtelierTheme.colors.primaryContainer.copy(alpha = 0.55f)
+                    p.success.copy(alpha = 0.09f)
                 } else {
-                    AtelierTheme.colors.surface
+                    Color.Transparent
                 },
                 tween(320),
                 label = "milestoneBg",
             )
-            Card(colors = CardDefaults.cardColors(containerColor = milestoneBg)) {
+            Box(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(milestoneBg)
+                    .border(
+                        1.dp,
+                        if (milestone.done) p.success.copy(alpha = 0.4f) else p.hairline,
+                        RoundedCornerShape(8.dp),
+                    ),
+            ) {
                 Row(
-                    Modifier.fillMaxWidth().clickable { onToggleMilestone(index) }.padding(14.dp),
+                    Modifier.fillMaxWidth().clickable { onToggleMilestone(index) }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
                     Checkbox(checked = milestone.done, onCheckedChange = { onToggleMilestone(index) })
@@ -1674,12 +2203,23 @@ fun PblScene(scene: Scene, onToggleMilestone: (Int) -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text(
                             milestone.title,
-                            style = AtelierTheme.text.titleMedium,
-                            color = if (milestone.done) AtelierTheme.colors.onSurfaceVariant
-                            else AtelierTheme.colors.onSurface,
+                            fontSize = scale.bodySp.sp,
+                            lineHeight = (scale.bodySp * 1.5f).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (milestone.done) p.softInk else p.ink,
+                            textDecoration = if (milestone.done) {
+                                androidx.compose.ui.text.style.TextDecoration.LineThrough
+                            } else {
+                                null
+                            },
                         )
                         if (milestone.detail.isNotBlank()) {
-                            Text(milestone.detail, style = AtelierTheme.text.bodyMedium)
+                            Text(
+                                milestone.detail,
+                                fontSize = scale.smallSp.sp,
+                                lineHeight = (scale.smallSp * 1.6f).sp,
+                                color = p.softInk,
+                            )
                         }
                     }
                     if (milestone.done) {
@@ -1688,6 +2228,7 @@ fun PblScene(scene: Scene, onToggleMilestone: (Int) -> Unit) {
                 }
             }
         }
+    }
     }
 }
 
@@ -1912,33 +2453,45 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
     var wrongRight by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
     var reported by rememberSaveable(scene.id) { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
+    PptStage(
+        title = scene.title.ifBlank { "互动游戏" },
+        kicker = "游戏 · GAME",
+        headerTrailing = if (pairs.isNotEmpty()) "${matched.size} / ${pairs.size}" else "",
+        footerRight = "互动游戏",
+    ) { scale, p ->
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (scene.body.isNotBlank()) PptLead(scene.body, p, scale)
         if (pairs.isEmpty()) {
-            Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.surfaceVariant)) {
+            PptPanel(p, Modifier.fillMaxWidth()) {
                 Text(
                     "这个游戏场景还没有配对数据。可以点右上角编辑场景，或重新生成本课。",
-                    modifier = Modifier.padding(16.dp),
-                    style = AtelierTheme.text.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    fontSize = scale.bodySp.sp,
+                    lineHeight = (scale.bodySp * 1.6f).sp,
+                    color = p.softInk,
                 )
             }
             return@Column
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CognaraIcon("game", size = 20.dp, tint = AtelierTheme.colors.primary)
+            CognaraIcon("game", size = 19.dp, tint = p.accent)
             Spacer(Modifier.width(8.dp))
             Text(
                 "点选配对：先点左边，再点右边的搭档",
-                style = AtelierTheme.text.titleMedium,
+                fontSize = scale.bodySp.sp,
+                fontWeight = FontWeight.Bold,
+                color = p.ink,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 "${matched.size} / ${pairs.size}",
-                style = AtelierTheme.text.titleMedium,
-                color = AtelierTheme.colors.primary,
+                fontFamily = FontFamily.Serif,
+                fontSize = (scale.bodySp + 3f).sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = p.accent,
             )
         }
-        LinearProgressCompat(matched.size.toFloat() / pairs.size)
+        PptProgressBar(matched.size.toFloat() / pairs.size, p)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 pairs.forEachIndexed { index, pair ->
@@ -1999,12 +2552,22 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
         }
         if (matched.size == pairs.size) {
             Box {
-            Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.secondaryContainer)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.success.copy(alpha = 0.10f))
+                    .border(1.dp, p.success.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),
+            ) {
+                Column(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         "全部配对成功！失误 $mistakes 次，得分 ${(pairs.size - mistakes).coerceAtLeast(0)} / ${pairs.size}，已记入复习记录。",
-                        style = AtelierTheme.text.titleMedium,
-                        color = AtelierTheme.colors.onSecondaryContainer,
+                        fontSize = scale.bodySp.sp,
+                        lineHeight = (scale.bodySp * 1.6f).sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.ink,
                     )
                     OutlinedButton(onClick = {
                         matchedEncoded = encodeMatched(emptySet())
@@ -2023,45 +2586,28 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
         } else if (mistakes > 0) {
             Text(
                 "已失误 $mistakes 次，继续加油",
-                style = AtelierTheme.text.bodySmall,
-                color = AtelierTheme.colors.onSurfaceVariant,
+                fontSize = scale.smallSp.sp,
+                color = p.softInk,
             )
         }
+    }
     }
 }
 
 @Composable
 private fun LinearProgressCompat(fraction: Float) {
-    val t = cognaraTokens()
-    val animated by animateFloatAsState(
-        fraction.coerceIn(0f, 1f),
-        tween(560, easing = FastOutSlowInEasing),
-        label = "linearProgress",
-    )
-    Box(
-        Modifier.fillMaxWidth().height(8.dp)
-            .clip(RoundedCornerShape(50))
-            .background(t.hairline.copy(alpha = 0.55f)),
-    ) {
-        if (animated > 0f) {
-            Box(
-                Modifier.fillMaxWidth(animated).height(8.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(t.accent),
-            )
-        }
-    }
+    PptProgressBar(fraction, pptPalette(), height = 7.dp)
 }
 
 /** state: 0 idle, 1 selected, 2 matched, 3 wrong flash */
 @Composable
 private fun GameCard(text: String, state: Int, shakeTrigger: Int = 0, onClick: () -> Unit) {
-    val t = cognaraTokens()
+    val p = pptPalette()
     val target = when (state) {
-        1 -> t.accentSoft
-        2 -> t.accent.copy(alpha = 0.16f)
-        3 -> AtelierTheme.colors.error.copy(alpha = 0.14f)
-        else -> t.card
+        1 -> p.accent.copy(alpha = if (p.darkSlide) 0.20f else 0.10f)
+        2 -> p.success.copy(alpha = 0.12f)
+        3 -> p.error.copy(alpha = 0.10f)
+        else -> p.panel
     }
     val container by animateColorAsState(target, tween(280), label = "gameCardBg")
     val cardScale by animateFloatAsState(
@@ -2074,20 +2620,20 @@ private fun GameCard(text: String, state: Int, shakeTrigger: Int = 0, onClick: (
         label = "gameCardScale",
     )
     ShakeBox(trigger = shakeTrigger) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = container),
-            shape = RoundedCornerShape(14.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            Modifier.fillMaxWidth()
                 .graphicsLayer { scaleX = cardScale; scaleY = cardScale }
+                .clip(RoundedCornerShape(9.dp))
+                .background(container)
                 .border(
-                    if (state == 0) 1.dp else 2.dp,
+                    if (state == 0) 1.dp else 1.6.dp,
                     when (state) {
-                        1, 2 -> t.accent
-                        3 -> AtelierTheme.colors.error
-                        else -> t.hairline
+                        1 -> p.accent
+                        2 -> p.success
+                        3 -> p.error
+                        else -> p.hairline
                     },
-                    RoundedCornerShape(14.dp),
+                    RoundedCornerShape(9.dp),
                 )
                 .semantics {
                     contentDescription = text + when (state) {
@@ -2097,26 +2643,40 @@ private fun GameCard(text: String, state: Int, shakeTrigger: Int = 0, onClick: (
                         else -> ""
                     }
                     role = Role.Button
-                    selected = state == 1 || state == 2
+                    this.selected = state == 1 || state == 2
                 }
                 .clickable { onClick() },
         ) {
             Row(
-                Modifier.heightIn(min = 52.dp)
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                Modifier.heightIn(min = 54.dp)
+                    .padding(horizontal = 13.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    Modifier.width(4.dp).heightIn(min = 26.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            when (state) {
+                                1 -> p.accent
+                                2 -> p.success
+                                3 -> p.error
+                                else -> p.hairline
+                            },
+                        ),
+                )
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text,
-                    style = AtelierTheme.text.bodyLarge,
-                    color = if (state == 2) t.softInk else t.ink,
-                    fontWeight = if (state == 1) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    color = if (state == 2) p.softInk else p.ink,
+                    fontWeight = if (state == 1) FontWeight.Bold else FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
                 if (state == 2) {
                     PopCheck(trigger = true, size = 15.dp)
                 } else if (state == 3) {
-                    CognaraIcon("close", size = 18.dp, tint = AtelierTheme.colors.error)
+                    CognaraIcon("close", size = 18.dp, tint = p.error)
                 }
             }
         }
@@ -2539,38 +3099,51 @@ private fun trimNum(v: Double): String =
  */
 @Composable
 fun ActionZoomCard(action: ClassroomAction.Zoom, focusText: String = "") {
-    val t = cognaraTokens()
+    val p = pptPalette()
     val enter = remember(action) { Animatable(0.92f) }
     LaunchedEffect(action) {
         enter.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 300f))
     }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.secondaryContainer),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.graphicsLayer {
-            scaleX = enter.value
-            scaleY = enter.value
-            alpha = ((enter.value - 0.92f) / 0.08f).coerceIn(0f, 1f)
-        },
+    Box(
+        Modifier.fillMaxWidth()
+            .graphicsLayer {
+                scaleX = enter.value
+                scaleY = enter.value
+                alpha = ((enter.value - 0.92f) / 0.08f).coerceIn(0f, 1f)
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.bg)
+            .border(1.dp, p.hairline, RoundedCornerShape(12.dp)),
     ) {
+        Row(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.width(6.dp).heightIn(min = 104.dp)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(p.warm, p.accent2),
+                        ),
+                    ),
+            )
         Row(
-            Modifier.padding(16.dp),
+            Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(
-                Modifier.size(52.dp).clip(CircleShape)
-                    .background(t.card.copy(alpha = 0.55f))
-                    .border(2.dp, t.warm.copy(alpha = 0.6f), CircleShape),
+                Modifier.size(48.dp).clip(CircleShape)
+                    .background(p.warm.copy(alpha = 0.16f))
+                    .border(1.6.dp, p.warm.copy(alpha = 0.65f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                CognaraIcon("search", size = 24.dp, tint = AtelierTheme.colors.onSecondaryContainer)
+                CognaraIcon("search", size = 22.dp, tint = p.warm)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     "放大看这里 · %.1f×".format(action.scale),
-                    style = AtelierTheme.text.labelLarge,
-                    color = AtelierTheme.colors.onSecondaryContainer,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp,
+                    color = p.warm,
                 )
                 Text(
                     focusText.ifBlank { action.text }
@@ -2578,11 +3151,13 @@ fun ActionZoomCard(action: ClassroomAction.Zoom, focusText: String = "") {
                             if (action.bulletIndex >= 0) "要点 ${action.bulletIndex + 1}"
                             else "舞台这个位置"
                         },
-                    style = AtelierTheme.text.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = AtelierTheme.colors.onSecondaryContainer,
+                    fontSize = 21.sp,
+                    lineHeight = 29.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = p.ink,
                 )
             }
+        }
         }
     }
 }
@@ -2603,10 +3178,16 @@ fun ActionAnnotateCard(action: ClassroomAction.Annotate) {
             last = now
         }
     }
-    val stroke = AtelierTheme.colors.error
-    Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.surface)) {
+    val p = pptPalette()
+    val stroke = p.error
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.bg)
+            .border(1.dp, p.hairline, RoundedCornerShape(12.dp)),
+    ) {
         Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CognaraIcon("edit", size = 18.dp, tint = stroke)
@@ -2615,7 +3196,8 @@ fun ActionAnnotateCard(action: ClassroomAction.Annotate) {
                 if (action.text.isNotBlank()) {
                     Text(
                         action.text,
-                        style = AtelierTheme.text.titleMedium,
+                        fontSize = 16.sp,
+                        lineHeight = 23.sp,
                         color = stroke,
                         fontWeight = FontWeight.Bold,
                     )
@@ -2679,8 +3261,8 @@ fun ActionAnnotateCard(action: ClassroomAction.Annotate) {
                 if (action.bulletIndex >= 0) {
                     Text(
                         "批注要点 ${action.bulletIndex + 1}",
-                        style = AtelierTheme.text.bodySmall,
-                        color = AtelierTheme.colors.onSurfaceVariant,
+                        fontSize = 11.5.sp,
+                        color = p.faint,
                     )
                 }
             }
@@ -2699,7 +3281,7 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
     var voted by rememberSaveable(action.question, action.options) {
         mutableStateOf<Int?>(null)
     }
-    val t = cognaraTokens()
+    val p = pptPalette()
     // Deterministic classmate leanings: same question, same split.
     val baseWeights = remember(action.question, action.options) {
         action.options.indices.map { index ->
@@ -2711,18 +3293,25 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
         if (voted == index) weight + 1.6f else weight
     }
     val totalWeight = weights.sum().coerceAtLeast(0.01f)
-    Card(
-        colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.tertiaryContainer),
-        shape = RoundedCornerShape(16.dp),
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.bg)
+            .border(1.dp, p.hairline, RoundedCornerShape(12.dp)),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CognaraIcon("hand", size = 18.dp, tint = AtelierTheme.colors.onTertiaryContainer)
+                CognaraIcon("hand", size = 18.dp, tint = p.accent)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "举手表决",
-                    style = AtelierTheme.text.labelLarge,
-                    color = AtelierTheme.colors.onTertiaryContainer,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.6.sp,
+                    color = p.accent,
                     modifier = Modifier.weight(1f),
                 )
                 // The classmates are in the room too.
@@ -2734,8 +3323,10 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
             }
             Text(
                 action.question,
-                style = AtelierTheme.text.titleMedium,
-                color = AtelierTheme.colors.onTertiaryContainer,
+                fontSize = 17.sp,
+                lineHeight = 25.sp,
+                fontWeight = FontWeight.Bold,
+                color = p.ink,
             )
             action.options.forEachIndexed { index, option ->
                 val chosen = voted == index
@@ -2746,20 +3337,25 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
                     label = "pollBar",
                 )
                 val optionBg by animateColorAsState(
-                    if (chosen) AtelierTheme.colors.primary else AtelierTheme.colors.surface,
+                    if (chosen) p.accent else p.panel,
                     tween(280),
                     label = "pollOptionBg",
                 )
                 Column(
                     Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(optionBg)
+                        .border(
+                            1.dp,
+                            if (chosen) p.accent else p.hairline,
+                            RoundedCornerShape(8.dp),
+                        )
                         .heightIn(min = 52.dp)
                         .semantics {
                             contentDescription = "选项 ${'A' + index}：$option" +
                                 if (voted != null) "，同学倾向 ${(share * 100).toInt()}%" else ""
                             role = Role.RadioButton
-                            selected = chosen
+                            this.selected = chosen
                         }
                         .clickable { voted = index }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -2768,27 +3364,23 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "${'A' + index}. $option",
-                            style = AtelierTheme.text.bodyLarge,
-                            fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal,
-                            color = if (chosen) AtelierTheme.colors.onPrimary
-                            else AtelierTheme.colors.onSurface,
+                            fontSize = 15.5.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (chosen) Color.White else p.ink,
                             modifier = Modifier.weight(1f),
                         )
                         if (voted != null) {
                             Text(
                                 "${(share * 100).toInt()}%",
-                                style = AtelierTheme.text.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (chosen) {
-                                    AtelierTheme.colors.onPrimary
-                                } else {
-                                    t.accent
-                                },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (chosen) Color.White else p.accent,
                             )
                             Spacer(Modifier.width(6.dp))
                         }
                         if (chosen) {
-                            CognaraIcon("check", size = 18.dp, tint = AtelierTheme.colors.onPrimary)
+                            CognaraIcon("check", size = 18.dp, tint = Color.White)
                         }
                     }
                     if (voted != null) {
@@ -2797,9 +3389,9 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
                                 .clip(RoundedCornerShape(50))
                                 .background(
                                     if (chosen) {
-                                        AtelierTheme.colors.onPrimary.copy(alpha = 0.35f)
+                                        Color.White.copy(alpha = 0.35f)
                                     } else {
-                                        t.hairline.copy(alpha = 0.6f)
+                                        p.hairline
                                     },
                                 ),
                         ) {
@@ -2808,11 +3400,7 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
                                     .height(6.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(
-                                        if (chosen) {
-                                            AtelierTheme.colors.onPrimary
-                                        } else {
-                                            t.accent
-                                        },
+                                        if (chosen) Color.White else p.accent,
                                     ),
                             )
                         }
@@ -2827,8 +3415,9 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
             ) {
                 Text(
                     "你选了 ${'A' + (voted ?: 0)}，可以改选；条形是 AI 同学的倾向（示意）。想一想为什么选它。",
-                    style = AtelierTheme.text.bodySmall,
-                    color = AtelierTheme.colors.onTertiaryContainer,
+                    fontSize = 12.sp,
+                    lineHeight = 19.sp,
+                    color = p.softInk,
                 )
             }
         }
@@ -2861,13 +3450,9 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
     } else {
         0f
     }
-    val t = cognaraTokens()
+    val p = pptPalette()
     val urgent = running && remaining in 1..5
-    val ringColor = if (urgent || remaining <= 0) {
-        AtelierTheme.colors.error
-    } else {
-        t.accent
-    }
+    val ringColor = if (urgent || remaining <= 0) p.error else p.accent
     val animatedFraction by animateFloatAsState(
         fraction,
         tween(950, easing = LinearEasing),
@@ -2888,11 +3473,16 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
     } else {
         1f
     }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.primaryContainer),
-        shape = RoundedCornerShape(16.dp),
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.bg)
+            .border(1.dp, p.hairline, RoundedCornerShape(12.dp)),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -2913,7 +3503,7 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
                             size.height - inset * 2f,
                         )
                         drawArc(
-                            t.hairline.copy(alpha = 0.8f),
+                            p.hairline,
                             startAngle = -90f, sweepAngle = 360f, useCenter = false,
                             topLeft = Offset(inset, inset), size = arcSize,
                             style = Stroke(width = stroke, cap = StrokeCap.Round),
@@ -2933,21 +3523,20 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
                         PopCheck(trigger = true, size = 26.dp)
                     } else {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                "%d:%02d".format(remaining / 60, remaining % 60),
-                                style = AtelierTheme.text.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (urgent) {
-                                    AtelierTheme.colors.error
-                                } else {
-                                    AtelierTheme.colors.onPrimaryContainer
-                                },
-                            )
-                            Text(
-                                if (running) "思考中" else "已暂停",
-                                style = AtelierTheme.text.labelSmall,
-                                color = AtelierTheme.colors.onPrimaryContainer,
-                            )
+                        Text(
+                            "%d:%02d".format(remaining / 60, remaining % 60),
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (urgent) p.error else p.ink,
+                        )
+                        Text(
+                            if (running) "思考中" else "已暂停",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                            color = p.faint,
+                        )
                         }
                     }
                 }
@@ -2956,13 +3545,14 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CognaraIcon("clock", size = 18.dp, tint = AtelierTheme.colors.onPrimaryContainer)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            action.label,
-                            style = AtelierTheme.text.titleMedium,
-                            color = AtelierTheme.colors.onPrimaryContainer,
-                        )
+                    CognaraIcon("clock", size = 18.dp, tint = p.accent)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        action.label,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.ink,
+                    )
                     }
                     Text(
                         when {
@@ -2971,8 +3561,9 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
                             running -> "先独立想一想，不用急着出声。"
                             else -> "计时暂停，准备好再继续。"
                         },
-                        style = AtelierTheme.text.bodyMedium,
-                        color = AtelierTheme.colors.onPrimaryContainer,
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
+                        color = p.softInk,
                     )
                 }
             }
@@ -2983,7 +3574,7 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
                         running = !running
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Text(
                         when {
@@ -3000,7 +3591,7 @@ fun ActionTimerCard(action: ClassroomAction.Timer) {
                         remaining = action.seconds
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) { Text("重置") }
             }
         }
