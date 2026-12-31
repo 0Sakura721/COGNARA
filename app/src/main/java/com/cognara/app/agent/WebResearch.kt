@@ -119,8 +119,8 @@ object WebResearch {
         val call = http.newCall(request)
         // Blocking execute() ignores coroutine cancellation on its own;
         // cancelling the call is what actually frees the socket/thread.
-        val handle = currentCoroutineContext()[Job]?.invokeOnCancellation {
-            runCatching { call.cancel() }
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) runCatching { call.cancel() }
         }
         try {
             call.execute().use { response ->
