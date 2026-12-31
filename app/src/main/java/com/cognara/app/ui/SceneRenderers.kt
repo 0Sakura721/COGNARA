@@ -175,32 +175,34 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
     // Answers, fills, submitted flag and score are all saveable
     // together: rotating after answering (or after submitting) must
     // not wipe the answers while keeping the submitted state.
-    var selected by rememberSaveable(
+    var selected: Map<String, Set<Int>> by rememberSaveable(
         scene.id,
-        saver = Saver<Map<String, Set<Int>>, ArrayList<String>>(
-            save = { map ->
-                ArrayList(
-                    map.entries.map { (id, picks) -> id + "=" + picks.joinToString(",") },
-                )
+        saver = Saver<Map<String, Set<Int>>, String>(
+            save = { map: Map<String, Set<Int>> ->
+                map.entries.joinToString("\u0002") { (id, picks) ->
+                    id + "\u0001" + picks.joinToString(",")
+                }
             },
-            restore = { list ->
-                list.associate { entry ->
-                    val id = entry.substringBefore("=")
-                    val picks = entry.substringAfter("=", "")
+            restore = { saved: String ->
+                if (saved.isEmpty()) emptyMap()
+                else saved.split("\u0002").associate { entry ->
+                    val id = entry.substringBefore("\u0001")
+                    val picks = entry.substringAfter("\u0001", "")
                         .split(",").mapNotNull { it.toIntOrNull() }.toSet()
                     id to picks
                 }
             },
         ),
     ) { mutableStateOf<Map<String, Set<Int>>>(emptyMap()) }
-    var fills by rememberSaveable(
+    var fills: Map<String, String> by rememberSaveable(
         scene.id,
-        saver = Saver<Map<String, String>, ArrayList<String>>(
-            save = { map ->
-                ArrayList(map.entries.map { (id, text) -> id + "\u0001" + text })
+        saver = Saver<Map<String, String>, String>(
+            save = { map: Map<String, String> ->
+                map.entries.joinToString("\u0002") { (id, text) -> id + "\u0001" + text }
             },
-            restore = { list ->
-                list.associate { entry ->
+            restore = { saved: String ->
+                if (saved.isEmpty()) emptyMap()
+                else saved.split("\u0002").associate { entry ->
                     entry.substringBefore("\u0001") to entry.substringAfter("\u0001", "")
                 }
             },
@@ -997,17 +999,25 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
     // Pairing progress is saveable as a set: order, matched pairs,
     // mistakes and the reported flag survive rotation together, so a
     // half-finished game neither reshuffles nor double-reports.
-    var rightOrder by rememberSaveable(
+    var rightOrder: List<Int> by rememberSaveable(
         scene.id,
-        saver = Saver<List<Int>, ArrayList<Int>>(
-            save = { ArrayList(it) }, restore = { it.toList() },
+        saver = Saver<List<Int>, String>(
+            save = { list: List<Int> -> list.joinToString(",") },
+            restore = { saved: String ->
+                if (saved.isEmpty()) emptyList()
+                else saved.split(",").mapNotNull { it.toIntOrNull() }
+            },
         ),
-    ) { mutableStateOf(pairs.indices.shuffled()) }
+    ) { mutableStateOf<List<Int>>(pairs.indices.shuffled()) }
     var selectedLeft by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
-    var matched by rememberSaveable(
+    var matched: Set<Int> by rememberSaveable(
         scene.id,
-        saver = Saver<Set<Int>, ArrayList<Int>>(
-            save = { ArrayList(it) }, restore = { it.toSet() },
+        saver = Saver<Set<Int>, String>(
+            save = { set: Set<Int> -> set.joinToString(",") },
+            restore = { saved: String ->
+                if (saved.isEmpty()) emptySet()
+                else saved.split(",").mapNotNull { it.toIntOrNull() }.toSet()
+            },
         ),
     ) { mutableStateOf<Set<Int>>(emptySet()) }
     var mistakes by rememberSaveable(scene.id) { mutableIntStateOf(0) }

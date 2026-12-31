@@ -122,14 +122,14 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
     // Saveable: the camera app may recreate this activity while the
     // photo is being taken, and the pending id/path must survive or
     // the returned photo has nowhere to land.
-    var pendingCamera by rememberSaveable(
-        saver = Saver<Pair<String, String>?, ArrayList<String>>(
-            save = { value ->
-                value?.let { pair -> arrayListOf(pair.first, pair.second) }
-                    ?: arrayListOf()
+    var pendingCamera: Pair<String, String>? by rememberSaveable(
+        saver = Saver<Pair<String, String>?, String>(
+            save = { value: Pair<String, String>? ->
+                value?.let { pair -> pair.first + "\u0001" + pair.second } ?: ""
             },
-            restore = { saved ->
-                if (saved.size == 2) saved[0] to saved[1] else null
+            restore = { saved: String ->
+                if (saved.isEmpty()) null
+                else saved.substringBefore("\u0001") to saved.substringAfter("\u0001", "")
             },
         ),
     ) { mutableStateOf<Pair<String, String>?>(null) }
