@@ -1,5 +1,6 @@
 package com.cognara.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -12,6 +13,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,14 +69,21 @@ private enum class Tab(val label: String, val icon: String) {
 }
 
 @Composable
-fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
+fun CognaraApp(
+    viewModel: CognaraViewModel = viewModel(),
+    sharedText: String? = null,
+    onSharedTextConsumed: () -> Unit = {},
+) {
     val settings by viewModel.settings.collectAsState()
+    val settingsLoaded by viewModel.settingsLoaded.collectAsState()
     val courses by viewModel.courses.collectAsState()
     val message by viewModel.message.collectAsState()
     val exportProgress by viewModel.exportProgress.collectAsState()
 
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var openCourseId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Scene to open at (wrong-question retry); -1 = resume progress.
+    var openSceneIndex by rememberSaveable { mutableIntStateOf(-1) }
     var createTopic by rememberSaveable { mutableStateOf("") }
     var createEntry by rememberSaveable { mutableStateOf("") }
     var createPrefillKey by rememberSaveable { mutableIntStateOf(0) }
@@ -88,6 +96,29 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
         createEntry = entry
         createPrefillKey++
         tab = Tab.CREATE
+    }
+
+    // Shared-in text becomes a create topic exactly once.
+    LaunchedEffect(sharedText) {
+        val topic = sharedText?.trim().orEmpty()
+        if (topic.isNotEmpty()) {
+            openCourseId = null
+            openSceneIndex = -1
+            goCreate(topic.take(2000), "")
+            onSharedTextConsumed()
+        }
+    }
+
+    // System back: close the open course first, then fall back to the
+    // home tab from any other tab; on home the system default (exit)
+    // applies. Inner sub-pages (knowledge inside create/review, the
+    // classroom drawer) register their own handlers closer to the leaf.
+    BackHandler(enabled = openCourseId != null) {
+        openCourseId = null
+        openSceneIndex = -1
+    }
+    BackHandler(enabled = openCourseId == null && tab != Tab.HOME) {
+        tab = Tab.HOME
     }
 
     LaunchedEffect(message) {
@@ -112,6 +143,24 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
             delay(2000)
             if (openCourseId == id) openCourseId = null
         }
+    }
+
+    if (!settingsLoaded) {
+        // Cold start: settings (theme mode / preset) have not arrived
+        // yet. Rendering the real UI now would flash the default light
+        // theme and then jump; show a neutral placeholder keyed to the
+        // system dark mode instead until the first settings emission.
+        val systemDark = isSystemInDarkTheme()
+        Box(
+            Modifier.fillMaxSize()
+                .background(if (systemDark) Color(0xFF0C1320) else Color(0xFFF4F7FC)),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                color = if (systemDark) Color(0xFF7DA6FF) else Color(0xFF1B56D6),
+            )
+        }
+        return
     }
 
     CognaraTheme(settings.themeMode, settings.themePresetId) {
@@ -140,12 +189,19 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                             openCourse != null -> ClassroomScreen(
                                 course = openCourse,
                                 viewModel = viewModel,
-                                onBack = { openCourseId = null },
+                                onBack = {
+                                    openCourseId = null
+                                    openSceneIndex = -1
+                                },
+                                initialSceneIndex = openSceneIndex,
                             )
                             target.tab == Tab.HOME -> CoursesScreen(
                                 viewModel = viewModel,
                                 onOpenProfiles = { tab = Tab.ME },
-                                onOpenCourse = { openCourseId = it.id },
+                                onOpenCourse = {
+                                    openSceneIndex = -1
+                                    openCourseId = it.id
+                                },
                                 onCreate = { goCreate("", "") },
                                 onCreateWithTopic = { topic -> goCreate(topic, "") },
                                 onCreateEntry = { entry -> goCreate("", entry) },
@@ -153,18 +209,27 @@ fun CognaraApp(viewModel: CognaraViewModel = viewModel()) {
                             )
                             target.tab == Tab.GROWTH -> ReviewScreen(
                                 viewModel = viewModel,
-                                onOpenCourse = { openCourseId = it.id },
+                                onOpenCourse = {
+                                    openSceneIndex = -1
+                                    openCourseId = it.id
+                                },
+                                onOpenCourseAtScene = { course, sceneIndex ->
+                                    openSceneIndex = sceneIndex
+                                    openCourseId = course.id
+                                },
                                 onOpenKnowledge = { tab = Tab.LIBRARY },
                             )
                             target.tab == Tab.CREATE -> CreateScreen(
                                 viewModel = viewModel,
                                 onOpenCourse = { course: Course ->
+                                    openSceneIndex = -1
                                     openCourseId = course.id
                                 },
                                 onGoSettings = { tab = Tab.ME },
                                 initialTopic = createTopic,
                                 initialEntry = createEntry,
                                 prefillKey = createPrefillKey,
+                                onEntryConsumed = { createEntry = "" },
                             )
                             target.tab == Tab.LIBRARY -> KnowledgeScreen(
                                 viewModel = viewModel,
@@ -248,8 +313,11 @@ private fun AtelierDock(current: Tab, onSelect: (Tab) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .background(t.paper)
+            // No imePadding here: the window already resizes for the
+            // keyboard (adjustResize), so padding the dock by the IME
+            // inset again double-counted it and floated the dock above
+            // the keyboard with a gap. Navigation-bar padding stays.
             .navigationBarsPadding()
-            .imePadding()
             .padding(horizontal = 18.dp, vertical = 10.dp),
     ) {
         Row(

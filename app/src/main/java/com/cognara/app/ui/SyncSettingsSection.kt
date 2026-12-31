@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +22,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.cognara.app.net.ConnectionTestResult
@@ -93,6 +98,14 @@ fun SyncSettingsContent(
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
     val configured = config.isConfigured && hasPassword
     val syncing = syncProgress != null
+    var showClearConfirm by remember { mutableStateOf(false) }
+    // Unsaved edits: syncing now would silently use the old saved
+    // config, not what is on screen. Block it until saved.
+    val dirty = serverUrl.trim() != config.serverUrl ||
+        username.trim() != config.username ||
+        remoteDir.trim() != config.remoteDir ||
+        autoSync != config.autoSync ||
+        passwordInput.isNotEmpty()
 
     fun editedConfig(): SyncConfig = SyncConfig(
         serverUrl = serverUrl.trim(),
@@ -125,6 +138,10 @@ fun SyncSettingsContent(
             label = { Text("WebDAV 服务器地址") },
             placeholder = { Text("https://dav.example.com/dav") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                imeAction = ImeAction.Next,
+            ),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -147,6 +164,10 @@ fun SyncSettingsContent(
                 )
             },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Next,
+            ),
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -198,11 +219,19 @@ fun SyncSettingsContent(
                 },
             )
         }
+        if (configured && dirty) {
+            Text(
+                "同步配置有未保存的修改：先点「保存同步配置」，再立即同步，" +
+                    "否则同步用的还是旧配置。",
+                style = AtelierTheme.text.bodySmall,
+                color = AtelierTheme.colors.error,
+            )
+        }
         if (configured) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = onSyncNow,
-                    enabled = !syncing,
+                    enabled = !syncing && !dirty,
                     modifier = Modifier.weight(1f),
                 ) {
                     if (syncing) {
@@ -229,7 +258,7 @@ fun SyncSettingsContent(
                     ) { Text("取消同步") }
                 } else {
                     OutlinedButton(
-                        onClick = onClear,
+                        onClick = { showClearConfirm = true },
                         modifier = Modifier.weight(1f),
                     ) { Text("退出同步") }
                 }
@@ -270,6 +299,29 @@ fun SyncSettingsContent(
                 }
             }
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("退出 WebDAV 同步") },
+            text = {
+                Text(
+                    "确定退出同步吗？本机课程、档案与知识库不会删除，" +
+                        "远程服务器上的文件也不会删除；只是这台设备回到本地模式，" +
+                        "之后的新改动不会再同步出去。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showClearConfirm = false
+                    onClear()
+                }) { Text("退出同步") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            },
+        )
     }
 
     SettingsSection("音视频转写", "wave") {

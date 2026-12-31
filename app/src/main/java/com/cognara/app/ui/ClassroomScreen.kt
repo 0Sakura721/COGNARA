@@ -1,6 +1,7 @@
 package com.cognara.app.ui
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.fadeIn
@@ -86,6 +87,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -97,6 +99,7 @@ import com.cognara.app.engine.ActionEngine
 import com.cognara.app.engine.ClassroomAction
 import com.cognara.app.engine.Playback
 import com.cognara.app.engine.PlaybackState
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.sin
@@ -107,6 +110,7 @@ fun ClassroomScreen(
     course: Course,
     viewModel: CognaraViewModel,
     onBack: () -> Unit,
+    initialSceneIndex: Int = -1,
 ) {
     val settings by viewModel.settings.collectAsState()
     val discussion by viewModel.discussion.collectAsState()
@@ -122,12 +126,32 @@ fun ClassroomScreen(
     // Scene index survives rotation via saveable mirror; playback itself
     // is a plain data class (not saveable without a custom saver).
     var savedSceneIndex by rememberSaveable(course.id) {
-        mutableIntStateOf(course.progressScene.coerceIn(0, maxOf(course.scenes.size - 1, 0)))
+        // A wrong-question retry opens straight at that scene; normal
+        // entry resumes at the saved progress point.
+        val start = if (initialSceneIndex >= 0) initialSceneIndex else course.progressScene
+        mutableIntStateOf(start.coerceIn(0, maxOf(course.scenes.size - 1, 0)))
     }
     var playback by remember(course.id) {
         mutableStateOf(PlaybackState(sceneIndex = savedSceneIndex))
     }
+    var anchorSceneId by remember(course.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(playback.sceneIndex) { savedSceneIndex = playback.sceneIndex }
+    LaunchedEffect(currentCourse.scenes.map { it.id }) {
+        val anchor = anchorSceneId ?: return@LaunchedEffect
+        anchorSceneId = null
+        if (playback.finished) return@LaunchedEffect
+        val index = currentCourse.scenes.indexOfFirst { it.id == anchor }
+        val target = if (index >= 0) {
+            index
+        } else {
+            // The anchored (current) scene itself was deleted: stay at
+            // the same position, clamped to the new last scene.
+            playback.sceneIndex.coerceIn(0, maxOf(currentCourse.scenes.size - 1, 0))
+        }
+        if (target != playback.sceneIndex) {
+            playback = playback.copy(sceneIndex = target)
+        }
+    }
     var showBoard by remember(course.id) { mutableStateOf(false) }
     var showAsk by rememberSaveable { mutableStateOf(false) }
     var askText by rememberSaveable { mutableStateOf("") }
@@ -140,6 +164,11 @@ fun ClassroomScreen(
     var voiceAskHint by rememberSaveable { mutableStateOf(false) }
     var lastSpokenAnswer by rememberSaveable { mutableStateOf("") }
     var showEditor by remember { mutableStateOf(false) }
+    var deleteSceneTarget by remember { mutableStateOf<Scene?>(null) }
+    var showZipConfirm by remember { mutableStateOf(false) }
+    // anchorSceneId (declared above) captures the current scene before
+    // a directory delete/move so playback re-anchors to the same scene
+    // id afterwards instead of drifting to the old index.
     var quizSummary by remember(course.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     var speedOverride by remember(course.id) { mutableStateOf<Float?>(null) }
     var subtitleOverride by remember(course.id) { mutableStateOf<Boolean?>(null) }
@@ -149,6 +178,8 @@ fun ClassroomScreen(
     val immersive = immersiveOverride ?: settings.immersive
 
     val tts = rememberTeacherTts(settings.ttsRate * speed, settings.ttsPitch)
+    val ttsSpeaking by tts.speaking.collectAsState()
+    val ttsChineseAvailable by tts.chineseVoiceAvailable.collectAsState()
     val scene = currentCourse.scenes.getOrNull(playback.sceneIndex)
     val actions = remember(scene?.id, scene?.actions, scene?.narration, scene?.whiteboard, scene?.bullets) {
         scene?.let { ActionEngine.actionsFor(it) } ?: emptyList()
@@ -222,14 +253,20 @@ fun ClassroomScreen(
         // study seconds still batch (recordStudy adds them as given).
         viewModel.recordStudy(latestCourse, seconds, latestIndex, completed)
     }
+    val hostActivity = context as? Activity
     DisposableEffect(course.id) {
         onDispose {
             val seconds = (System.currentTimeMillis() - sceneEnteredAt) / 1000
             viewModel.recordStudy(latestCourse, seconds, latestIndex, latestFinished)
             // Discussion/ask state is VM-global; do not leak it into the
-            // next course's classroom.
-            viewModel.clearDiscussion()
-            viewModel.clearAsk()
+            // next course's classroom. A configuration change (rotation)
+            // also disposes this composition, though: the learner is
+            // still in the same classroom, so an in-flight question or
+            // discussion must survive it. Only clear on a real exit.
+            if (hostActivity?.isChangingConfigurations != true) {
+                viewModel.clearDiscussion()
+                viewModel.clearAsk()
+            }
         }
     }
 
@@ -322,10 +359,21 @@ fun ClassroomScreen(
         showAsk = true
     }
 
+    /** Opening the scene editor pauses playback and silences TTS. */
+    fun openEditor() {
+        if (scene == null) return
+        playback = playback.copy(playing = false)
+        tts.stop()
+        showEditor = true
+    }
+
     // Action sequencer: speak / board / spotlight / laser / pause / ask,
     // executed in ActionEngine order. Pausing or skipping cancels the
     // current delay because the effect keys change.
-    LaunchedEffect(playback.playing, playback.sceneIndex, actionIndex, speed, scene?.id) {
+    // Speed is deliberately not an effect key: changing it mid-action
+    // must not restart (and re-speak) the current action. The new
+    // speed is picked up from the next action onward.
+    LaunchedEffect(playback.playing, playback.sceneIndex, actionIndex, scene?.id) {
         if (!playback.playing || scene == null || playback.finished) return@LaunchedEffect
         val action = actions.getOrNull(actionIndex)
         if (action == null) {
@@ -434,6 +482,9 @@ fun ClassroomScreen(
     }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -515,28 +566,23 @@ fun ClassroomScreen(
                         ) {
                             IconAction("edit", "编辑场景") {
                                 jumpTo(index)
-                                showEditor = true
+                                openEditor()
                                 scope.launch { drawerState.close() }
                             }
                             if (index > 0) {
                                 IconAction("up", "上移场景") {
+                                    anchorSceneId = scene?.id
                                     viewModel.moveScene(currentCourse, s.id, -1)
                                 }
                             }
                             if (index < currentCourse.scenes.size - 1) {
                                 IconAction("down", "下移场景") {
+                                    anchorSceneId = scene?.id
                                     viewModel.moveScene(currentCourse, s.id, 1)
                                 }
                             }
                             IconAction("trash", "删除场景") {
-                                viewModel.deleteScene(currentCourse, s.id)
-                                if (playback.sceneIndex >= currentCourse.scenes.size - 1 &&
-                                    playback.sceneIndex > 0
-                                ) {
-                                    playback = playback.copy(
-                                        sceneIndex = playback.sceneIndex - 1,
-                                    )
-                                }
+                                deleteSceneTarget = s
                             }
                         }
                     }
@@ -578,13 +624,13 @@ fun ClassroomScreen(
                         color = AtelierTheme.colors.onSurfaceVariant,
                     )
                 }
-                IconAction("edit", "编辑当前场景") { if (scene != null) showEditor = true }
+                IconAction("edit", "编辑当前场景") { openEditor() }
                 IconAction("list", "目录") { scope.launch { drawerState.open() } }
                 IconAction("expand", "沉浸全屏", active = immersive) {
                     immersiveOverride = !immersive
                 }
                 IconAction("share", "导出 ZIP 课程包") {
-                    exportCourseZip(context, scope, viewModel, currentCourse)
+                    showZipConfirm = true
                 }
             }
             LinearProgressIndicator(
@@ -671,7 +717,7 @@ fun ClassroomScreen(
                             TeacherCard(
                                 teacherName = settings.teacherName,
                                 narration = scene.narration,
-                                playing = playback.playing,
+                                playing = ttsSpeaking,
                                 onSpeak = { tts.speak(scene.narration) },
                                 ttsEnabled = settings.ttsEnabled,
                             )
@@ -716,10 +762,21 @@ fun ClassroomScreen(
                             TeacherCard(
                                 teacherName = settings.teacherName,
                                 narration = scene.narration,
-                                playing = playback.playing,
+                                playing = ttsSpeaking,
                                 onSpeak = { tts.speak(scene.narration) },
                                 ttsEnabled = settings.ttsEnabled,
                             )
+                            // Portrait gets the same action cards as the
+                            // landscape side panel.
+                            stageZoom?.let { zoom ->
+                                ActionZoomCard(
+                                    zoom,
+                                    scene.bullets.getOrNull(zoom.bulletIndex) ?: zoom.text,
+                                )
+                            }
+                            stageAnnotate?.let { ActionAnnotateCard(it) }
+                            stagePoll?.let { ActionPollCard(it) }
+                            stageTimer?.let { ActionTimerCard(it) }
                             if (settings.classmatesEnabled) {
                                 DiscussionPanel(
                                     discussion = discussion,
@@ -741,6 +798,16 @@ fun ClassroomScreen(
                     teacherName = settings.teacherName,
                     text = subtitleText,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+
+            if (settings.ttsEnabled && ttsChineseAvailable == false) {
+                Text(
+                    "这台设备没有可用的中文语音，老师朗读已降级为只看字幕；" +
+                        "可在系统设置里安装中文语音包后重试。",
+                    style = AtelierTheme.text.bodySmall,
+                    color = AtelierTheme.colors.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
 
@@ -777,6 +844,52 @@ fun ClassroomScreen(
                 modifier = Modifier.navigationBarsPadding(),
             )
         }
+    }
+
+    deleteSceneTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteSceneTarget = null },
+            title = { Text("删除场景") },
+            text = {
+                Text(
+                    "确定删除场景「${target.title}」吗？删除后不能恢复，" +
+                        "课堂会停留在当前场景（删的正是当前场景时停在同一位置）。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    anchorSceneId = scene?.id
+                    viewModel.deleteScene(currentCourse, target.id)
+                    deleteSceneTarget = null
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteSceneTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showZipConfirm) {
+        AlertDialog(
+            onDismissRequest = { showZipConfirm = false },
+            title = { Text("导出 ZIP 课程包") },
+            text = {
+                Text(
+                    "课程包只包含本课内容（场景、要点与讲解稿），" +
+                        "不包含知识库材料和作答记录。分享前请确认课程内容可以外发；" +
+                        "要带材料与记录请用「课堂 ZIP」。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showZipConfirm = false
+                    exportCourseZip(context, scope, viewModel, currentCourse)
+                }) { Text("导出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showZipConfirm = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showEditor && scene != null) {
@@ -827,6 +940,9 @@ fun ClassroomScreen(
                 askText.trim()
             }
             if (text.isNotBlank() && !askBusy) {
+                // Clear immediately so a second tap cannot resubmit the
+                // same question while the teacher is answering.
+                askText = ""
                 viewModel.askTeacher(currentCourse, scene, text)
             }
         }
@@ -837,7 +953,11 @@ fun ClassroomScreen(
             },
             text = {
                 val tokens = cognaraTokens()
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     teacherQuestion?.let { question ->
                         Card(
                             colors = CardDefaults.cardColors(
@@ -923,6 +1043,7 @@ fun ClassroomScreen(
                                     } else {
                                         combined
                                     }
+                                    askText = ""
                                     viewModel.askTeacher(currentCourse, scene, text)
                                 }
                             },
@@ -1061,9 +1182,13 @@ internal fun PlaybackBar(
             AtelierIconButton(if (toolsOpen) "down" else "sliders", "播放工具", { toolsOpen = !toolsOpen }, active = toolsOpen)
             Spacer(Modifier.width(4.dp))
             AtelierIconButton("prev", "上一页", onPrev)
-            Box(
+                Box(
                 Modifier.size(52.dp).clip(CircleShape).background(t.accent)
-                    .semantics { contentDescription = if (playing) "暂停播放" else "播放" }
+                    .semantics {
+                        contentDescription = if (playing) "暂停播放" else "播放"
+                        role = Role.Button
+                        selected = playing
+                    }
                     .clickable { onTogglePlay() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1073,17 +1198,24 @@ internal fun PlaybackBar(
             AtelierIconButton("skip", "跳过当前动作", onSkip)
             Spacer(Modifier.weight(1f))
             Box(
-                Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(t.card)
-                    .border(1.dp, t.hairline, RoundedCornerShape(22.dp))
-                    .clickable { onSpeed() }.padding(horizontal = 10.dp),
+                Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(t.card)
+                    .border(1.dp, t.hairline, RoundedCornerShape(24.dp))
+                    .semantics {
+                        contentDescription = "播放速度，当前 ${speed} 倍，点按切换"
+                        role = Role.Button
+                    }
+                    .clickable { onSpeed() }.padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("${speed}x", style = AtelierTheme.text.labelLarge, color = t.ink)
             }
             Spacer(Modifier.width(6.dp))
             Row(
-                Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(t.accentSoft)
-                    .semantics { contentDescription = "举手提问" }
+                Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(t.accentSoft)
+                    .semantics {
+                        contentDescription = "举手提问"
+                        role = Role.Button
+                    }
                     .clickable { onAsk() }.padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1105,10 +1237,14 @@ private fun PlaybackToolChip(
 ) {
     val t = cognaraTokens()
     Row(
-        modifier = Modifier.height(44.dp).clip(RoundedCornerShape(22.dp))
+        modifier = Modifier.height(48.dp).clip(RoundedCornerShape(24.dp))
             .background(if (active) t.accentSoft else t.card)
-            .border(1.dp, t.hairline, RoundedCornerShape(22.dp))
-            .semantics { contentDescription = description }
+            .border(1.dp, t.hairline, RoundedCornerShape(24.dp))
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+                selected = active
+            }
             .clickable { onClick() }.padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1269,11 +1405,9 @@ internal fun TeacherCard(
     ttsEnabled: Boolean,
 ) {
     if (narration.isBlank()) return
-    var speakingTap by remember(teacherName, narration) { mutableStateOf(false) }
-    LaunchedEffect(speakingTap) {
-        if (speakingTap) { delay(4000); speakingTap = false }
-    }
-    val speaking = playing || speakingTap
+    // [playing] is the real TTS speaking state (utterance callbacks),
+    // not a timed guess after a tap.
+    val speaking = playing
     val t = cognaraTokens()
     PaperCard(containerColor = t.paper) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1289,7 +1423,7 @@ internal fun TeacherCard(
                     Text(teacherName, style = AtelierTheme.text.titleSmall, color = t.ink)
                     Text(if (speaking) "正在讲解" else "讲解稿", style = AtelierTheme.text.bodySmall, color = t.softInk)
                 }
-                if (ttsEnabled) IconAction("voice", "朗读讲解") { speakingTap = true; onSpeak() }
+                if (ttsEnabled) IconAction("voice", "朗读讲解") { onSpeak() }
             }
             Text(narration, style = AtelierTheme.text.bodyLarge, color = t.ink)
         }
@@ -1332,13 +1466,23 @@ internal fun Whiteboard(
     val accent = AtelierTheme.colors.secondary
     val primary = AtelierTheme.colors.primary
 
-    val transition = rememberInfiniteTransition(label = "laser")
-    val laserPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
-        label = "laserPhase",
-    )
+    // The infinite laser animation only runs while the laser is on;
+    // otherwise it would keep the frame clock busy for nothing.
+    val laserPhase = if (laserEnabled) {
+        val transition = rememberInfiniteTransition(label = "laser")
+        val phase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                tween(2600, easing = LinearEasing),
+                RepeatMode.Restart,
+            ),
+            label = "laserPhase",
+        )
+        phase
+    } else {
+        0f
+    }
 
     Card(colors = CardDefaults.cardColors(containerColor = boardBg)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1597,12 +1741,57 @@ internal fun FinishedSummary(
 }
 
 fun shareText(context: android.content.Context, title: String, text: String) {
-    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(android.content.Intent.EXTRA_SUBJECT, title)
-        putExtra(android.content.Intent.EXTRA_TEXT, text)
+    // Large text in EXTRA_TEXT can exceed the binder transaction limit
+    // and crash with TransactionTooLargeException; share it as a file
+    // instead. Everything is runCatching-guarded with a truncated-text
+    // fallback so sharing never takes the app down.
+    val appContext = context.applicationContext
+    val sharedAsFile = if (text.length > 50_000) {
+        runCatching {
+            val dir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, safeFileName(title) + ".txt")
+            file.writeText(text)
+            val uri = FileProvider.getUriForFile(
+                appContext,
+                appContext.packageName + ".fileprovider",
+                file,
+            )
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(
+                android.content.Intent.createChooser(intent, "分享").apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+            true
+        }.getOrDefault(false)
+    } else {
+        false
     }
-    context.startActivity(android.content.Intent.createChooser(intent, "分享"))
+    if (!sharedAsFile) {
+        runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+                putExtra(android.content.Intent.EXTRA_TEXT, text.take(50_000))
+                if (context !is Activity) {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(
+                android.content.Intent.createChooser(intent, "分享").apply {
+                    if (context !is Activity) {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                },
+            )
+        }
+    }
 }
 
 

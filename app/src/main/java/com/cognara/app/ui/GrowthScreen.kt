@@ -1,5 +1,6 @@
 package com.cognara.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +49,7 @@ fun ReviewScreen(
     viewModel: CognaraViewModel,
     onOpenCourse: (Course) -> Unit,
     onOpenKnowledge: () -> Unit = {},
+    onOpenCourseAtScene: (Course, Int) -> Unit = { course, _ -> onOpenCourse(course) },
 ) {
     val t = cognaraTokens()
     val attempts by viewModel.attempts.collectAsState()
@@ -54,8 +58,10 @@ fun ReviewScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showKnowledge by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     if (showKnowledge) {
+        BackHandler { showKnowledge = false }
         KnowledgeScreen(viewModel = viewModel, onBack = { showKnowledge = false })
         return
     }
@@ -219,7 +225,28 @@ fun ReviewScreen(
         items(wrongBook, key = { "wrong-" + it.id }) { attempt ->
             val course = courses.firstOrNull { it.id == attempt.courseId }
             Box(Modifier.padding(horizontal = 20.dp)) {
-                PaperCard(onClick = if (course != null) ({ onOpenCourse(course) }) else null) {
+                PaperCard(
+                    onClick = if (course != null) {
+                        {
+                            // Land on the wrong-question scene itself,
+                            // not wherever the course left off. Attempts
+                            // record the scene title, so match by title.
+                            val sceneIndex = course.scenes.indexOfFirst {
+                                it.title == attempt.sceneTitle
+                            }
+                            if (sceneIndex >= 0) {
+                                onOpenCourseAtScene(course, sceneIndex)
+                            } else {
+                                viewModel.showMessage(
+                                    "错题场景「${attempt.sceneTitle}」已不在这门课里，先打开课程看看",
+                                )
+                                onOpenCourse(course)
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                ) {
                     Row(
                         Modifier.fillMaxWidth().padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -309,7 +336,7 @@ fun ReviewScreen(
             ) {
                 Text("作答记录", style = AtelierTheme.text.titleLarge, color = t.ink, modifier = Modifier.weight(1f))
                 if (attempts.isNotEmpty()) {
-                    TextButton(onClick = { viewModel.clearAttempts() }) { Text("清空") }
+                    TextButton(onClick = { showClearConfirm = true }) { Text("清空") }
                 }
             }
         }
@@ -364,6 +391,28 @@ fun ReviewScreen(
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("清空作答记录") },
+            text = {
+                Text(
+                    "确定清空当前档案的全部 ${attempts.size} 条作答记录吗？" +
+                        "错题本和正确率统计会一起清掉，此操作不可恢复。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showClearConfirm = false
+                    viewModel.clearAttempts()
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            },
+        )
     }
 }
 

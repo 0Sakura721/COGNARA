@@ -20,7 +20,9 @@ import androidx.compose.ui.unit.dp
 import com.cognara.app.agent.SampleCourse
 import com.cognara.app.data.Course
 import com.cognara.app.data.Scene
+import com.cognara.app.data.KnowledgeDoc
 import com.cognara.app.data.SceneType
+import com.cognara.app.engine.ClassroomAction
 import com.cognara.app.sync.SyncConfig
 import com.cognara.app.sync.SyncLogEntry
 import com.cognara.app.sync.SyncStatus
@@ -262,6 +264,49 @@ fun PreviewSyncSettingsLight() = CognaraTheme("LIGHT") {
             onCancelSync = {},
             onClear = {},
             onTranscribeModelSave = {},
+        )
+    }
+}
+
+@Preview(name = "课堂动作卡-浅色", showBackground = true, widthDp = 411, heightDp = 900)
+@Composable
+fun PreviewActionCardsLight() = CognaraTheme("LIGHT") {
+    Column(
+        Modifier.fillMaxSize().background(cognaraTokens().paper)
+            .verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ActionZoomCard(
+            ClassroomAction.Zoom(0, 1.6f, 0.5f, 0.4f, "顶点坐标"),
+            "顶点坐标 (-b/2a, (4ac-b²)/4a)",
+        )
+        ActionAnnotateCard(ClassroomAction.Annotate(1, "注意符号", "wave"))
+        ActionPollCard(
+            ClassroomAction.Poll("开口方向由谁决定？", listOf("a 的符号", "b 的符号", "c 的符号")),
+        )
+        ActionTimerCard(ClassroomAction.Timer(60, "思考时间"))
+    }
+}
+
+@Preview(name = "知识库引用选择器-深色", showBackground = true, widthDp = 411, heightDp = 800)
+@Composable
+fun PreviewKnowledgePickerDark() = CognaraTheme("DARK") {
+    Column(
+        Modifier.fillMaxSize().background(cognaraTokens().paper).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        KnowledgePicker(
+            docs = (1..8).map { index ->
+                KnowledgeDoc(
+                    id = "doc-$index",
+                    title = "资料 $index：二次函数讲义",
+                    folder = if (index % 2 == 0) "数学" else "默认文件夹",
+                    content = "讲义正文示例，包含顶点式与配方法。",
+                )
+            },
+            selectedIds = setOf("doc-2"),
+            onToggle = {},
+            onOpenKnowledge = {},
         )
     }
 }

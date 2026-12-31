@@ -230,7 +230,10 @@ fun WorkbenchPanel(
 
     fun send(text: String) {
         val clean = text.trim()
-        if (clean.isEmpty() || busy) return
+        // While a generation is running the VM would drop the message;
+        // refuse here too so the typed text is never cleared into the
+        // void (callers clear the input right after send()).
+        if (clean.isEmpty() || busy || generating) return
         val command = editCourse?.let { WorkbenchCommands.parse(clean, it.scenes.size) }
         if (command != null) {
             executeEdit(command)
@@ -347,7 +350,7 @@ fun WorkbenchPanel(
 
             if (messages.isEmpty()) {
                 item(key = "welcome") {
-                    WorkbenchWelcome(onPick = { if (!busy) send(it) })
+                    WorkbenchWelcome(onPick = { if (!busy && !generating) send(it) })
                 }
             }
 
@@ -389,7 +392,15 @@ fun WorkbenchPanel(
                 item(key = "log") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { showLog = !showLog },
+                            modifier = Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    contentDescription =
+                                        if (showLog) "收起工作记录" else "展开工作记录"
+                                    role = Role.Button
+                                    selected = showLog
+                                }
+                                .clickable { showLog = !showLog },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             CognaraIcon("list", size = 15.dp, tint = t.softInk)
@@ -438,7 +449,14 @@ fun WorkbenchPanel(
                             .clip(RoundedCornerShape(50))
                             .background(t.card)
                             .border(1.dp, t.hairline, RoundedCornerShape(50))
-                            .clickable(enabled = !busy) { onUseTopic(lastUser) }
+                            .heightIn(min = 48.dp)
+                            .semantics {
+                                contentDescription = "用上面的需求去经典模式生成大纲"
+                                role = Role.Button
+                            }
+                            .clickable(enabled = !busy && !generating) {
+                                onUseTopic(lastUser)
+                            }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
@@ -476,7 +494,7 @@ fun WorkbenchPanel(
                     text = "摘要压缩",
                     icon = "compress",
                     onClick = { viewModel.compressWorkbenchContext() },
-                    enabled = !busy,
+                    enabled = !busy && !generating,
                     compact = true,
                     shape = AtelierButtonShape.Pill,
                 )
@@ -499,8 +517,15 @@ fun WorkbenchPanel(
                         val shape = RoundedCornerShape(50)
                         Row(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(shape)
                                 .background(t.accentSoft)
+                                .semantics {
+                                    contentDescription =
+                                        "已引用资料：${doc.title}，点按取消引用"
+                                    role = Role.Button
+                                    selected = true
+                                }
                                 .clickable {
                                     referencedDocIds = referencedDocIds - doc.id
                                     input = input.replace("@《${doc.title}》", "")
@@ -558,8 +583,15 @@ fun WorkbenchPanel(
                         color = t.accent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .clickable(enabled = !busy) { viewModel.compressWorkbenchContext() }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .heightIn(min = 48.dp)
+                            .semantics {
+                                contentDescription = "压缩上下文"
+                                role = Role.Button
+                            }
+                            .clickable(enabled = !busy && !generating) {
+                                viewModel.compressWorkbenchContext()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
                 ReasoningPill(settings = settings, onClick = { showReasoning = true })
@@ -604,12 +636,16 @@ fun WorkbenchPanel(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        if (busy) "这一轮结束前不能发送" else "换行自由，想好再发",
+                        when {
+                            busy -> "这一轮结束前不能发送"
+                            generating -> "正在生成中，等这一轮完成再发送（输入不会丢）"
+                            else -> "换行自由，想好再发"
+                        },
                         style = AtelierTheme.text.bodySmall,
                         color = t.softInk,
                         modifier = Modifier.weight(1f),
                     )
-                    val sendEnabled = input.isNotBlank() && !busy
+                    val sendEnabled = input.isNotBlank() && !busy && !generating
                     AtelierIconButton(
                         icon = "send",
                         label = "发送",
@@ -638,8 +674,8 @@ fun WorkbenchPanel(
                 ).forEach { (label, suggestion) ->
                     AtelierSecondaryButton(
                         text = label,
-                        onClick = { if (!busy) send(suggestion) },
-                        enabled = !busy,
+                        onClick = { if (!busy && !generating) send(suggestion) },
+                        enabled = !busy && !generating,
                         compact = true,
                         shape = AtelierButtonShape.Pill,
                         modifier = Modifier.weight(1f),
@@ -933,8 +969,9 @@ private fun MentionPicker(
 }
 
 /**
- * While a generation is running: cancel it, or steer it with an extra
- * instruction. Shared by the classic flow and the workbench.
+ * While a generation is running: cancel it, or record an extra
+ * instruction for the NEXT generation (it does not change the round
+ * already running). Shared by the classic flow and the workbench.
  */
 @Composable
 fun GenerationControls(viewModel: CognaraViewModel) {
@@ -952,7 +989,7 @@ fun GenerationControls(viewModel: CognaraViewModel) {
             CircularProgressIndicator(Modifier.size(15.dp), color = t.accent, strokeWidth = 2.dp)
             Spacer(Modifier.width(9.dp))
             Text(
-                "正在生成，可以追加指令调整方向，或取消重来",
+                "正在生成。追加的指令不会改变这一轮，会在下一次生成时带上；也可以取消重来",
                 style = AtelierTheme.text.bodyMedium,
                 color = t.ink,
                 modifier = Modifier.weight(1f),
@@ -965,11 +1002,11 @@ fun GenerationControls(viewModel: CognaraViewModel) {
             AtelierTextField(
                 value = steerText,
                 onValueChange = { steerText = it },
-                placeholder = "追加指令，如：多加生活例子",
+                placeholder = "给下一次生成的指令，如：多加生活例子",
                 modifier = Modifier.weight(1f),
             )
             AtelierSecondaryButton(
-                text = "追加",
+                text = "记录指令",
                 onClick = {
                     if (steerText.isNotBlank()) {
                         viewModel.steerGeneration(steerText.trim())

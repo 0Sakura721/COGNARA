@@ -22,7 +22,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,11 +41,19 @@ fun SceneEditorDialog(
     onDismiss: () -> Unit,
 ) {
     val busy by viewModel.busy.collectAsState()
-    var title by rememberSaveable(scene.id) { mutableStateOf(scene.title) }
-    var body by rememberSaveable(scene.id) { mutableStateOf(scene.body) }
-    var bulletsText by rememberSaveable(scene.id) { mutableStateOf(scene.bullets.joinToString("\n")) }
-    var narration by rememberSaveable(scene.id) { mutableStateOf(scene.narration) }
-    var rewriteInstruction by rememberSaveable(scene.id) { mutableStateOf("") }
+    // Fields are keyed on the scene content itself (plain remember, not
+    // saveable): after an AI rewrite lands, the editor re-syncs to the
+    // rewritten scene instead of showing (and later saving back) the
+    // pre-rewrite draft; cancelling and reopening starts from the
+    // saved scene, so a discarded draft never resurrects. Typing does
+    // not change the scene, so in-progress edits are not reset.
+    var title by remember(scene.id, scene.title) { mutableStateOf(scene.title) }
+    var body by remember(scene.id, scene.body) { mutableStateOf(scene.body) }
+    var bulletsText by remember(scene.id, scene.bullets) {
+        mutableStateOf(scene.bullets.joinToString("\n"))
+    }
+    var narration by remember(scene.id, scene.narration) { mutableStateOf(scene.narration) }
+    var rewriteInstruction by remember(scene.id) { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -131,16 +138,21 @@ fun SceneEditorDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val updated = scene.copy(
-                    title = title.trim().ifBlank { scene.title },
-                    body = body,
-                    bullets = bulletsText.lines().map { it.trim() }.filter { it.isNotEmpty() },
-                    narration = narration,
-                )
-                viewModel.updateScene(course, updated)
-                onDismiss()
-            }) { Text("保存修改") }
+            Button(
+                // Saving mid-rewrite would race the rewrite landing.
+                enabled = busy == null,
+                onClick = {
+                    val updated = scene.copy(
+                        title = title.trim().ifBlank { scene.title },
+                        body = body,
+                        bullets = bulletsText.lines()
+                            .map { it.trim() }.filter { it.isNotEmpty() },
+                        narration = narration,
+                    )
+                    viewModel.updateScene(course, updated)
+                    onDismiss()
+                },
+            ) { Text("保存修改") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

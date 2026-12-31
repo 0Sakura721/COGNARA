@@ -50,6 +50,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,9 +63,7 @@ import com.cognara.app.data.Providers
 import com.cognara.app.data.TtsVoicePresets
 import com.cognara.app.engine.Exporter
 import com.cognara.app.net.ModelConfigValidator
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 全新「我的」设置中心：顶部分类标签切换，避免一整页无尽表单。
@@ -98,14 +99,9 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
     val importZipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val bytes = readUriBytes(context, uri)
-                if (bytes != null) viewModel.importCourseZip(bytes)
-                else viewModel.showMessage("导入失败：读不到文件内容")
-            }
-        }
+        if (uri != null) viewModel.importCourseFromUri(uri)
     }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -126,11 +122,18 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                 val selected = category == cat
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(50))
                         .background(if (selected) t.accent else t.card)
                         .border(1.dp, if (selected) t.accent else t.hairline, RoundedCornerShape(50))
+                        .semantics {
+                            contentDescription = "设置分类：$cat"
+                            role = Role.Tab
+                            this.selected = selected
+                        }
                         .clickable { category = cat }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         cat,
@@ -294,6 +297,10 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         onValueChange = { baseUrl = it },
                         label = "接口地址 Base URL",
                         placeholder = "https://api.deepseek.com",
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Next,
+                        ),
                         isError = baseUrlError != null && (showValidation || baseUrl.isNotBlank()),
                     )
                     if (baseUrlError != null && (showValidation || baseUrl.isNotBlank())) {
@@ -349,6 +356,10 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         placeholder = { Text("sk-…") },
                         leadingIcon = { CognaraIcon("key", size = 20.dp, tint = t.softInk) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                        ),
                         visualTransformation = PasswordVisualTransformation(),
                         shape = RoundedCornerShape(16.dp),
                         colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
@@ -556,18 +567,22 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
                         text = "备份当前档案全部课程 JSON（${courses.size} 门）",
                         icon = "download",
                         onClick = {
-                            scope.launch {
-                                val all = withContext(Dispatchers.Default) {
-                                    courses.joinToString("\n") { Exporter.toJson(it) }
-                                }
-                                shareText(context, "COGNARA 全部课程备份", all.ifBlank { "暂无课程" })
+                            viewModel.exportBytes(
+                                context,
+                                "全部课程备份",
+                                "COGNARA全部课程备份.json",
+                                "application/json",
+                            ) {
+                                courses.joinToString("\n") { Exporter.toJson(it) }
+                                    .ifBlank { "暂无课程" }
+                                    .toByteArray(Charsets.UTF_8)
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     AtelierSecondaryButton(
                         text = "清空当前档案作答记录",
-                        onClick = { viewModel.clearAttempts() },
+                        onClick = { showClearConfirm = true },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -576,12 +591,38 @@ fun SettingsScreen(viewModel: CognaraViewModel) {
         Spacer(Modifier.height(32.dp))
     }
 
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("清空作答记录") },
+            text = {
+                Text(
+                    "确定清空当前档案的全部作答记录吗？" +
+                        "错题本和正确率统计会一起清掉，此操作不可恢复。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showClearConfirm = false
+                    viewModel.clearAttempts()
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
     classroomZipTarget?.let { course ->
         AlertDialog(
             onDismissRequest = { classroomZipTarget = null },
             title = { Text("导出课堂 ZIP") },
             text = {
-                Text("完整包会包含课程内容、本课作答记录，以及当前档案知识库里的全部 ${docs.size} 份材料。分享前请确认材料里没有不想外发的内容。")
+                Text(
+                    "完整包会包含课程内容、本课作答记录，以及本课引用的 " +
+                        "${course.materialDocIds.size} 份知识库材料（不是全部 ${docs.size} 份资料）。" +
+                        "分享前请确认材料和记录里没有不想外发的内容。",
+                )
             },
             confirmButton = {
                 Button(onClick = {
@@ -603,7 +644,6 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
     val activeProfile by viewModel.activeProfile.collectAsState()
     val counts by viewModel.profileCounts.collectAsState()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var newProfileName by rememberSaveable { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<LearnerProfile?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -613,17 +653,7 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
     val importFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val bytes = readUriBytes(context, uri)
-                val text = bytes?.let { runCatching { it.decodeToString() }.getOrNull() }
-                if (text.isNullOrBlank()) {
-                    viewModel.showMessage("导入失败：读不到文件内容")
-                } else {
-                    viewModel.importCourseJson(text)
-                }
-            }
-        }
+        if (uri != null) viewModel.importCourseFromUri(uri)
     }
 
     SettingsSection("本地档案", "users", subtitle = "不同档案的课程、作答与知识库互相隔离") {
@@ -698,17 +728,14 @@ internal fun ProfileManagerSection(viewModel: CognaraViewModel) {
             text = "导出当前档案备份（课程 + 作答 + 知识库）",
             icon = "download",
             onClick = {
-                scope.launch {
-                    val profileName = activeProfile?.name ?: "默认档案"
-                    val bytes = withContext(Dispatchers.Default) {
-                        viewModel.activeProfileBackupText().toByteArray(Charsets.UTF_8)
-                    }
-                    shareExportFile(
-                        context,
-                        "COGNARA档案备份-" + safeFileName(profileName) + ".json",
-                        bytes,
-                        "application/json",
-                    )
+                val profileName = activeProfile?.name ?: "默认档案"
+                viewModel.exportBytes(
+                    context,
+                    "档案备份",
+                    "COGNARA档案备份-" + safeFileName(profileName) + ".json",
+                    "application/json",
+                ) {
+                    viewModel.activeProfileBackupText().toByteArray(Charsets.UTF_8)
                 }
             },
             modifier = Modifier.fillMaxWidth(),

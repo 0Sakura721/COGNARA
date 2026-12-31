@@ -1,6 +1,5 @@
 package com.cognara.app.ui
 
-import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -23,6 +22,7 @@ import com.cognara.app.data.DEFAULT_PROFILE_ID
 import com.cognara.app.data.GenerationChecklist
 import com.cognara.app.data.GenerationStep
 import com.cognara.app.data.KnowledgeDoc
+import com.cognara.app.data.newId
 import com.cognara.app.data.LearnerProfile
 import com.cognara.app.data.ProfileBackupCodec
 import com.cognara.app.data.ProfileLogic
@@ -35,6 +35,7 @@ import com.cognara.app.data.SceneType
 import com.cognara.app.data.SettingsStore
 import com.cognara.app.data.WorkbenchMessage
 import com.cognara.app.engine.ExportFiles
+import com.cognara.app.engine.OcrEngine
 import com.cognara.app.engine.Exporter
 import com.cognara.app.engine.VideoExport
 import com.cognara.app.engine.ZipExporter
@@ -111,6 +112,12 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
 
     val settings: StateFlow<AppSettings> = settingsStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+
+    // False until the first persisted settings emission lands. The UI
+    // shows a neutral placeholder meanwhile so a cold start does not
+    // flash the default theme before the user's theme arrives.
+    private val _settingsLoaded = MutableStateFlow(false)
+    val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
 
     // Unfiltered rows; everything the UI sees is scoped to the active
     // profile below, so profiles are fully isolated from each other.
@@ -250,6 +257,25 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     private var discussionJob: Job? = null
     private var exportJob: Job? = null
     private var exportToken = 0
+    // In-flight import / OCR keys: the same file, link or image must not
+    // be imported twice by a double tap, and the work runs in
+    // viewModelScope so switching tabs does not lose it.
+    private val importInFlight = mutableSetOf<String>()
+    private val ocrInFlight = mutableSetOf<String>()
+
+    private fun beginImport(key: String): Boolean {
+        synchronized(importInFlight) {
+            if (!importInFlight.add(key)) {
+                _message.value = "正在导入中，等它完成再试"
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun endImport(key: String) {
+        synchronized(importInFlight) { importInFlight.remove(key) }
+    }
     private var connectionJob: Job? = null
 
     // Monotonic tokens: a cancelled job unwinding late must not clear the
@@ -270,6 +296,10 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
 
 
     init {
+        viewModelScope.launch {
+            runCatching { settingsStore.settings.first() }
+            _settingsLoaded.value = true
+        }
         val usageHook: (Int, Int) -> Unit = { input, output ->
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { settingsStore.recordUsage(input, output) }
@@ -498,7 +528,10 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     /** Only the active profile's records are cleared. */
     fun clearAttempts() {
         val profileId = activeProfileId()
-        launchSave { repository.clearAttempts(profileId) }
+        launchSave {
+            repository.clearAttempts(profileId)
+            _message.value = "当前档案的作答记录已清空"
+        }
     }
 
     /** Resume point + accumulated study time; completion is sticky. */
@@ -580,10 +613,19 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
      * a new profile). Parsing runs off the main thread.
      */
     fun importCourseJson(text: String): Boolean {
+        val key = "json:" + text.hashCode()
+        if (!beginImport(key)) return false
         when {
-            CourseShareCode.isShareCode(text) -> importShareCode(text)
-            ProfileBackupCodec.isProfileBackup(text) -> importProfileBackup(text)
+            CourseShareCode.isShareCode(text) -> {
+                endImport(key)
+                importShareCode(text)
+            }
+            ProfileBackupCodec.isProfileBackup(text) -> {
+                endImport(key)
+                importProfileBackup(text)
+            }
             else -> viewModelScope.launch(Dispatchers.Default) {
+                try {
                 val course = Exporter.fromJson(text)
                 if (course == null) {
                     _message.value = "导入失败：不是有效的 COGNARA 课程 JSON / 分享码 / 档案备份"
@@ -602,6 +644,9 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                     )
                     _message.value = "已导入课程「${course.title}」到当前档案"
                 }
+                } finally {
+                    endImport(key)
+                }
             }
         }
         return true
@@ -609,8 +654,11 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Import a 课堂分享码 as an independent copy in the active profile. */
     fun importShareCode(text: String) {
+        val key = "share:" + text.hashCode()
+        if (!beginImport(key)) return
         val targetProfileId = activeProfileId()
         viewModelScope.launch(Dispatchers.Default) {
+            try {
             val decoded = CourseShareCode.decode(text)
             if (decoded == null) {
                 _message.value = "分享码无效或已损坏（可能粘贴时被截断），请重新复制完整分享码"
@@ -621,6 +669,9 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { repository.save(imported) }
                 _message.value = "已通过分享码导入课程「${imported.title}」到当前档案"
             }
+            } finally {
+                endImport(key)
+            }
         }
     }
 
@@ -629,7 +680,10 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
      * overwritten), then switch to it.
      */
     fun importProfileBackup(text: String) {
+        val key = "backup:" + text.hashCode()
+        if (!beginImport(key)) return
         viewModelScope.launch(Dispatchers.Default) {
+            try {
             val backup = ProfileBackupCodec.decode(text)
             if (backup == null) {
                 _message.value = "档案备份无效：不是有效的 COGNARA 档案备份文件"
@@ -667,6 +721,9 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
             _message.value = "已导入档案「${profile.name}」：" +
                 "${remapped.courses.size} 门课程、${remapped.attempts.size} 条作答、" +
                 "${remapped.docs.size} 份资料，并已切换过去"
+            } finally {
+                endImport(key)
+            }
         }
     }
 
@@ -688,7 +745,10 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun importCourseZip(bytes: ByteArray): Boolean {
+        val key = "zip:" + bytes.size + ":" + bytes.contentHashCode()
+        if (!beginImport(key)) return false
         viewModelScope.launch(Dispatchers.Default) {
+            try {
             val course = ZipExporter.import(bytes)
             if (course == null) {
                 _message.value = "导入失败：压缩包里没有有效的 course.json"
@@ -705,8 +765,30 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 _message.value = "已导入课程「${course.title}」到当前档案"
             }
+            } finally {
+                endImport(key)
+            }
         }
         return true
+    }
+
+    /** Read a picked course file (zip / json / share code) in the VM so
+     *  switching tabs mid-read does not lose the import. */
+    fun importCourseFromUri(uri: Uri) {
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val name = readUriName(appContext, uri)
+            val bytes = readUriBytes(appContext, uri)
+            when {
+                bytes == null -> _message.value = "导入失败：读不到文件内容"
+                name.endsWith(".zip", ignoreCase = true) -> importCourseZip(bytes)
+                else -> {
+                    val text = runCatching { bytes.decodeToString() }.getOrNull()
+                    if (text != null) importCourseJson(text)
+                    else _message.value = "导入失败：不是有效的课程文件"
+                }
+            }
+        }
     }
 
     /* ---------------- knowledge base ---------------- */
@@ -728,29 +810,48 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
      * [notify] false when the caller already reports the outcome itself
      * (create page), so this async message cannot overwrite the caller's.
      */
-    fun importMaterial(name: String, bytes: ByteArray, folder: String, notify: Boolean = true) {
+    fun importMaterial(
+        name: String,
+        bytes: ByteArray,
+        folder: String,
+        notify: Boolean = true,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
+        val key = "material:$name:" + bytes.size + ":" + bytes.contentHashCode()
+        if (!beginImport(key)) {
+            onResult?.invoke(false)
+            return
+        }
         val targetProfileId = activeProfileId()
         viewModelScope.launch(Dispatchers.IO) {
-            val text = MaterialImport.extractText(name, bytes)
-            if (text.isBlank()) {
-                if (notify) {
-                    _message.value =
-                        "没能从「$name」抽到文本（扫描版或特殊编码的 PDF 暂时抽不出来），换 txt/md 试试"
+            try {
+                val text = MaterialImport.extractText(name, bytes)
+                if (text.isBlank()) {
+                    if (notify) {
+                        _message.value =
+                            "没能从「${name}」抽到文本（扫描版或特殊编码的 PDF 暂时抽不出来），换 txt/md 试试"
+                    }
+                    onResult?.invoke(false)
+                    return@launch
                 }
-                return@launch
+                val title = name.substringBeforeLast('.').ifBlank { name }
+                repository.saveDoc(
+                    KnowledgeDoc(
+                        title = title, folder = folder, content = text, source = name,
+                        profileId = targetProfileId,
+                    ),
+                )
+                if (notify) _message.value = "已存入知识库「${title}」"
+                onResult?.invoke(true)
+            } finally {
+                endImport(key)
             }
-            val title = name.substringBeforeLast('.').ifBlank { name }
-            repository.saveDoc(
-                KnowledgeDoc(
-                    title = title, folder = folder, content = text, source = name,
-                    profileId = targetProfileId,
-                ),
-            )
-            if (notify) _message.value = "已存入知识库「$title」"
         }
     }
 
     fun importUrl(url: String, folder: String) {
+        val key = "url:" + url.trim()
+        if (!beginImport(key)) return
         val targetProfileId = activeProfileId()
         viewModelScope.launch {
             try {
@@ -771,6 +872,174 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 _message.value = "网页导入失败：${e.message ?: "未知错误"}"
+            } finally {
+                endImport(key)
+            }
+        }
+    }
+
+    /**
+     * Archive a picked media file into app storage and the knowledge
+     * base (images then go through on-device OCR). Runs in
+     * viewModelScope: switching tabs or rotating mid-copy / mid-OCR
+     * does not lose the import.
+     */
+    fun archiveMedia(
+        uri: Uri,
+        folder: String,
+        fallback: MaterialImport.MediaKind,
+    ) {
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val name = readUriName(appContext, uri)
+            val kind = MaterialImport.mediaKind(name) ?: fallback
+            val id = newId()
+            val ext = name.substringAfterLast('.', "")
+                .lowercase().filter { it.isLetterOrDigit() }
+                .ifBlank {
+                    when (kind) {
+                        MaterialImport.MediaKind.IMAGE -> "jpg"
+                        MaterialImport.MediaKind.AUDIO -> "mp3"
+                        MaterialImport.MediaKind.VIDEO -> "mp4"
+                    }
+                }
+            val relativePath = "materials/$id.$ext"
+            val target = File(appContext.filesDir, relativePath)
+            val copied = copyUriToFile(appContext, uri, target, MaterialImport.MAX_MEDIA_BYTES)
+            if (!copied) {
+                _message.value = "导入失败：读不到文件，或文件超过 256MB 上限"
+                return@launch
+            }
+            val doc = KnowledgeDoc(
+                id = id,
+                title = name.substringBeforeLast('.').ifBlank { name },
+                folder = folder.trim().ifBlank { "默认文件夹" },
+                content = "",
+                source = MaterialImport.mediaSource(kind, name, relativePath),
+                profileId = activeProfileId(),
+            )
+            if (kind == MaterialImport.MediaKind.IMAGE) {
+                saveImageDocWithOcr(doc, target, name, relativePath)
+            } else {
+                saveDoc(doc)
+                _message.value = "${kind.label}已存入知识库，点开可播放记笔记"
+            }
+        }
+    }
+
+    /** Save an image doc, then OCR it in the VM (deduplicated per doc). */
+    fun saveImageDocWithOcr(doc: KnowledgeDoc, file: File, fileName: String, relativePath: String) {
+        saveDoc(doc)
+        synchronized(ocrInFlight) {
+            if (!ocrInFlight.add(doc.id)) return
+        }
+        _message.value = "图片已存入资料室，正在离线 OCR 识别…"
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            try {
+                val outcome = OcrEngine.recognizeFile(appContext, file)
+                if (outcome.succeeded) {
+                    val current = docs.value.firstOrNull { it.id == doc.id }
+                    if (current != null && current.content.isNotBlank()) {
+                        _message.value = "图片 OCR 已完成，但资料里已有手动转录，未覆盖"
+                    } else {
+                        saveDoc(
+                            doc.copy(
+                                content = outcome.text,
+                                source = MaterialImport.ocrMediaSource(fileName, relativePath),
+                                updatedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                        _message.value = "图片 OCR 完成：识别到 ${outcome.text.length} 字"
+                    }
+                } else {
+                    _message.value =
+                        "图片已存入。${outcome.error ?: "OCR 没识别到文字"}；点开可手动转录"
+                }
+            } finally {
+                synchronized(ocrInFlight) { ocrInFlight.remove(doc.id) }
+            }
+        }
+    }
+
+    // Text extracted from a file picked on the create page, waiting for
+    // that page to fold it into the material field. Held in the VM so
+    // the read/import survives tab switches; the page consumes and
+    // clears it.
+    private val _pendingMaterialText = MutableStateFlow<Pair<String, String>?>(null)
+    val pendingMaterialText: StateFlow<Pair<String, String>?> =
+        _pendingMaterialText.asStateFlow()
+
+    fun clearPendingMaterialText() { _pendingMaterialText.value = null }
+
+    /**
+     * Create-page file import, end to end in the VM: read the picked
+     * file, fold readable text into the material field (via
+     * [pendingMaterialText]) and store it in the knowledge base,
+     * reporting the real outcome of each part.
+     */
+    fun importCreateMaterial(uri: Uri) {
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val name = readUriName(appContext, uri)
+            val bytes = readUriBytes(appContext, uri)
+            if (bytes == null) {
+                _message.value = "导入失败：读不到文件内容"
+                return@launch
+            }
+            val text = withContext(Dispatchers.Default) {
+                runCatching { bytes.decodeToString() }.getOrNull()
+            }
+            val looksText = text != null && withContext(Dispatchers.Default) {
+                text.count { it.code < 32 && it !in "\n\r\t" } < text.length / 20 + 1
+            }
+            val filled = looksText && !text.isNullOrBlank()
+            if (filled && text != null) {
+                _pendingMaterialText.value = name to text.take(12000)
+            }
+            importMaterial(name, bytes, "创建导入", notify = false) { saved ->
+                _message.value = when {
+                    filled && saved ->
+                        "已导入「${name}」，内容已填入学习材料并存入知识库"
+                    filled && !saved ->
+                        "「${name}」内容已填入学习材料，但没能存入知识库（抽不到可存的文本）"
+                    !filled && saved ->
+                        "「${name}」已存入知识库，可点击「引用资料」勾选"
+                    else ->
+                        "「${name}」没能导入：抽不到文本，也没有存入知识库"
+                }
+            }
+        }
+    }
+
+    /** Knowledge-base file import (media archiving / OCR included). */
+    fun importKnowledgeFile(uri: Uri, folder: String) {
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val name = readUriName(appContext, uri)
+            val kind = MaterialImport.mediaKind(name)
+            if (kind != null) {
+                archiveMedia(uri, folder, kind)
+                return@launch
+            }
+            val ext = name.substringAfterLast('.', "").lowercase()
+            if (ext in setOf("doc", "ppt", "xls")) {
+                _message.value = "旧版 .doc/.ppt/.xls 请另存为 docx/pptx/xlsx 后再导入"
+                return@launch
+            }
+            val size = readUriSize(appContext, uri)
+            if (size != null && size > MaterialImport.MAX_FILE_BYTES) {
+                _message.value = "文件超过 64MB 上限"
+                return@launch
+            }
+            val bytes = readUriBytes(appContext, uri)
+            when {
+                bytes == null -> _message.value = "导入失败：读不到文件内容"
+                bytes.size > MaterialImport.MAX_FILE_BYTES ->
+                    _message.value = "文件超过 64MB 上限"
+                else -> importMaterial(
+                    name, bytes, folder.trim().ifBlank { "默认文件夹" },
+                )
             }
         }
     }
@@ -797,6 +1066,53 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         val materials = docs.value.filter { it.id in course.materialDocIds }
         launchExport(context, course, "课堂 ZIP（含材料与记录）", "application/zip") { appContext, _ ->
             ExportFiles.saveFullZip(appContext, course, courseAttempts, materials) to null
+        }
+    }
+
+    /**
+     * Byte-array exports (course ZIP / PPTX / Markdown / JSON / report
+     * image) through the same one-at-a-time guard and progress state as
+     * HTML / MP4 / classroom ZIP, so a double tap cannot race two
+     * exports and switching tabs does not cancel the work.
+     */
+    fun exportBytes(
+        context: Context,
+        label: String,
+        fileName: String,
+        mimeType: String,
+        produce: suspend () -> ByteArray?,
+    ) {
+        if (_exportProgress.value != null) {
+            _message.value = "正在导出，请等当前导出完成"
+            return
+        }
+        val appContext = context.applicationContext
+        val token = ++exportToken
+        _exportProgress.value = "正在导出$label…"
+        exportJob = viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.Default) { produce() }
+                if (bytes == null || bytes.isEmpty()) {
+                    _message.value = "导出$label 失败"
+                    return@launch
+                }
+                val file = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                        File(dir, fileName).apply { writeBytes(bytes) }
+                    }.getOrNull()
+                }
+                if (file == null || !shareExportedFile(appContext, file, mimeType)) {
+                    _message.value = "导出$label 失败：打开分享失败"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isActive) throw CancellationException()
+                _message.value = "导出$label 失败：${e.message ?: "未知错误"}"
+            } finally {
+                if (token == exportToken) _exportProgress.value = null
+            }
         }
     }
 
@@ -841,7 +1157,7 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 when {
                     file == null || !file.exists() || file.length() == 0L ->
                         _message.value = "导出$label 失败：没有生成有效文件"
-                    shareExportedFile(context, file, mimeType) ->
+                    shareExportedFile(appContext, file, mimeType) ->
                         _message.value = "已导出$label「${course.title}」，请选择分享方式" +
                             (note?.let { "。$it" } ?: "")
                     else ->
@@ -869,10 +1185,13 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
                 type = mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // Callers pass the application context (the activity may
+                // be gone by the time a long export finishes), so the
+                // chooser always needs its own task flag.
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(Intent.createChooser(intent, "导出 ${file.name}").apply {
-                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
             true
         }.getOrDefault(false)
@@ -1160,7 +1479,15 @@ class CognaraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setOutline(outline: CourseOutline?) { _outline.value = outline }
+    fun setOutline(outline: CourseOutline?) {
+        // Editing the outline mid-generation would race the generator
+        // (it captured the outline it is building from).
+        if (_busy.value != null || _workbenchBusy.value) {
+            _message.value = "正在生成中，大纲暂时不能编辑，等这一轮完成"
+            return
+        }
+        _outline.value = outline
+    }
 
     fun generateOutline(
         topic: String,

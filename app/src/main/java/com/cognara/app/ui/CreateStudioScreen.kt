@@ -1,5 +1,6 @@
 package com.cognara.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,7 +33,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,22 +40,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cognara.app.data.Course
 import com.cognara.app.data.OutlineItem
 import com.cognara.app.data.SceneType
 import com.cognara.app.net.ReasoningEffort
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 全新「工坊」创建页：不再是表单堆叠，而是「灵感 → 剧本 → 开演」三幕工作台。
@@ -68,6 +69,7 @@ fun CreateScreen(
     initialTopic: String = "",
     initialEntry: String = "",
     prefillKey: Int = 0,
+    onEntryConsumed: () -> Unit = {},
 ) {
     val t = cognaraTokens()
     val outline by viewModel.outline.collectAsState()
@@ -80,8 +82,6 @@ fun CreateScreen(
     val researchNote by viewModel.researchNote.collectAsState()
     val generationSteps by viewModel.generationSteps.collectAsState()
     val settings by viewModel.settings.collectAsState()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     var mode by rememberSaveable(prefillKey) {
         mutableStateOf(if (initialEntry == "workbench") 1 else 0)
@@ -105,40 +105,37 @@ fun CreateScreen(
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val name = readUriName(context, uri)
-                val bytes = readUriBytes(context, uri)
-                if (bytes == null) {
-                    viewModel.showMessage("导入失败：读不到文件内容")
-                } else {
-                    viewModel.importMaterial(name, bytes, "创建导入", notify = false)
-                    val text = withContext(Dispatchers.Default) {
-                        runCatching { bytes.decodeToString() }.getOrNull()
-                    }
-                    val looksText = text != null && withContext(Dispatchers.Default) {
-                        text.count { it.code < 32 && it !in "\n\r\t" } < text.length / 20 + 1
-                    }
-                    if (looksText && !text.isNullOrBlank()) {
-                        material = (material.trim() + "\n\n【文件：$name】\n" + text.take(12000)).trim()
-                        showMaterial = true
-                        viewModel.showMessage("已导入「$name」，内容已填入学习材料并存入知识库")
-                    } else {
-                        viewModel.showMessage("「$name」已存入知识库，可点击「引用资料」勾选")
-                    }
-                }
-            }
-        }
+        // Read + import run in the ViewModel (tab switches cannot lose
+        // it) and the result message reflects what really happened.
+        if (uri != null) viewModel.importCreateMaterial(uri)
     }
 
+    // Fold text from a VM-side file import into the material field.
+    val pendingMaterial by viewModel.pendingMaterialText.collectAsState()
+    LaunchedEffect(pendingMaterial) {
+        val pending = pendingMaterial ?: return@LaunchedEffect
+        material = (material.trim() + "\n\n【文件：${pending.first}】\n" + pending.second).trim()
+        showMaterial = true
+        viewModel.clearPendingMaterialText()
+    }
+
+    // The entry action (file picker / material focus) fires exactly
+    // once per prefill: it is consumed here and cleared in the parent,
+    // so returning to this tab neither reopens the picker nor steals
+    // the keyboard again.
+    var consumedPrefillKey by rememberSaveable { mutableStateOf(-1) }
     LaunchedEffect(prefillKey) {
+        if (consumedPrefillKey == prefillKey) return@LaunchedEffect
+        consumedPrefillKey = prefillKey
         when (initialEntry) {
             "file" -> fileLauncher.launch(arrayOf("*/*"))
             "material" -> runCatching { materialFocus.requestFocus() }
         }
+        if (initialEntry.isNotEmpty()) onEntryConsumed()
     }
 
     if (showKnowledgeScreen) {
+        BackHandler { showKnowledgeScreen = false }
         KnowledgeScreen(viewModel = viewModel, onBack = { showKnowledgeScreen = false })
         return
     }
@@ -227,10 +224,17 @@ fun CreateScreen(
                     listOf("二次函数", "光合作用", "牛顿第二定律", "陋室铭", "英语过去时").forEach { example ->
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(if (topic == example) t.accentSoft else t.paper)
+                                .semantics {
+                                    contentDescription = "示例主题：$example"
+                                    role = Role.Button
+                                    selected = topic == example
+                                }
                                 .clickable { topic = example }
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 example,
@@ -277,6 +281,10 @@ fun CreateScreen(
                             onValueChange = { linkUrl = it },
                             placeholder = "https://…",
                             modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Done,
+                            ),
                         )
                         AtelierSecondaryButton(
                             text = "抓取",
@@ -284,7 +292,7 @@ fun CreateScreen(
                                 viewModel.importUrl(linkUrl.trim(), "创建导入")
                                 linkUrl = ""
                                 showKnowledge = true
-                                viewModel.showMessage("链接已提交导入，完成后可勾选引用")
+                                viewModel.showMessage("正在抓取链接，成功后会提示；完成后在引用列表勾选")
                             },
                             enabled = linkUrl.isNotBlank(),
                         )
@@ -412,7 +420,11 @@ fun CreateScreen(
                             Text(current.summary, style = AtelierTheme.text.bodyMedium, color = t.softInk)
                         }
                         Text(
-                            "点类型徽标换场景类型，可改标题、调顺序、增删场景。",
+                            if (busy != null || generating) {
+                                "正在生成中，大纲暂时不能编辑，等这一轮完成。"
+                            } else {
+                                "点类型徽标换场景类型，可改标题、调顺序、增删场景。"
+                            },
                             style = AtelierTheme.text.bodySmall,
                             color = t.softInk,
                         )
@@ -446,6 +458,7 @@ fun CreateScreen(
                                         item = item,
                                         canUp = index > 0,
                                         canDown = index < current.items.size - 1,
+                                        enabled = busy == null && !generating,
                                         onTitleChange = { newTitle ->
                                             val items = current.items.toMutableList()
                                             items[index] = item.copy(title = newTitle)
@@ -491,6 +504,7 @@ fun CreateScreen(
                             AtelierSecondaryButton(
                                 text = type.label,
                                 icon = sceneTypeIcon(type),
+                                enabled = busy == null && !generating,
                                 onClick = {
                                     val items = current.items + OutlineItem(
                                         type = type,
@@ -554,10 +568,11 @@ private fun StudioModeToggle(mode: Int, onSelect: (Int) -> Unit) {
                     .weight(1f)
                     .clip(RoundedCornerShape(50))
                     .background(if (selected) t.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+                    .heightIn(min = 48.dp)
                     .clickable { onSelect(value) }
                     .semantics {
                         contentDescription = pair.second
-                        role = Role.Button
+                        role = Role.Tab
                         this.selected = selected
                     }
                     .padding(vertical = 10.dp),
@@ -587,6 +602,7 @@ internal fun OutlineRow(
     item: OutlineItem,
     canUp: Boolean,
     canDown: Boolean,
+    enabled: Boolean = true,
     onTitleChange: (String) -> Unit,
     onDelete: () -> Unit,
     onMove: (Int) -> Unit,
@@ -602,7 +618,14 @@ internal fun OutlineRow(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(t.accentSoft)
-                        .clickable(enabled = onTypeChange != null) { typeMenuOpen = true }
+                        .heightIn(min = 48.dp)
+                        .semantics {
+                            contentDescription = "场景类型：${item.type.label}，点按更换"
+                            role = Role.Button
+                        }
+                        .clickable(enabled = enabled && onTypeChange != null) {
+                            typeMenuOpen = true
+                        }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -633,13 +656,13 @@ internal fun OutlineRow(
                 }
             }
             Spacer(Modifier.weight(1f))
-            if (canUp) AtelierIconButton("up", "上移", { onMove(-1) })
-            if (canDown) AtelierIconButton("down", "下移", { onMove(1) })
-            AtelierIconButton("trash", "删除场景", onDelete)
+            if (canUp) AtelierIconButton("up", "上移", { onMove(-1) }, enabled = enabled)
+            if (canDown) AtelierIconButton("down", "下移", { onMove(1) }, enabled = enabled)
+            AtelierIconButton("trash", "删除场景", onDelete, enabled = enabled)
         }
         AtelierTextField(
             value = title,
-            onValueChange = { title = it; onTitleChange(it) },
+            onValueChange = { if (enabled) { title = it; onTitleChange(it) } },
             placeholder = "场景标题",
             singleLine = true,
         )

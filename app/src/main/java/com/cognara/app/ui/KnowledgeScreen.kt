@@ -50,6 +50,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +60,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
@@ -109,104 +119,43 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
     var showImportPanel by remember { mutableStateOf(false) }
     var showTranscription by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var pendingCamera by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // Saveable: the camera app may recreate this activity while the
+    // photo is being taken, and the pending id/path must survive or
+    // the returned photo has nowhere to land.
+    var pendingCamera by rememberSaveable(
+        saver = listSaver<Pair<String, String>?, String>(
+            save = { it?.let { pair -> listOf(pair.first, pair.second) } ?: emptyList() },
+            restore = { if (it.size == 2) it[0] to it[1] else null },
+        ),
+    ) { mutableStateOf<Pair<String, String>?>(null) }
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
-    fun saveImageDocWithOcr(doc: KnowledgeDoc, file: File, fileName: String, relativePath: String) {
-        viewModel.saveDoc(doc)
-        viewModel.showMessage("图片已存入资料室，正在离线 OCR 识别…")
-        scope.launch {
-            val outcome = OcrEngine.recognizeFile(context, file)
-            if (outcome.succeeded) {
-                val current = viewModel.docs.value.firstOrNull { it.id == doc.id }
-                if (current != null && current.content.isNotBlank()) {
-                    viewModel.showMessage("图片 OCR 已完成，但资料里已有手动转录，未覆盖")
-                } else {
-                    viewModel.saveDoc(
-                        doc.copy(
-                            content = outcome.text,
-                            source = MaterialImport.ocrMediaSource(fileName, relativePath),
-                            updatedAt = System.currentTimeMillis(),
-                        ),
-                    )
-                    viewModel.showMessage("图片 OCR 完成：识别到 ${outcome.text.length} 字")
-                }
-            } else {
-                viewModel.showMessage("图片已存入。${outcome.error ?: "OCR 没识别到文字"}；点开可手动转录")
-            }
-        }
-    }
-
-    fun archiveMedia(uri: Uri, fallback: MaterialImport.MediaKind) {
-        scope.launch {
-            val name = readUriName(context, uri)
-            val kind = MaterialImport.mediaKind(name) ?: fallback
-            val id = newId()
-            val ext = name.substringAfterLast('.', "")
-                .lowercase().filter { it.isLetterOrDigit() }
-                .ifBlank {
-                    when (kind) {
-                        MaterialImport.MediaKind.IMAGE -> "jpg"
-                        MaterialImport.MediaKind.AUDIO -> "mp3"
-                        MaterialImport.MediaKind.VIDEO -> "mp4"
-                    }
-                }
-            val relativePath = "materials/$id.$ext"
-            val target = File(context.filesDir, relativePath)
-            val copied = copyUriToFile(context, uri, target, MaterialImport.MAX_MEDIA_BYTES)
-            if (!copied) {
-                viewModel.showMessage("导入失败：读不到文件，或文件超过 256MB 上限")
-                return@launch
-            }
-            val doc = KnowledgeDoc(
-                id = id,
-                title = name.substringBeforeLast('.').ifBlank { name },
-                folder = importFolder.trim().ifBlank { "默认文件夹" },
-                content = "",
-                source = MaterialImport.mediaSource(kind, name, relativePath),
-            )
-            if (kind == MaterialImport.MediaKind.IMAGE) {
-                saveImageDocWithOcr(doc, target, name, relativePath)
-            } else {
-                viewModel.saveDoc(doc)
-                viewModel.showMessage("${kind.label}已存入知识库，点开可播放记笔记")
-            }
-        }
-    }
-
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        // Read / archive / OCR run in the ViewModel so switching tabs
+        // mid-import does not lose the file.
         if (uri != null) {
-            scope.launch {
-                val name = readUriName(context, uri)
-                val kind = MaterialImport.mediaKind(name)
-                if (kind != null) {
-                    archiveMedia(uri, kind)
-                    return@launch
-                }
-                val ext = name.substringAfterLast('.', "").lowercase()
-                if (ext in setOf("doc", "ppt", "xls")) {
-                    viewModel.showMessage("旧版 .doc/.ppt/.xls 请另存为 docx/pptx/xlsx 后再导入")
-                    return@launch
-                }
-                val size = readUriSize(context, uri)
-                if (size != null && size > MaterialImport.MAX_FILE_BYTES) {
-                    viewModel.showMessage("文件超过 64MB 上限")
-                    return@launch
-                }
-                val bytes = readUriBytes(context, uri)
-                when {
-                    bytes == null -> viewModel.showMessage("导入失败：读不到文件内容")
-                    bytes.size > MaterialImport.MAX_FILE_BYTES -> viewModel.showMessage("文件超过 64MB 上限")
-                    else -> viewModel.importMaterial(name, bytes, importFolder.trim().ifBlank { "默认文件夹" })
-                }
-            }
+            viewModel.importKnowledgeFile(
+                uri, importFolder.trim().ifBlank { "默认文件夹" },
+            )
         }
     }
     val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) archiveMedia(uri, MaterialImport.MediaKind.IMAGE)
+        if (uri != null) {
+            viewModel.archiveMedia(
+                uri,
+                importFolder.trim().ifBlank { "默认文件夹" },
+                MaterialImport.MediaKind.IMAGE,
+            )
+        }
     }
     val mediaLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) archiveMedia(uri, MaterialImport.MediaKind.AUDIO)
+        if (uri != null) {
+            viewModel.archiveMedia(
+                uri,
+                importFolder.trim().ifBlank { "默认文件夹" },
+                MaterialImport.MediaKind.AUDIO,
+            )
+        }
     }
     val transcribeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.transcribeMediaFile(uri, importFolder.trim().ifBlank { "默认文件夹" })
@@ -219,7 +168,7 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
             val file = File(context.filesDir, relativePath)
             if (success && file.exists() && file.length() > 0) {
                 val name = "拍照-${dateFormat.format(Date())}.jpg"
-                saveImageDocWithOcr(
+                viewModel.saveImageDocWithOcr(
                     KnowledgeDoc(
                         id = id,
                         title = name.substringBeforeLast('.'),
@@ -255,10 +204,15 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
         }
     }
 
-    val folders = docs.map { it.folder.ifBlank { "默认文件夹" } }.distinct().sorted()
-    val visible = docs.filter {
-        (folderFilter == null || it.folder.ifBlank { "默认文件夹" } == folderFilter) &&
-            (query.isBlank() || it.title.contains(query, ignoreCase = true) || it.content.contains(query, ignoreCase = true))
+    val folders = remember(docs) {
+        docs.map { it.folder.ifBlank { "默认文件夹" } }.distinct().sorted()
+    }
+    val visible = remember(docs, folderFilter, query) {
+        docs.filter {
+            (folderFilter == null || it.folder.ifBlank { "默认文件夹" } == folderFilter) &&
+                (query.isBlank() || it.title.contains(query, ignoreCase = true) ||
+                    it.content.contains(query, ignoreCase = true))
+        }
     }
 
     LazyColumn(
@@ -270,6 +224,7 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                AtelierIconButton("back", "返回", onBack)
                 Box(Modifier.weight(1f)) {
                     AtelierHeader(
                         eyebrow = "LIBRARY · 资料室",
@@ -368,6 +323,10 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                                     onValueChange = { linkUrl = it },
                                     placeholder = "网页链接 https://…",
                                     modifier = Modifier.weight(1f),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Uri,
+                                        imeAction = ImeAction.Done,
+                                    ),
                                 )
                                 AtelierSecondaryButton(
                                     "抓取",
@@ -402,10 +361,17 @@ fun KnowledgeScreen(viewModel: CognaraViewModel, onBack: () -> Unit) {
                         val active = folderFilter == key
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(if (active) t.accent else t.card)
+                                .semantics {
+                                    contentDescription = "文件夹：$label"
+                                    role = Role.Tab
+                                    selected = active
+                                }
                                 .clickable { folderFilter = key }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(label, style = AtelierTheme.text.labelMedium, color = if (active) t.onAccent else t.ink)
                         }
@@ -637,6 +603,21 @@ fun KnowledgePicker(
     onOpenKnowledge: () -> Unit,
 ) {
     val t = cognaraTokens()
+    var pickerQuery by remember { mutableStateOf("") }
+    val filtered = remember(docs, pickerQuery, selectedIds) {
+        val matched = if (pickerQuery.isBlank()) {
+            docs
+        } else {
+            docs.filter {
+                it.title.contains(pickerQuery, ignoreCase = true) ||
+                    it.folder.contains(pickerQuery, ignoreCase = true) ||
+                    it.content.contains(pickerQuery, ignoreCase = true)
+            }
+        }
+        // Selected docs stay visible at the top even when searching.
+        matched.sortedByDescending { it.id in selectedIds }
+    }
+    val shown = filtered.take(50)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -650,22 +631,50 @@ fun KnowledgePicker(
         if (docs.isEmpty()) {
             Text("资料室还没有资料，先去导入课文或笔记。", style = AtelierTheme.text.bodySmall, color = t.softInk)
         } else {
-            docs.take(30).forEach { doc ->
+            AtelierTextField(
+                value = pickerQuery,
+                onValueChange = { pickerQuery = it },
+                placeholder = "搜索资料标题、文件夹或正文…",
+                leadingIcon = "search",
+            )
+            if (filtered.isEmpty()) {
+                Text(
+                    "没有匹配「${pickerQuery}」的资料，换个关键词试试。",
+                    style = AtelierTheme.text.bodySmall,
+                    color = t.softInk,
+                )
+            }
+            shown.forEach { doc ->
                 val selected = doc.id in selectedIds
                 Row(
                     Modifier.fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (selected) t.accentSoft else t.card)
+                        .semantics {
+                            contentDescription =
+                                "引用资料：${doc.title.ifBlank { "未命名资料" }}"
+                            role = Role.Checkbox
+                            this.selected = selected
+                        }
                         .clickable { onToggle(doc.id) }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = selected, onCheckedChange = { onToggle(doc.id) })
+                    Checkbox(checked = selected, onCheckedChange = null)
                     Column(Modifier.weight(1f)) {
                         Text(doc.title.ifBlank { "未命名资料" }, style = AtelierTheme.text.bodyMedium, color = t.ink, maxLines = 1)
                         Text("${doc.folder.ifBlank { "默认文件夹" }} · ${doc.content.length} 字", style = AtelierTheme.text.bodySmall, color = t.softInk)
                     }
                 }
+            }
+            if (filtered.size > shown.size) {
+                Text(
+                    "共 ${filtered.size} 份匹配资料，先显示前 ${shown.size} 份；" +
+                        "用上方搜索可以找到其余资料。",
+                    style = AtelierTheme.text.bodySmall,
+                    color = t.softInk,
+                )
             }
         }
     }
@@ -702,7 +711,7 @@ private fun mediaFile(context: Context, doc: KnowledgeDoc): File? =
     MaterialImport.mediaPathFromSource(doc.source)?.let { File(context.filesDir, it) }
 
 /** Stream-copy a picked media file into app storage with a hard size cap. */
-private suspend fun copyUriToFile(
+internal suspend fun copyUriToFile(
     context: Context,
     uri: Uri,
     target: File,
@@ -805,6 +814,9 @@ private fun MediaDocDialog(
     var positionMs by remember(doc.id) { mutableIntStateOf(0) }
     var durationMs by remember(doc.id) { mutableIntStateOf(0) }
     var videoView by remember(doc.id) { mutableStateOf<VideoView?>(null) }
+    var prepared by remember(doc.id) { mutableStateOf(false) }
+    var scrubbing by remember(doc.id) { mutableStateOf(false) }
+    var showOcrConfirm by remember(doc.id) { mutableStateOf(false) }
     var ocrBusy by remember(doc.id) { mutableStateOf(false) }
     var ocrNote by remember(doc.id) { mutableStateOf<String?>(null) }
     var ocrApplied by remember(doc.id) { mutableStateOf(false) }
@@ -817,6 +829,7 @@ private fun MediaDocDialog(
                     setDataSource(file.absolutePath)
                     setOnPreparedListener { player ->
                         durationMs = player.duration.coerceAtLeast(0)
+                        prepared = true
                     }
                     setOnCompletionListener { playing = false }
                     prepareAsync()
@@ -829,8 +842,10 @@ private fun MediaDocDialog(
     DisposableEffect(audioPlayer) {
         onDispose { runCatching { audioPlayer?.release() } }
     }
-    LaunchedEffect(playing) {
-        while (playing) {
+    LaunchedEffect(playing, scrubbing) {
+        // Pause position polling while the user drags the slider, or
+        // the poll would fight the drag thumb back to the old spot.
+        while (playing && !scrubbing) {
             delay(500)
             positionMs = when (kind) {
                 MaterialImport.MediaKind.AUDIO ->
@@ -900,6 +915,51 @@ private fun MediaDocDialog(
         }
     }
 
+    fun runReOcr() {
+        val target = file
+        if (target == null || !target.exists()) {
+            ocrNote = "存档图片已丢失，无法 OCR"
+            return
+        }
+        if (ocrBusy) return
+        ocrBusy = true
+        ocrNote = null
+        dialogScope.launch {
+            val outcome = OcrEngine.recognizeFile(context, target)
+            ocrBusy = false
+            if (outcome.succeeded) {
+                content = outcome.text
+                ocrApplied = true
+                ocrNote = "OCR 完成：识别到 ${outcome.text.length} 字，" +
+                    "检查无误后点「保存转录」"
+            } else {
+                ocrNote = outcome.error ?: "OCR 没识别到文字"
+            }
+        }
+    }
+
+    if (showOcrConfirm) {
+        AlertDialog(
+            onDismissRequest = { showOcrConfirm = false },
+            title = { Text("重新 OCR 识别") },
+            text = {
+                Text(
+                    "下方已有转录文字（可能包含你的修改），重新 OCR 会覆盖它。" +
+                        "确定继续吗？",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showOcrConfirm = false
+                    runReOcr()
+                }) { Text("覆盖并识别") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOcrConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(doc.title.ifBlank { kind.label }, maxLines = 2) },
@@ -926,25 +986,13 @@ private fun MediaDocDialog(
                         )
                         OutlinedButton(
                             onClick = {
-                                val target = file
-                                if (target != null && target.exists()) {
-                                    ocrBusy = true
-                                    ocrNote = null
-                                    dialogScope.launch {
-                                        val outcome =
-                                            OcrEngine.recognizeFile(context, target)
-                                        ocrBusy = false
-                                        if (outcome.succeeded) {
-                                            content = outcome.text
-                                            ocrApplied = true
-                                            ocrNote = "OCR 完成：识别到 ${outcome.text.length} 字，" +
-                                                "检查无误后点「保存转录」"
-                                        } else {
-                                            ocrNote = outcome.error ?: "OCR 没识别到文字"
-                                        }
-                                    }
+                                // Re-OCR replaces the text below; if the
+                                // user already edited/transcribed it,
+                                // confirm before overwriting.
+                                if (content.isNotBlank()) {
+                                    showOcrConfirm = true
                                 } else {
-                                    ocrNote = "存档图片已丢失，无法 OCR"
+                                    runReOcr()
                                 }
                             },
                             enabled = !ocrBusy,
@@ -978,10 +1026,16 @@ private fun MediaDocDialog(
                                         setVideoPath(file.absolutePath)
                                         setOnPreparedListener { player ->
                                             durationMs = player.duration.coerceAtLeast(0)
+                                            prepared = true
                                         }
                                         setOnCompletionListener { playing = false }
                                         videoView = this
                                     }
+                                },
+                                onRelease = { view ->
+                                    runCatching { view.stopPlayback() }
+                                    if (videoView == view) videoView = null
+                                    playing = false
                                 },
                                 modifier = Modifier.fillMaxWidth().height(210.dp)
                                     .clip(RoundedCornerShape(14.dp))
@@ -992,7 +1046,10 @@ private fun MediaDocDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Button(onClick = { togglePlay() }) {
+                            Button(
+                                onClick = { togglePlay() },
+                                enabled = prepared && file?.exists() == true,
+                            ) {
                                 CognaraIcon(
                                     if (playing) "pause" else "play",
                                     size = 16.dp,
@@ -1002,7 +1059,11 @@ private fun MediaDocDialog(
                                 Text(if (playing) "暂停" else "播放")
                             }
                             Text(
-                                "${formatTimestamp(positionMs)} / ${formatTimestamp(durationMs)}",
+                                if (prepared) {
+                                    "${formatTimestamp(positionMs)} / ${formatTimestamp(durationMs)}"
+                                } else {
+                                    "正在加载媒体…"
+                                },
                                 style = AtelierTheme.text.bodyMedium,
                                 color = AtelierTheme.colors.onSurfaceVariant,
                             )
@@ -1032,10 +1093,14 @@ private fun MediaDocDialog(
                                 0f
                             },
                             onValueChange = { fraction ->
+                                scrubbing = true
                                 positionMs = (fraction * durationMs).toInt()
                             },
-                            onValueChangeFinished = { seekTo(positionMs) },
-                            enabled = durationMs > 0,
+                            onValueChangeFinished = {
+                                scrubbing = false
+                                seekTo(positionMs)
+                            },
+                            enabled = prepared && durationMs > 0,
                         )
                         Text(
                             "边听边把要点记成带时间戳的笔记；想自动转文字，回到导入区用「音视频转写」。" +
@@ -1109,7 +1174,7 @@ private fun MediaDocDialog(
 }
 
 /** Picked document size in bytes when the provider reports it. */
-private suspend fun readUriSize(context: Context, uri: Uri): Long? =
+internal suspend fun readUriSize(context: Context, uri: Uri): Long? =
     withContext(Dispatchers.IO) {
         runCatching {
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->

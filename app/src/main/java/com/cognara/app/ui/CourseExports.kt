@@ -10,9 +10,11 @@ import com.cognara.app.engine.ReportImage
 import com.cognara.app.engine.ZipExporter
 import java.util.Calendar
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+
+// All exports run through CognaraViewModel.exportBytes (one at a time,
+// progress + cancel in the app shell, application-context sharing), so
+// switching tabs mid-export cannot lose or duplicate the work. The
+// scope parameter is kept for call-site compatibility and unused.
 
 fun exportCourseZip(
     context: Context,
@@ -20,14 +22,10 @@ fun exportCourseZip(
     viewModel: CognaraViewModel,
     course: Course,
 ) {
-    scope.launch {
-        val bytes = withContext(Dispatchers.Default) {
-            runCatching { ZipExporter.export(course) }.getOrNull()
-        }
-        val ok = bytes != null && shareExportFile(
-            context, safeFileName(course.title) + ".zip", bytes, "application/zip",
-        )
-        if (!ok) viewModel.showMessage("导出 ZIP 失败")
+    viewModel.exportBytes(
+        context, "ZIP 课程包", safeFileName(course.title) + ".zip", "application/zip",
+    ) {
+        runCatching { ZipExporter.export(course) }.getOrNull()
     }
 }
 
@@ -37,17 +35,13 @@ fun exportCoursePptx(
     viewModel: CognaraViewModel,
     course: Course,
 ) {
-    scope.launch {
-        val bytes = withContext(Dispatchers.Default) {
-            runCatching { PptxExporter.export(course) }.getOrNull()
-        }
-        val ok = bytes != null && shareExportFile(
-            context,
-            safeFileName(course.title) + ".pptx",
-            bytes,
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        )
-        if (!ok) viewModel.showMessage("导出 PPTX 失败")
+    viewModel.exportBytes(
+        context,
+        "PPTX 幻灯片",
+        safeFileName(course.title) + ".pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ) {
+        runCatching { PptxExporter.export(course) }.getOrNull()
     }
 }
 
@@ -58,17 +52,17 @@ fun exportCourseText(
     course: Course,
     markdown: Boolean,
 ) {
-    scope.launch {
-        val text = withContext(Dispatchers.Default) {
-            runCatching {
-                if (markdown) Exporter.toMarkdown(course) else Exporter.toJson(course)
-            }.getOrNull()
-        }
-        if (text.isNullOrBlank()) {
-            viewModel.showMessage(if (markdown) "导出 Markdown 失败" else "导出 JSON 失败")
-        } else {
-            shareText(context, course.title, text)
-        }
+    val label = if (markdown) "Markdown" else "JSON"
+    viewModel.exportBytes(
+        context,
+        label,
+        safeFileName(course.title) + if (markdown) ".md" else ".json",
+        if (markdown) "text/markdown" else "application/json",
+    ) {
+        runCatching {
+            val text = if (markdown) Exporter.toMarkdown(course) else Exporter.toJson(course)
+            text.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)
+        }.getOrNull()
     }
 }
 
@@ -79,15 +73,9 @@ fun shareReportImage(
     course: Course,
     attempts: List<AttemptRecord>,
 ) {
-    scope.launch {
-        val data = ReportImage.buildData(course, attempts)
-        val bytes = withContext(Dispatchers.Default) {
-            runCatching { ReportImage.renderPng(data) }.getOrNull()
-        }
-        val ok = bytes != null && bytes.isNotEmpty() && shareExportFile(
-            context, ReportImage.fileName(data), bytes, "image/png",
-        )
-        if (!ok) viewModel.showMessage("生成课后报告图失败")
+    val data = ReportImage.buildData(course, attempts)
+    viewModel.exportBytes(context, "课后报告图", ReportImage.fileName(data), "image/png") {
+        runCatching { ReportImage.renderPng(data) }.getOrNull()
     }
 }
 

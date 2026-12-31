@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -80,6 +81,7 @@ fun CoursesScreen(
     val scope = rememberCoroutineScope()
 
     var deleteTarget by remember { mutableStateOf<Course?>(null) }
+    var classroomZipTarget by remember { mutableStateOf<Course?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var askDraft by rememberSaveable { mutableStateOf("") }
 
@@ -127,6 +129,7 @@ fun CoursesScreen(
                     }
                     Row(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(50))
                             .background(t.card)
                             .border(1.dp, t.hairline, RoundedCornerShape(50))
@@ -135,7 +138,7 @@ fun CoursesScreen(
                                 contentDescription = "切换学习档案，当前 ${activeProfile?.name ?: "默认档案"}"
                                 role = Role.Button
                             }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ProfileAvatar(
@@ -212,11 +215,17 @@ fun CoursesScreen(
                             listOf("二次函数", "光合作用", "相对论入门", "宋词格律", "Python 递归").forEach { idea ->
                                 Box(
                                     modifier = Modifier
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(50))
                                         .background(t.paper)
                                         .border(1.dp, t.hairline, RoundedCornerShape(50))
+                                        .semantics {
+                                            contentDescription = "示例主题：$idea"
+                                            role = Role.Button
+                                        }
                                         .clickable { onCreateWithTopic(idea) }
                                         .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Text(idea, style = AtelierTheme.text.labelMedium, color = t.softInk)
                                 }
@@ -326,14 +335,16 @@ fun CoursesScreen(
                     onExportPptx = { exportCoursePptx(context, scope, viewModel, course) },
                     onExportHtml = { viewModel.exportHtml(context, course) },
                     onExportVideo = { viewModel.exportVideo(context, course) },
-                    onExportClassroomZip = { viewModel.exportClassroomZip(context, course) },
+                    onExportClassroomZip = { classroomZipTarget = course },
                     onCopyShareCode = { copyShareCode(course) },
                     onExportShareCode = {
-                        scope.launch {
-                            val bytes = withContext(Dispatchers.Default) {
-                                CourseShareCode.encode(course).toByteArray(Charsets.UTF_8)
-                            }
-                            shareExportFile(context, safeFileName(course.title) + "-分享码.txt", bytes, "text/plain")
+                        viewModel.exportBytes(
+                            context,
+                            "课堂分享码",
+                            safeFileName(course.title) + "-分享码.txt",
+                            "text/plain",
+                        ) {
+                            CourseShareCode.encode(course).toByteArray(Charsets.UTF_8)
                         }
                     },
                 )
@@ -357,6 +368,29 @@ fun CoursesScreen(
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
         )
     }
+
+    classroomZipTarget?.let { course ->
+        AlertDialog(
+            onDismissRequest = { classroomZipTarget = null },
+            title = { Text("导出课堂 ZIP") },
+            text = {
+                Text(
+                    "完整包会包含课程内容、本课作答记录，以及本课引用的 " +
+                        "${course.materialDocIds.size} 份知识库材料（不是全部资料）。" +
+                        "分享前请确认材料和记录里没有不想外发的内容。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    classroomZipTarget = null
+                    viewModel.exportClassroomZip(context, course)
+                }) { Text("导出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { classroomZipTarget = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -367,21 +401,9 @@ private fun rememberCourseImportLauncher(
 ) = androidx.activity.compose.rememberLauncherForActivityResult(
     androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
 ) { uri ->
-    if (uri != null) {
-        scope.launch {
-            val name = readUriName(context, uri)
-            val bytes = readUriBytes(context, uri)
-            when {
-                bytes == null -> viewModel.showMessage("导入失败：读不到文件内容")
-                name.endsWith(".zip", ignoreCase = true) -> viewModel.importCourseZip(bytes)
-                else -> {
-                    val text = runCatching { bytes.decodeToString() }.getOrNull()
-                    if (text != null) viewModel.importCourseJson(text)
-                    else viewModel.showMessage("导入失败：不是有效的课程文件")
-                }
-            }
-        }
-    }
+    // Reading and importing run in the ViewModel: switching tabs
+    // mid-read cannot lose the import.
+    if (uri != null) viewModel.importCourseFromUri(uri)
 }
 
 /** 书封卡片：左侧书封插画 + 右侧信息层级与进度线，底部来源与掌握度 */

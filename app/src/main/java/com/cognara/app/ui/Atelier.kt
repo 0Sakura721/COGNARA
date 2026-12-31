@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -131,7 +132,9 @@ fun PaperCard(
     content: @Composable () -> Unit,
 ) {
     val t = cognaraTokens()
-    val animatedBg by animateColorAsState(containerColor, tween(260), label = "cardBg")
+    // No background color animation: card text switches theme
+    // instantly, and an animated background lagged behind it during a
+    // theme change (dark text on a still-dark card and vice versa).
     val shape = RoundedCornerShape(20.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val base = if (onClick != null) {
@@ -139,14 +142,14 @@ fun PaperCard(
             .fillMaxWidth()
             .pressSpring(interactionSource = interactionSource, pressedScale = 0.985f)
             .clip(shape)
-            .background(animatedBg)
+            .background(containerColor)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .border(1.dp, t.hairline, shape)
     } else {
         modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(animatedBg)
+            .background(containerColor)
             .border(1.dp, t.hairline, shape)
     }
     Box(base) { content() }
@@ -216,7 +219,7 @@ fun AtelierIconButton(
     val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .size(if (compact) 38.dp else 48.dp)
+            .size(48.dp)
             .pressSpring(interactionSource = interactionSource, enabled = enabled, pressedScale = 0.9f)
             .clip(CircleShape)
             .background(animatedBg)
@@ -309,10 +312,11 @@ fun AtelierSecondaryButton(
         AtelierButtonShape.Plain -> RoundedCornerShape(50)
     }
     val animatedBg by animateColorAsState(bg, tween(220), label = "secBg")
+    val animatedFg by animateColorAsState(fg, tween(220), label = "secFg")
     val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
-            .heightIn(min = if (compact) 38.dp else 48.dp)
+            .heightIn(min = 48.dp)
             .pressSpring(interactionSource = interactionSource, enabled = enabled)
             .clip(corner)
             .background(animatedBg)
@@ -323,7 +327,11 @@ fun AtelierSecondaryButton(
                     Modifier.border(1.dp, if (active) t.accent.copy(alpha = 0.35f) else t.hairline, corner)
                 },
             )
-            .semantics { role = Role.Button }
+            .semantics {
+                contentDescription = text
+                role = Role.Button
+                selected = active
+            }
             .clickable(interactionSource = interactionSource, indication = null, enabled = enabled) { onClick() }
             .padding(
                 horizontal = if (compact) 8.dp else if (shape == AtelierButtonShape.Pill) 12.dp else 16.dp,
@@ -333,13 +341,13 @@ fun AtelierSecondaryButton(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            CognaraIcon(icon, size = if (compact) 15.dp else 16.dp, tint = fg)
+            CognaraIcon(icon, size = if (compact) 15.dp else 16.dp, tint = animatedFg)
             Spacer(Modifier.width(if (compact) 5.dp else 7.dp))
         }
         Text(
             text,
             style = if (compact) AtelierTheme.text.labelMedium else AtelierTheme.text.labelLarge,
-            color = fg,
+            color = animatedFg,
             maxLines = 1,
             softWrap = false,
         )
@@ -358,6 +366,7 @@ fun AtelierTextField(
     maxLines: Int = if (minLines > 1) 8 else 1,
     singleLine: Boolean = minLines == 1 && maxLines == 1,
     isError: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     val t = cognaraTokens()
     val shape = RoundedCornerShape(14.dp)
@@ -395,6 +404,7 @@ fun AtelierTextField(
                     singleLine = singleLine,
                     minLines = minLines,
                     maxLines = maxLines,
+                    keyboardOptions = keyboardOptions,
                     cursorBrush = SolidColor(t.accent),
                 )
             }
@@ -436,18 +446,20 @@ fun AtelierSwitchRow(
             }
         }
         Spacer(Modifier.width(12.dp))
+        // 48dp touch target around the 46x28 visual track.
         Box(
             modifier = Modifier
-                .width(46.dp)
-                .height(28.dp)
-                .clip(RoundedCornerShape(50))
-                .background(track)
+                .width(52.dp)
+                .height(48.dp)
                 .toggleable(
                     value = checked,
                     role = Role.Switch,
                     onValueChange = onChange,
                 )
-                .semantics { contentDescription = title },
+                .semantics {
+                    contentDescription = title
+                    selected = checked
+                },
             contentAlignment = Alignment.CenterStart,
         ) {
             val thumbOffset by animateDpAsState(
@@ -457,11 +469,20 @@ fun AtelierSwitchRow(
             )
             Box(
                 Modifier
-                    .padding(start = thumbOffset)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(thumb),
-            )
+                    .width(46.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(track),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    Modifier
+                        .padding(start = thumbOffset)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(thumb),
+                )
+            }
         }
     }
 }

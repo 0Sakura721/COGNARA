@@ -12,12 +12,16 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 private const val SYNTH_TIMEOUT_MS = 90_000L
+private const val TEACHER_UTTERANCE_ID = "cognara-teacher"
 
 /**
  * One-shot narration synthesis for exporters: spins up a throwaway
@@ -56,9 +60,51 @@ class TeacherTts(context: Context) {
     private var rate = 1.0f
     private var pitch = 1.0f
 
+    // Real speaking state from utterance callbacks (not a UI timer).
+    private val _speaking = MutableStateFlow(false)
+    val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
+
+    // Null while the engine is still initializing; false when no
+    // Chinese voice is available so the UI can say narration degraded
+    // to subtitles instead of silently producing no sound.
+    private val _chineseVoiceAvailable = MutableStateFlow<Boolean?>(null)
+    val chineseVoiceAvailable: StateFlow<Boolean?> =
+        _chineseVoiceAvailable.asStateFlow()
+
+    private fun installUtteranceListener() {
+        runCatching {
+            engine.setOnUtteranceProgressListener(
+                object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {
+                        if (id == TEACHER_UTTERANCE_ID) _speaking.value = true
+                    }
+
+                    override fun onDone(id: String?) {
+                        if (id == TEACHER_UTTERANCE_ID) _speaking.value = false
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == TEACHER_UTTERANCE_ID) _speaking.value = false
+                    }
+
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == TEACHER_UTTERANCE_ID) _speaking.value = false
+                    }
+                },
+            )
+        }
+    }
+
     private val engine: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
             ready = true
+            installUtteranceListener()
+            val availability = runCatching {
+                engine.isLanguageAvailable(Locale.CHINA)
+            }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            _chineseVoiceAvailable.value =
+                availability >= TextToSpeech.LANG_AVAILABLE
             engine.language = Locale.CHINA
             engine.setSpeechRate(rate)
             engine.setPitch(pitch)
@@ -72,6 +118,8 @@ class TeacherTts(context: Context) {
             // No usable engine: synthesizeToFile must fail fast instead of
             // waiting out its timeout once per scene.
             initFailed = true
+            _chineseVoiceAvailable.value = false
+            _speaking.value = false
             pending = null
             pendingPitch = null
         }
@@ -95,7 +143,7 @@ class TeacherTts(context: Context) {
             return
         }
         engine.setPitch(pitch)
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cognara-teacher")
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, TEACHER_UTTERANCE_ID)
     }
 
     /** Speak with a one-off pitch (does not change the stored pitch). */
@@ -108,7 +156,7 @@ class TeacherTts(context: Context) {
             return
         }
         engine.setPitch(clamped)
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cognara-teacher")
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, TEACHER_UTTERANCE_ID)
     }
 
     /** True once the engine finished initializing successfully. */
@@ -171,16 +219,22 @@ class TeacherTts(context: Context) {
                 cont.invokeOnCancellation { runCatching { engine.stop() } }
             }
         }
+        // Synthesis borrowed the utterance listener; give it back so
+        // speaking state keeps tracking teacher narration afterwards.
+        installUtteranceListener()
+        _speaking.value = false
         return finished == true && file.exists() && file.length() > 44
     }
 
     fun stop() {
         pending = null
         pendingPitch = null
+        _speaking.value = false
         runCatching { engine.stop() }
     }
 
     fun shutdown() {
+        _speaking.value = false
         runCatching {
             engine.stop()
             engine.shutdown()

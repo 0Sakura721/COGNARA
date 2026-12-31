@@ -44,6 +44,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -57,6 +59,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -159,10 +166,40 @@ fun SlideScene(
 
 @Composable
 fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
-    val selected = remember(scene.id) { mutableStateMapOf<String, Set<Int>>() }
-    val fills = remember(scene.id) { mutableStateMapOf<String, String>() }
+    // Answers, fills, submitted flag and score are all saveable
+    // together: rotating after answering (or after submitting) must
+    // not wipe the answers while keeping the submitted state.
+    var selected by rememberSaveable(
+        scene.id,
+        saver = listSaver<Map<String, Set<Int>>, String>(
+            save = { map ->
+                map.entries.map { (id, picks) -> id + "=" + picks.joinToString(",") }
+            },
+            restore = { list ->
+                list.associate { entry ->
+                    val id = entry.substringBefore("=")
+                    val picks = entry.substringAfter("=", "")
+                        .split(",").mapNotNull { it.toIntOrNull() }.toSet()
+                    id to picks
+                }
+            },
+        ),
+    ) { mutableStateOf<Map<String, Set<Int>>>(emptyMap()) }
+    var fills by rememberSaveable(
+        scene.id,
+        saver = listSaver<Map<String, String>, String>(
+            save = { map -> map.entries.map { (id, text) -> id + "\u0001" + text } },
+            restore = { list ->
+                list.associate { entry ->
+                    entry.substringBefore("\u0001") to entry.substringAfter("\u0001", "")
+                }
+            },
+        ),
+    ) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var submitted by rememberSaveable(scene.id) { mutableStateOf(false) }
-    var score by remember(scene.id) { mutableStateOf(0 to 0) }
+    var scoreCorrect by rememberSaveable(scene.id) { mutableIntStateOf(0) }
+    var scoreTotal by rememberSaveable(scene.id) { mutableIntStateOf(0) }
+    val score = scoreCorrect to scoreTotal
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (scene.body.isNotBlank()) Text(scene.body, style = AtelierTheme.text.bodyLarge)
@@ -188,7 +225,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                     if (question.kind.uppercase() == "FILL") {
                         OutlinedTextField(
                             value = fills[question.id] ?: "",
-                            onValueChange = { fills[question.id] = it },
+                            onValueChange = { fills = fills + (question.id to it) },
                             label = { Text("你的答案") },
                             singleLine = true,
                             enabled = !submitted,
@@ -209,12 +246,20 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                             else -> Color.Transparent
                                         },
                                     )
+                                    .semantics {
+                                        contentDescription =
+                                            "选项 ${'A' + oi}：$option"
+                                        role = Role.RadioButton
+                                        selected = isSelected
+                                    }
                                     .clickable(enabled = !submitted) {
                                         val current = selected[question.id] ?: emptySet()
-                                        selected[question.id] = if (question.kind.uppercase() == "MULTI") {
+                                        val next = if (question.kind.uppercase() == "MULTI") {
                                             if (isSelected) current - oi else current + oi
                                         } else setOf(oi)
+                                        selected = selected + (question.id to next)
                                     }
+                                    .heightIn(min = 48.dp)
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -249,9 +294,11 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                     val answers = scene.questions.associate { q ->
                         q.id to ((selected[q.id] ?: emptySet()) to (fills[q.id] ?: ""))
                     }
-                    score = QuizGrader.score(scene.questions, answers)
+                    val result = QuizGrader.score(scene.questions, answers)
+                    scoreCorrect = result.first
+                    scoreTotal = result.second
                     submitted = true
-                    onSubmit(score.first, score.second)
+                    onSubmit(result.first, result.second)
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("提交测验") }
@@ -738,7 +785,7 @@ fun PblScene(scene: Scene, onToggleMilestone: (Int) -> Unit) {
                     selected = stage == index,
                     onClick = { stage = index },
                     label = { Text("${index + 1}. $label") },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 )
             }
         }
@@ -918,7 +965,7 @@ private fun EnergySim() {
  */
 @Composable
 fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
-    val pairs = remember(scene.id) {
+    val pairs = remember(scene.id, scene.gamePairs, scene.bullets) {
         val fromPairs = scene.gamePairs.mapNotNull { line ->
             val parts = line.split("=", limit = 2)
             if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
@@ -937,11 +984,20 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
         }
         (fromPairs.ifEmpty { fallback }).take(8)
     }
-    val rightOrder = remember(scene.id) { pairs.indices.shuffled() }
-    var selectedLeft by remember(scene.id) { mutableStateOf<Int?>(null) }
-    var matched by remember(scene.id) { mutableStateOf<Set<Int>>(emptySet()) }
-    var mistakes by remember(scene.id) { mutableStateOf(0) }
-    var wrongRight by remember(scene.id) { mutableStateOf<Int?>(null) }
+    // Pairing progress is saveable as a set: order, matched pairs,
+    // mistakes and the reported flag survive rotation together, so a
+    // half-finished game neither reshuffles nor double-reports.
+    var rightOrder by rememberSaveable(
+        scene.id,
+        saver = listSaver<List<Int>, Int>(save = { it }, restore = { it }),
+    ) { mutableStateOf(pairs.indices.shuffled()) }
+    var selectedLeft by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
+    var matched by rememberSaveable(
+        scene.id,
+        saver = listSaver<Set<Int>, Int>(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf<Set<Int>>(emptySet()) }
+    var mistakes by rememberSaveable(scene.id) { mutableIntStateOf(0) }
+    var wrongRight by rememberSaveable(scene.id) { mutableStateOf<Int?>(null) }
     var reported by rememberSaveable(scene.id) { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -987,7 +1043,17 @@ fun GameScene(scene: Scene, onSubmit: (Int, Int) -> Unit = { _, _ -> }) {
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                rightOrder.forEach { pairIndex ->
+                // Guard against a scene edit changing the pair count
+                // under a restored order.
+                val safeRightOrder = if (
+                    rightOrder.size == pairs.size &&
+                    rightOrder.all { it in pairs.indices }
+                ) {
+                    rightOrder
+                } else {
+                    pairs.indices.toList()
+                }
+                safeRightOrder.forEach { pairIndex ->
                     val done = pairIndex in matched
                     GameCard(
                         text = pairs[pairIndex].second,
@@ -1071,10 +1137,22 @@ private fun GameCard(text: String, state: Int, onClick: () -> Unit) {
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = container),
-        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        modifier = Modifier.fillMaxWidth()
+            .semantics {
+                contentDescription = text + when (state) {
+                    1 -> "，已选中"
+                    2 -> "，已配对"
+                    3 -> "，配对错误"
+                    else -> ""
+                }
+                role = Role.Button
+                selected = state == 1 || state == 2
+            }
+            .clickable { onClick() },
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+            Modifier.heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text, style = AtelierTheme.text.bodyLarge, modifier = Modifier.weight(1f))
@@ -1267,7 +1345,7 @@ fun Scene3DSim(simKind: String) {
                         selected = solidIndex == index,
                         onClick = { solidIndex = index },
                         label = { Text(label) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     )
                 }
             }
@@ -1596,7 +1674,9 @@ fun ActionAnnotateCard(action: ClassroomAction.Annotate) {
 /** Instant vote card: tap an option, see your choice highlighted. */
 @Composable
 fun ActionPollCard(action: ClassroomAction.Poll) {
-    var voted by remember(action) { mutableStateOf<Int?>(null) }
+    var voted by rememberSaveable(action.question, action.options) {
+        mutableStateOf<Int?>(null)
+    }
     Card(colors = CardDefaults.cardColors(containerColor = AtelierTheme.colors.tertiaryContainer)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1622,6 +1702,12 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
                             if (chosen) AtelierTheme.colors.primary
                             else AtelierTheme.colors.surface,
                         )
+                        .heightIn(min = 48.dp)
+                        .semantics {
+                            contentDescription = "选项 ${'A' + index}：$option"
+                            role = Role.RadioButton
+                            selected = chosen
+                        }
                         .clickable { voted = index }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1655,8 +1741,12 @@ fun ActionPollCard(action: ClassroomAction.Poll) {
  */
 @Composable
 fun ActionTimerCard(action: ClassroomAction.Timer) {
-    var remaining by remember(action) { mutableStateOf(action.seconds) }
-    var running by remember(action) { mutableStateOf(true) }
+    var remaining by rememberSaveable(action.seconds, action.label) {
+        mutableIntStateOf(action.seconds)
+    }
+    var running by rememberSaveable(action.seconds, action.label) {
+        mutableStateOf(true)
+    }
     LaunchedEffect(running, action) {
         while (running && remaining > 0) {
             kotlinx.coroutines.delay(1000L)

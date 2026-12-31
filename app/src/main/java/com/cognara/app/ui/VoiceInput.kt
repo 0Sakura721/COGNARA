@@ -138,19 +138,33 @@ fun VoiceInputButton(
     val context = LocalContext.current
     var listening by remember { mutableStateOf(false) }
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    // True after the user taps stop: stopListening() asks the service
+    // to finish and still deliver its final result, so the recognizer
+    // must stay alive until onResults / onError (the terminal states),
+    // which destroy it. Destroying immediately discarded the result.
+    var stopping by remember { mutableStateOf(false) }
 
-    fun stop() {
-        runCatching { recognizer?.stopListening() }
+    fun destroyRecognizer() {
         runCatching { recognizer?.destroy() }
         recognizer = null
         listening = false
+        stopping = false
+    }
+
+    fun stop() {
+        val sr = recognizer
+        if (sr == null) {
+            listening = false
+            return
+        }
+        stopping = true
+        listening = false
+        runCatching { sr.stopListening() }
+            .onFailure { destroyRecognizer() }
     }
 
     DisposableEffect(Unit) {
-        onDispose {
-            runCatching { recognizer?.destroy() }
-            recognizer = null
-        }
+        onDispose { destroyRecognizer() }
     }
 
     fun start() {
@@ -158,7 +172,7 @@ fun VoiceInputButton(
             onError("这台设备没有可用的语音识别服务，可以打字提问")
             return
         }
-        stop()
+        destroyRecognizer()
         val sr = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer = sr
         sr.setRecognitionListener(object : RecognitionListener {
@@ -166,14 +180,24 @@ fun VoiceInputButton(
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) = Unit
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() { listening = false }
+            override fun onEndOfSpeech() {
+                // Not terminal: the final result is still coming.
+                if (!stopping) listening = false
+            }
+
             override fun onError(error: Int) {
-                listening = false
+                val wasStopping = stopping
+                destroyRecognizer()
+                // A no-match right after a manual stop is just the
+                // user ending early, not an error worth a message.
+                if (wasStopping && error == SpeechRecognizer.ERROR_NO_MATCH) {
+                    return
+                }
                 onError(recognitionErrorText(error))
             }
 
             override fun onResults(results: Bundle?) {
-                listening = false
+                destroyRecognizer()
                 val text = firstResult(results)
                 if (text.isNotBlank()) onText(text) else onError("没听清，再试一次或打字提问")
             }
@@ -183,7 +207,7 @@ fun VoiceInputButton(
         })
         runCatching { sr.startListening(recognizerIntent(partialResults = false)) }
             .onFailure {
-                listening = false
+                destroyRecognizer()
                 onError("语音识别启动失败，可以打字提问")
             }
     }
@@ -197,7 +221,7 @@ fun VoiceInputButton(
 
     val tokens = cognaraTokens()
     Box(
-        modifier.size(40.dp).clip(CircleShape)
+        modifier.size(48.dp).clip(CircleShape)
             .semantics {
                 contentDescription = if (listening) "停止录音" else "语音输入"
                 role = Role.Button
@@ -324,6 +348,11 @@ fun TranscriptionPanel(
                     }
                     if (active) {
                         handler.postDelayed({ startRound[0]?.invoke() }, 250)
+                    } else {
+                        // Terminal result after a manual stop: release
+                        // the recognizer now instead of waiting for the
+                        // delayed force-clean.
+                        destroyRecognizer()
                     }
                 }
 
