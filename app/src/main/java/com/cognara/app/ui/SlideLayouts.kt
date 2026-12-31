@@ -552,7 +552,8 @@ internal fun PptBulletRow(
                 buildAnnotatedString {
                     if (head != null) {
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                            append(head).append("：")
+                            append(head)
+                            append("：")
                         }
                     }
                     append(bodyText)
@@ -846,6 +847,7 @@ fun SlideBulletLayout(
     SlideCanvas(modifier = modifier) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val scale = pptScale(maxWidth)
+            val slideMaxHeight = maxHeight
             Column(
                 Modifier.fillMaxSize()
                     .padding(horizontal = scale.padH, vertical = scale.padTop - 4.dp),
@@ -853,7 +855,7 @@ fun SlideBulletLayout(
             ) {
                 PptHeader(title, eyebrow, p, scale, trailing = "${bullets.size} 条要点")
                 val visibleBullets = bullets.take(
-                    (((maxHeight.value - 150f) / 44f).toInt()).coerceIn(2, 5),
+                    (((slideMaxHeight.value - 150f) / 44f).toInt()).coerceIn(2, 5),
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     visibleBullets.forEachIndexed { index, item ->
@@ -1167,6 +1169,7 @@ fun SlideStepsLayout(
     SlideCanvas(modifier = modifier) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val scale = pptScale(maxWidth)
+            val slideMaxHeight = maxHeight
             Column(
                 Modifier.fillMaxSize()
                     .padding(horizontal = scale.padH, vertical = scale.padTop - 4.dp),
@@ -1226,7 +1229,7 @@ fun SlideStepsLayout(
                     }
                 } else {
                     val visibleSteps = steps.take(
-                        (((maxHeight.value - 150f) / 56f).toInt()).coerceIn(2, 5),
+                        (((slideMaxHeight.value - 150f) / 56f).toInt()).coerceIn(2, 5),
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         visibleSteps.forEachIndexed { index, step ->

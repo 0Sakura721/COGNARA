@@ -2422,7 +2422,9 @@ private fun StageCard(
     ) {
         Column(Modifier.fillMaxSize()) {
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                val boardHeight = (maxHeight * 0.68f).coerceIn(118.dp, 216.dp)
+                val stageMaxWidth = maxWidth
+                val stageMaxHeight = maxHeight
+                val boardHeight = (stageMaxHeight * 0.68f).coerceIn(118.dp, 216.dp)
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -2578,8 +2580,8 @@ private fun StageCard(
                     )
                     Box(
                         Modifier.offset(
-                            x = maxWidth * laserX - 13.dp,
-                            y = maxHeight * laserY - 13.dp,
+                            x = stageMaxWidth * laserX - 13.dp,
+                            y = stageMaxHeight * laserY - 13.dp,
                         )
                             .size(26.dp).clip(CircleShape)
                             .background(
