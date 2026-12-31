@@ -48,6 +48,179 @@ object Playback {
 }
 
 /**
+ * Playback rhythm: how long each stage action holds the floor and how
+ * much breath sits between actions, so the classroom feels paced like a
+ * teacher talking rather than a slideshow flipping on a metronome.
+ * Pure functions (no Android types) so the pacing is unit-testable and
+ * the subtitle karaoke, the sequencer delay and the TTS sentence queue
+ * all read from the same numbers.
+ */
+object PlaybackRhythm {
+
+    private val sentenceEnders = setOf('。', '！', '？', '!', '?', '…')
+    private val clauseEnders = setOf('，', '、', '；', '：', ',', ';', ':')
+
+    /**
+     * Split narration into speakable sentences, keeping the ending
+     * punctuation attached. Very short fragments (a lone "好。") merge
+     * into the previous sentence so TTS does not stutter on them.
+     */
+    fun splitSentences(text: String): List<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val raw = mutableListOf<String>()
+        val current = StringBuilder()
+        for (ch in trimmed) {
+            current.append(ch)
+            if (ch in sentenceEnders) {
+                raw.add(current.toString().trim())
+                current.clear()
+            }
+        }
+        if (current.isNotBlank()) raw.add(current.toString().trim())
+        val merged = mutableListOf<String>()
+        for (sentence in raw) {
+            if (sentence.isEmpty()) continue
+            if (merged.isNotEmpty() && sentence.length <= 3) {
+                merged[merged.lastIndex] = merged.last() + sentence
+            } else {
+                merged.add(sentence)
+            }
+        }
+        return merged.ifEmpty { listOf(trimmed) }
+    }
+
+    /**
+     * Estimated speaking time for [text] at 1x speed: roughly 4.6
+     * Chinese characters per second, with a breath after clause and
+     * sentence punctuation. Latin/digit runs read faster per glyph.
+     */
+    fun speakMillis(text: String): Long {
+        if (text.isBlank()) return 0L
+        var millis = 0L
+        for (ch in text) {
+            millis += when {
+                ch in sentenceEnders -> 460L
+                ch in clauseEnders -> 220L
+                ch.isWhitespace() -> 30L
+                ch.code in 0x4E00..0x9FFF -> 215L
+                ch.isLetterOrDigit() -> 95L
+                else -> 60L
+            }
+        }
+        return millis.coerceIn(1_800L, 16_000L)
+    }
+
+    /** Silence the TTS queue inserts between two spoken sentences. */
+    fun sentenceGapMillis(sentence: String): Long =
+        if (sentence.trimEnd().lastOrNull() in setOf('？', '?')) 520L else 380L
+
+    /** How long one action holds the stage at 1x speed. */
+    fun actionMillis(action: ClassroomAction): Long = when (action) {
+        is ClassroomAction.Speak -> speakMillis(action.text)
+        is ClassroomAction.BoardText,
+        is ClassroomAction.BoardShape,
+        is ClassroomAction.BoardChart,
+        -> 1_150L
+        is ClassroomAction.Spotlight -> 1_800L
+        is ClassroomAction.Laser -> 1_500L
+        is ClassroomAction.Pause -> (action.seconds * 1000f).toLong()
+            .coerceIn(400L, 30_000L)
+        is ClassroomAction.Ask -> 0L
+        is ClassroomAction.Highlight,
+        is ClassroomAction.Underline,
+        is ClassroomAction.CircleMark,
+        is ClassroomAction.Arrow,
+        -> 1_550L
+        is ClassroomAction.Table -> 2_500L
+        is ClassroomAction.CodeHighlight -> 1_750L
+        is ClassroomAction.QuizPrompt -> maxOf(2_600L, speakMillis(action.text))
+        is ClassroomAction.DiscussionStart -> 2_900L
+        is ClassroomAction.SummaryCard -> maxOf(3_100L, speakMillis(action.text))
+        is ClassroomAction.Zoom -> 2_000L
+        is ClassroomAction.Annotate -> 1_800L
+        is ClassroomAction.Poll -> 3_600L
+        is ClassroomAction.Timer ->
+            (action.seconds * 1000L).coerceIn(600L, 30_000L)
+    }
+
+    /**
+     * Breath after [action] before [next] starts: a beat to absorb a
+     * board stroke or a highlight, a longer beat before the teacher
+     * turns a question on the learner, none inside a speak run (the
+     * sentence gaps already pace it).
+     */
+    fun breathMillis(action: ClassroomAction, next: ClassroomAction?): Long {
+        if (next == null) return 650L
+        return when {
+            next is ClassroomAction.Ask -> 700L
+            action is ClassroomAction.Speak && next is ClassroomAction.Speak -> 260L
+            action is ClassroomAction.Speak -> 420L
+            action is ClassroomAction.BoardText ||
+                action is ClassroomAction.BoardShape ||
+                action is ClassroomAction.BoardChart ||
+                action is ClassroomAction.Table -> 380L
+            action is ClassroomAction.Highlight ||
+                action is ClassroomAction.Underline ||
+                action is ClassroomAction.CircleMark ||
+                action is ClassroomAction.Arrow ||
+                action is ClassroomAction.Spotlight ||
+                action is ClassroomAction.Laser ||
+                action is ClassroomAction.Zoom ||
+                action is ClassroomAction.Annotate -> 300L
+            action is ClassroomAction.Pause -> 200L
+            else -> 350L
+        }
+    }
+
+    /**
+     * Smooth whole-course progress including the position inside the
+     * current scene, so the progress bar glides action by action
+     * instead of jumping a whole scene at a time.
+     */
+    fun smoothProgress(
+        sceneIndex: Int,
+        actionIndex: Int,
+        actionCount: Int,
+        sceneCount: Int,
+        finished: Boolean,
+    ): Float {
+        if (sceneCount <= 0) return 0f
+        if (finished) return 1f
+        val within = if (actionCount <= 0) {
+            0f
+        } else {
+            (actionIndex.coerceIn(0, actionCount)).toFloat() / actionCount.toFloat()
+        }
+        return ((sceneIndex + within) / sceneCount.toFloat()).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Karaoke position inside [text] at overall [progress] (0..1):
+     * the current sentence index plus how far through that sentence
+     * the voice has travelled, weighted by sentence length.
+     */
+    fun karaokeAt(text: String, progress: Float): Pair<Int, Float> {
+        val sentences = splitSentences(text)
+        if (sentences.isEmpty()) return 0 to 0f
+        val total = sentences.sumOf { it.length }.coerceAtLeast(1)
+        var target = (progress.coerceIn(0f, 1f) * total)
+        for ((index, sentence) in sentences.withIndex()) {
+            if (target < sentence.length || index == sentences.lastIndex) {
+                val local = if (sentence.isEmpty()) {
+                    1f
+                } else {
+                    (target / sentence.length).coerceIn(0f, 1f)
+                }
+                return index to local
+            }
+            target -= sentence.length
+        }
+        return sentences.lastIndex to 1f
+    }
+}
+
+/**
  * Action Engine vocabulary: what the teacher agent can do on stage.
  * 21 kinds of stage actions in the native classroom engine: the last
  * four are zoom (stage magnifier), annotate (handwritten stroke note),
