@@ -18,6 +18,7 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -37,21 +38,45 @@ object ZipExporter {
         return out.toByteArray()
     }
 
+    private const val MAX_COURSE_JSON_BYTES = 16 * 1024 * 1024
+    private const val MAX_ZIP_ENTRIES = 2_000
+
     /** Import a course zip; also tolerates raw course JSON bytes. */
     fun import(bytes: ByteArray): Course? {
         runCatching {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
                 var entry = zip.nextEntry
-                while (entry != null) {
+                var scanned = 0
+                while (entry != null && scanned < MAX_ZIP_ENTRIES) {
+                    scanned++
                     if (entry.name.endsWith("course.json", ignoreCase = true)) {
-                        val text = zip.readBytes().toString(Charsets.UTF_8)
-                        return Exporter.fromJson(text)
+                        // Capped read (zip-bomb guard); a course.json that
+                        // fails to parse does not end the search — a later
+                        // entry may be the intact one.
+                        val data = readCapped(zip, MAX_COURSE_JSON_BYTES)
+                        if (data != null) {
+                            Exporter.fromJson(data.toString(Charsets.UTF_8))
+                                ?.let { return it }
+                        }
                     }
                     entry = zip.nextEntry
                 }
             }
         }
         return Exporter.fromJson(bytes.toString(Charsets.UTF_8))
+    }
+
+    /** Read at most [cap] bytes; null when the entry is larger. */
+    private fun readCapped(zip: ZipInputStream, cap: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val read = zip.read(buffer, 0, minOf(buffer.size, cap + 1 - out.size()))
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            if (out.size() > cap) return null
+        }
+        return out.toByteArray()
     }
 }
 
@@ -103,16 +128,31 @@ object PptxExporter {
         """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" + "\n" + body
 
     private fun esc(text: String): String = buildString(text.length) {
-        for (c in text) {
-            when (c) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                '\'' -> append("&apos;")
-                '\n', '\r', '\t' -> append(' ')
-                else -> if (c.code >= 0x20) append(c)
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c == '&' -> append("&amp;")
+                c == '<' -> append("&lt;")
+                c == '>' -> append("&gt;")
+                c == '"' -> append("&quot;")
+                c == '\'' -> append("&apos;")
+                c == '\n' || c == '\r' || c == '\t' -> append(' ')
+                // XML 1.0 illegal: controls, U+FFFE / U+FFFF, and unpaired
+                // surrogates (a lone half makes strict parsers reject the
+                // whole slide part).
+                c.code < 0x20 || c.code == 0xFFFE || c.code == 0xFFFF -> Unit
+                c.isHighSurrogate() -> {
+                    val next = text.getOrNull(i + 1)
+                    if (next != null && next.isLowSurrogate()) {
+                        append(c).append(next)
+                        i++
+                    }
+                }
+                c.isLowSurrogate() -> Unit
+                else -> append(c)
             }
+            i++
         }
     }
 
@@ -444,12 +484,21 @@ object ExportFiles {
         mimeType: String,
         write: (java.io.OutputStream) -> Unit,
     ): File? = withContext(Dispatchers.IO) {
-        val file = runCatching {
+        var target: File? = null
+        val file = try {
             val dir = File(context.filesDir, "Downloads").apply { mkdirs() }
-            uniqueFile(dir, fileName).also { target ->
-                target.outputStream().buffered().use { write(it) }
+            uniqueFile(dir, fileName).also {
+                target = it
+                it.outputStream().buffered().use { out -> write(out) }
             }
-        }.getOrNull() ?: return@withContext null
+        } catch (e: CancellationException) {
+            target?.let { runCatching { it.delete() } }
+            throw e
+        } catch (e: Exception) {
+            // Never leave a half-written export behind to be shared.
+            target?.let { runCatching { it.delete() } }
+            return@withContext null
+        }
         publishToDownloads(context, file, mimeType)
         file
     }
@@ -464,10 +513,20 @@ object ExportFiles {
         bytes: ByteArray,
         mimeType: String,
     ): File? = withContext(Dispatchers.IO) {
-        val file = runCatching {
+        var target: File? = null
+        val file = try {
             val dir = File(context.filesDir, "Downloads").apply { mkdirs() }
-            uniqueFile(dir, fileName).apply { writeBytes(bytes) }
-        }.getOrNull() ?: return@withContext null
+            uniqueFile(dir, fileName).also {
+                target = it
+                it.writeBytes(bytes)
+            }
+        } catch (e: CancellationException) {
+            target?.let { runCatching { it.delete() } }
+            throw e
+        } catch (e: Exception) {
+            target?.let { runCatching { it.delete() } }
+            return@withContext null
+        }
         publishToDownloads(context, file, mimeType)
         file
     }
@@ -495,16 +554,30 @@ object ExportFiles {
                         file.inputStream().use { input -> input.copyTo(output) }
                     } ?: error("no output stream")
                     true
-                }.getOrDefault(false)
+                }.getOrElse { e ->
+                    if (e is CancellationException) {
+                        resolver.delete(uri, null, null)
+                        throw e
+                    }
+                    false
+                }
                 if (!copied) {
                     resolver.delete(uri, null, null)
                     return@runCatching false
                 }
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                if (resolver.update(uri, values, null, null) <= 0) {
+                    // Still pending = invisible in Downloads; do not
+                    // report success for a file nobody can see.
+                    resolver.delete(uri, null, null)
+                    return@runCatching false
+                }
                 true
-            }.getOrDefault(false)
+            }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                false
+            }
         }
 
     /** File-name-safe version of a course/doc title (mirrors the UI helper). */

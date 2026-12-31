@@ -160,14 +160,24 @@ object SimDsl {
                 val obj = varsArray.optJSONObject(i) ?: continue
                 val name = obj.optString("name").trim()
                 if (!namePattern.matches(name)) throw DslError("变量名「$name」无效")
-                if (name in reservedNames) throw DslError("变量名「$name」是保留名，请换一个")
-                if (variables.any { it.name == name }) throw DslError("变量「$name」重复声明")
+                // Reserved names match case-insensitively: E / PI / Tau / X
+                // would otherwise shadow (or be shadowed by) the constants
+                // and axis variables the expressions already use.
+                if (name.lowercase() in reservedNames) {
+                    throw DslError("变量名「$name」是保留名，请换一个")
+                }
+                if (variables.any { it.name.equals(name, ignoreCase = true) }) {
+                    throw DslError("变量「$name」重复声明")
+                }
                 var min = obj.optDouble("min", 0.0)
                 var max = obj.optDouble("max", 1.0)
                 if (!min.isFinite() || !max.isFinite() || max <= min) {
                     min = 0.0
                     max = 1.0
                 }
+                val cappedVar = capRange(min, max)
+                min = cappedVar.first
+                max = cappedVar.second
                 val value = obj.optDouble("value", obj.optDouble("default", (min + max) / 2))
                     .takeIf { it.isFinite() }?.coerceIn(min, max) ?: (min + max) / 2
                 variables.add(
@@ -268,12 +278,35 @@ object SimDsl {
         if (array != null && array.length() >= 2) {
             val min = array.optDouble(0, defaultMin)
             val max = array.optDouble(1, defaultMax)
-            if (min.isFinite() && max.isFinite()) return min to max
+            if (min.isFinite() && max.isFinite()) return capRange(min, max)
         }
         val min = root.optDouble(minKey, defaultMin)
         val max = root.optDouble(maxKey, defaultMax)
-        return (if (min.isFinite()) min else defaultMin) to
-            (if (max.isFinite()) max else defaultMax)
+        return capRange(
+            if (min.isFinite()) min else defaultMin,
+            if (max.isFinite()) max else defaultMax,
+        )
+    }
+
+    /**
+     * Keep ranges drawable: magnitude capped at 1e6 (a 1e308 span makes
+     * every pixel step overflow) and span at least 1e-9 (a microscopic
+     * span collapses the axis / slider to a single value).
+     */
+    private fun capRange(min: Double, max: Double): Pair<Double, Double> {
+        var lo = min.coerceIn(-1e6, 1e6)
+        var hi = max.coerceIn(-1e6, 1e6)
+        if (hi < lo) return lo to hi // inverted range: caller rejects it
+        if (hi - lo < 1e-9) {
+            val mid = (lo + hi) / 2
+            lo = (mid - 5e-10).coerceAtLeast(-1e6)
+            hi = lo + 1e-9
+            if (hi > 1e6) {
+                hi = 1e6
+                lo = hi - 1e-9
+            }
+        }
+        return lo to hi
     }
 
     /** Built-in quadratic DSL used by local templates and as a demo. */

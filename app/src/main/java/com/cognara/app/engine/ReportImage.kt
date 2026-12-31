@@ -92,7 +92,9 @@ object ReportImage {
         try {
             draw(Canvas(bitmap), data)
             val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                "报告图片编码失败"
+            }
             return out.toByteArray()
         } finally {
             bitmap.recycle()

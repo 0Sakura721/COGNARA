@@ -2,6 +2,8 @@ package com.cognara.app.engine
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -11,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -81,13 +84,63 @@ val succeeded: Boolean get() = text.isNotBlank()
 */
 object OcrEngine {
 
+/** Long-edge cap: bigger photos are downsampled before recognition. */
+private const val MAX_EDGE = 4096
+private const val TIMEOUT_MS = 30_000L
+
+/** Scale [bitmap] down so its long edge is at most [MAX_EDGE]. */
+private fun downsample(bitmap: Bitmap): Bitmap {
+val longEdge = maxOf(bitmap.width, bitmap.height)
+if (longEdge <= MAX_EDGE) return bitmap
+val scale = MAX_EDGE.toFloat() / longEdge
+return Bitmap.createScaledBitmap(
+bitmap,
+(bitmap.width * scale).toInt().coerceAtLeast(1),
+(bitmap.height * scale).toInt().coerceAtLeast(1),
+true,
+)
+}
+
 /** OCR an archived image file (EXIF rotation honoured by ML Kit). */
 suspend fun recognizeFile(context: Context, file: File): OcrOutcome {
 if (!file.exists() || file.length() == 0L) {
 return OcrOutcome("", "图片文件不存在或为空")
 }
 val image = try {
+val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+BitmapFactory.decodeFile(file.absolutePath, bounds)
+if (maxOf(bounds.outWidth, bounds.outHeight) > MAX_EDGE) {
+// Decode a downsampled copy ourselves (fromFilePath would load the
+// full-resolution photo); carry EXIF rotation over manually.
+var sample = 1
+while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) {
+sample *= 2
+}
+val decoded = BitmapFactory.decodeFile(
+file.absolutePath,
+BitmapFactory.Options().apply { inSampleSize = sample },
+) ?: return OcrOutcome("", "读不到这张图片")
+val rotation = runCatching {
+when (ExifInterface(file.absolutePath).getAttributeInt(
+ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL,
+)) {
+ExifInterface.ORIENTATION_ROTATE_90 -> 90
+ExifInterface.ORIENTATION_ROTATE_180 -> 180
+ExifInterface.ORIENTATION_ROTATE_270 -> 270
+else -> 0
+}
+}.getOrDefault(0)
+val scaled = downsample(decoded)
+try {
+InputImage.fromBitmap(scaled, rotation)
+} finally {
+if (scaled !== decoded) decoded.recycle()
+}
+} else {
 InputImage.fromFilePath(context.applicationContext, Uri.fromFile(file))
+}
+} catch (e: CancellationException) {
+throw e
 } catch (e: Exception) {
 return OcrOutcome("", "读不到这张图片：${e.message?: "未知错误"}")
 }
@@ -95,8 +148,16 @@ return recognize(image)
 }
 
 /** OCR an in-memory bitmap (e.g. a camera preview frame). */
-suspend fun recognizeBitmap(bitmap: Bitmap, rotationDegrees: Int = 0): OcrOutcome =
-recognize(InputImage.fromBitmap(bitmap, rotationDegrees))
+suspend fun recognizeBitmap(bitmap: Bitmap, rotationDegrees: Int = 0): OcrOutcome {
+val image = try {
+InputImage.fromBitmap(downsample(bitmap), rotationDegrees)
+} catch (e: CancellationException) {
+throw e
+} catch (e: Exception) {
+return OcrOutcome("", "读不到这张图片：${e.message?: "未知错误"}")
+}
+return recognize(image)
+}
 
 private suspend fun recognize(image: InputImage): OcrOutcome =
 withContext(Dispatchers.Default) {
@@ -106,7 +167,8 @@ TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
 return@withContext OcrOutcome("", "OCR 引擎初始化失败：${e.message?: "未知错误"}")
 }
 try {
-val result = suspendCancellableCoroutine { cont ->
+val result = withTimeoutOrNull(TIMEOUT_MS) {
+suspendCancellableCoroutine { cont ->
 recognizer.process(image)
 .addOnSuccessListener { text ->
 if (cont.isActive) cont.resume(text)
@@ -115,6 +177,7 @@ if (cont.isActive) cont.resume(text)
 if (cont.isActive) cont.resumeWithException(error)
 }
 }
+} ?: return@withContext OcrOutcome("", "OCR 识别超时，请换一张更清晰的图片重试")
 val blocks = result.textBlocks.map { block ->
 block.lines.map { line -> line.text}
 }

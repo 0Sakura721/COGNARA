@@ -35,8 +35,12 @@ object StudyStats {
         wrongItems = wrongItems(attempts),
     )
 
+    // Sane window (1970..2100): imported / corrupted attempt timestamps
+    // outside it would make Instant throw or poison streak maths, so
+    // they collapse onto the nearest edge instead of crashing stats.
     private fun epochDay(millis: Long): Long =
-        Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+        Instant.ofEpochMilli(millis.coerceIn(0L, 4_102_444_800_000L))
+            .atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
 
     /** Consecutive days with at least one attempt, ending today or yesterday. */
     fun streakDays(attempts: List<AttemptRecord>, now: Long = System.currentTimeMillis()): Int {

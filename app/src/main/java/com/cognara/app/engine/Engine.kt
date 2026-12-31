@@ -132,6 +132,11 @@ object ActionEngine {
             action is ClassroomAction.BoardChart ||
             action is ClassroomAction.Table
 
+    /** Finite float only: "NaN" / "Infinity" parse as floats in Kotlin
+     *  but must never reach stage coordinates or chart values. */
+    private fun finiteFloat(text: String): Float? =
+        text.trim().toFloatOrNull()?.takeIf { it.isFinite() }
+
     /**
      * Parse one action line (21 kinds):
      * speak:文本 / board:文本 / shape:circle|rect|arrow|line|triangle /
@@ -162,12 +167,12 @@ object ActionEngine {
             "shape" -> rest.lowercase().takeIf {
                 it in setOf("circle", "rect", "arrow", "line", "triangle")
             }?.let { ClassroomAction.BoardShape(it) }
-            "chart" -> rest.split(",").mapNotNull { it.trim().toFloatOrNull() }
+            "chart" -> rest.split(",").mapNotNull { finiteFloat(it) }
                 .takeIf { it.isNotEmpty() }?.let { ClassroomAction.BoardChart(it) }
             "spotlight" -> rest.toIntOrNull()?.takeIf { it >= 0 }
                 ?.let { ClassroomAction.Spotlight(it) }
             "laser" -> {
-                val parts = rest.split(",").mapNotNull { it.trim().toFloatOrNull() }
+                val parts = rest.split(",").mapNotNull { finiteFloat(it) }
                 if (parts.size == 2) {
                     ClassroomAction.Laser(
                         parts[0].coerceIn(0f, 1f),
@@ -175,7 +180,7 @@ object ActionEngine {
                     )
                 } else null
             }
-            "pause" -> rest.toFloatOrNull()?.takeIf { it >= 0f }
+            "pause" -> finiteFloat(rest)?.takeIf { it >= 0f }
                 ?.let { ClassroomAction.Pause(it.coerceAtMost(30f)) }
             "ask" -> ClassroomAction.Ask(rest)
             "highlight" -> bulletMark(rest) { index, text ->
@@ -231,8 +236,8 @@ object ActionEngine {
         }
         val sides = rest.split(">", "->", "→")
         if (sides.size != 2) return null
-        val from = sides[0].split(",").mapNotNull { it.trim().toFloatOrNull() }
-        val to = sides[1].split(",").mapNotNull { it.trim().toFloatOrNull() }
+        val from = sides[0].split(",").mapNotNull { finiteFloat(it) }
+        val to = sides[1].split(",").mapNotNull { finiteFloat(it) }
         if (from.size != 2 || to.size != 2) return null
         return ClassroomAction.Arrow(
             from[0].coerceIn(0f, 1f), from[1].coerceIn(0f, 1f),
@@ -258,7 +263,7 @@ object ActionEngine {
         val atParts = rest.split("@", limit = 2)
         val target = atParts[0].trim()
         if (target.isEmpty()) return null
-        val scale = atParts.getOrNull(1)?.trim()?.toFloatOrNull()
+        val scale = atParts.getOrNull(1)?.let { finiteFloat(it) }
             ?.coerceIn(1.1f, 3f) ?: 1.6f
         val index = target.toIntOrNull()
         if (index != null) {
@@ -266,7 +271,7 @@ object ActionEngine {
             val y = (0.30f + index * 0.13f).coerceAtMost(0.88f)
             return ClassroomAction.Zoom(index, scale, 0.5f, y)
         }
-        val point = target.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        val point = target.split(",").mapNotNull { finiteFloat(it) }
         if (point.size == 2 && target.contains(",")) {
             return ClassroomAction.Zoom(
                 -1, scale,
@@ -355,7 +360,7 @@ object ActionEngine {
                 line.startsWith("shape:") -> actions.add(ClassroomAction.BoardShape(line.removePrefix("shape:").trim()))
                 line.startsWith("chart:") -> {
                     val values = line.removePrefix("chart:").split(",")
-                        .mapNotNull { it.trim().toFloatOrNull() }
+                        .mapNotNull { finiteFloat(it) }
                     if (values.isNotEmpty()) actions.add(ClassroomAction.BoardChart(values))
                 }
             }

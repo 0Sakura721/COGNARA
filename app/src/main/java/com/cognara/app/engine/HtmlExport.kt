@@ -401,7 +401,7 @@ object HtmlExport {
                 question.querySelectorAll('.opt.selected').forEach(function(option){
                   picked.push(option.getAttribute('data-index'));
                 });
-                picked.sort();
+                picked.sort(function(a, b) { return Number(a) - Number(b); });
                 ok = picked.length > 0 &&
                   picked.join(',') === (question.getAttribute('data-answer') || '');
               }

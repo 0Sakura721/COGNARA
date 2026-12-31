@@ -249,7 +249,8 @@ object ExprEngine {
         private fun peek(): Token? = tokens.getOrNull(pos)
         private fun next(): Token? = tokens.getOrNull(pos++)
         private fun peekOp(symbol: String): Boolean = (peek() as? Token.Op)?.symbol == symbol
-        private fun peekIdent(name: String): Boolean = (peek() as? Token.Ident)?.name == name
+        private fun peekIdent(name: String): Boolean =
+            (peek() as? Token.Ident)?.name?.lowercase() == name
 
         fun expectEnd() {
             if (pos < tokens.size) throw ExprError("trailing tokens")
@@ -301,8 +302,12 @@ object ExprEngine {
                         next()
                         left = Node.Binary(op, left, parseUnary())
                     }
-                    // implicit multiplication: 2x / 2(x+1) / (x+1)(x-1) / a sin(x)
-                    peek() is Token.Number || peek() is Token.Ident || peekOp("(") -> {
+                    // implicit multiplication: 2x / 2(x+1) / (x+1)(x-1) / a sin(x).
+                    // Logic keywords are not factors: "x and y" must reach
+                    // parseAnd instead of multiplying x by a variable "and".
+                    peek() is Token.Number || peekOp("(") ||
+                        (peek() as? Token.Ident)?.name?.lowercase()
+                            ?.let { it !in setOf("and", "or", "not") } == true -> {
                         left = Node.Binary("*", left, parseUnary())
                     }
                     else -> return left
@@ -363,7 +368,9 @@ object ExprEngine {
                         if (!arityOk) throw ExprError("wrong argument count for $name")
                         Node.Call(name, args)
                     }
-                    name in constants && token.name !in variables -> Node.Num(constants.getValue(name))
+                    // Reserved constants are case-insensitive and cannot be
+                    // shadowed by a same-named variable (E / PI / Tau).
+                    name in constants -> Node.Num(constants.getValue(name))
                     else -> {
                         variables.add(token.name)
                         Node.Var(token.name)

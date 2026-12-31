@@ -32,6 +32,9 @@ object CodeRunner {
     private const val MAX_STEPS = 300_000
     private const val MAX_DEPTH = 100
     private const val MAX_OUTPUT_CHARS = 20_000
+    private const val MAX_STRING_CHARS = 1_000_000
+    private const val MAX_LIST_ITEMS = 200_000
+    private const val MAX_DISPLAY_DEPTH = 32
 
     fun run(code: String): String {
         val interpreter = Interpreter()
@@ -42,6 +45,10 @@ object CodeRunner {
             (partial + "\n第 ${e.line} 行出错：" + e.message).trim()
         } catch (e: StackOverflowError) {
             (interpreter.outputText() + "\n运行出错：递归太深，已停止").trim()
+        } catch (e: Exception) {
+            // Last-resort guard: classroom code must never crash the app.
+            (interpreter.outputText() +
+                "\n运行出错：${e.message ?: "未知错误"}，已停止").trim()
         }
     }
 
@@ -65,20 +72,49 @@ object CodeRunner {
             val line: Int,
         ) : Value()
 
-        fun display(): String = when (this) {
+        fun display(): String {
+            val text = displayAt(0)
+            return if (text.length > MAX_OUTPUT_CHARS) {
+                text.take(MAX_OUTPUT_CHARS) + "…（已截断）"
+            } else {
+                text
+            }
+        }
+
+        // Depth-capped: a self-referential list (a.append(a)) must render
+        // as [[...]] instead of recursing until StackOverflow.
+        private fun displayAt(depth: Int): String = when (this) {
             is Num -> formatNumber(v)
             is Str -> v
             // Lowercase kept for compatibility with pre-Python courses.
             is Bool -> v.toString()
             is None -> "None"
-            is ListVal -> items.joinToString(", ", "[", "]") { it.repr() }
-            is DictVal -> entries.values.joinToString(", ", "{", "}") {
-                "${it.first.repr()}: ${it.second.repr()}"
+            is ListVal -> if (depth >= MAX_DISPLAY_DEPTH) {
+                "[...]"
+            } else {
+                val shown = items.take(200).joinToString(", ", "[", "]") {
+                    it.reprAt(depth + 1)
+                }
+                if (items.size > 200) {
+                    shown.dropLast(1) + ", …（共 ${items.size} 项）]"
+                } else {
+                    shown
+                }
+            }
+            is DictVal -> if (depth >= MAX_DISPLAY_DEPTH) {
+                "{...}"
+            } else {
+                entries.values.take(200).joinToString(", ", "{", "}") {
+                    "${it.first.reprAt(depth + 1)}: ${it.second.reprAt(depth + 1)}"
+                }
             }
             is FuncVal -> "<函数 $name>"
         }
 
-        fun repr(): String = if (this is Str) "'$v'" else display()
+        fun repr(): String = reprAt(0)
+
+        private fun reprAt(depth: Int): String =
+            if (this is Str) "'${v.take(1000)}'" else displayAt(depth)
 
         fun truthy(): Boolean = when (this) {
             is Bool -> v
@@ -257,6 +293,19 @@ object CodeRunner {
             out.append(text).append('\n')
         }
 
+        private fun checkString(text: String, line: Int): String {
+            if (text.length > MAX_STRING_CHARS) {
+                throw CodeError(line, "字符串太长（超过 $MAX_STRING_CHARS 个字符），已停止")
+            }
+            return text
+        }
+
+        private fun checkListSize(size: Long, line: Int) {
+            if (size > MAX_LIST_ITEMS) {
+                throw CodeError(line, "列表太长（超过 $MAX_LIST_ITEMS 项），已停止")
+            }
+        }
+
         private fun step(line: Int) {
             steps++
             if (steps > MAX_STEPS) {
@@ -355,7 +404,13 @@ object CodeRunner {
                             val i = indexOf(key, container.items.size, line)
                             container.items[i] = value
                         }
-                        is Value.DictVal -> container.entries[dictKey(key)] = key to value
+                        is Value.DictVal -> {
+                            val k = dictKey(key)
+                            if (k !in container.entries) {
+                                checkListSize(container.entries.size + 1L, line)
+                            }
+                            container.entries[k] = key to value
+                        }
                         else -> throw CodeError(line, "${container.typeName()} 不能用下标赋值")
                     }
                 }
@@ -365,7 +420,10 @@ object CodeRunner {
 
         private fun iterableItems(value: Value, line: Int): List<Value> = when (value) {
             is Value.ListVal -> value.items.toList()
-            is Value.Str -> value.v.map { Value.Str(it.toString()) }
+            is Value.Str -> {
+                checkListSize(value.v.length.toLong(), line)
+                value.v.map { Value.Str(it.toString()) }
+            }
             is Value.DictVal -> value.entries.values.map { it.first }
             else -> throw CodeError(line, "${value.typeName()} 不能用 for 遍历（可用 range/列表/字符串/字典）")
         }
@@ -438,13 +496,16 @@ object CodeRunner {
                 is Expr.Call -> evalCall(expr, env)
                 is Expr.MethodCall -> evalMethod(expr, env)
                 is Expr.FString -> Value.Str(
-                    expr.parts.joinToString("") { part ->
-                        when (part) {
-                            is String -> part
-                            is Expr -> eval(part, env).display()
-                            else -> ""
-                        }
-                    },
+                    checkString(
+                        expr.parts.joinToString("") { part ->
+                            when (part) {
+                                is String -> part
+                                is Expr -> eval(part, env).display()
+                                else -> ""
+                            }
+                        },
+                        expr.line,
+                    ),
                 )
             }
         }
@@ -523,25 +584,37 @@ object CodeRunner {
                 }
                 "+" -> {
                     if (left is Value.ListVal && right is Value.ListVal) {
+                        checkListSize(left.items.size.toLong() + right.items.size, line)
                         return Value.ListVal((left.items + right.items).toMutableList())
                     }
                     if (left is Value.Num && right is Value.Num) {
                         return Value.Num(left.v + right.v)
                     }
                     // String concatenation with anything (legacy behaviour).
-                    return Value.Str(left.display() + right.display())
+                    if (left is Value.Str && right is Value.Str &&
+                        left.v.length.toLong() + right.v.length > MAX_STRING_CHARS
+                    ) {
+                        throw CodeError(line, "字符串太长（超过 $MAX_STRING_CHARS 个字符），已停止")
+                    }
+                    return Value.Str(checkString(left.display() + right.display(), line))
                 }
                 "*" -> {
                     if (left is Value.Str && right is Value.Num) {
-                        return Value.Str(left.v.repeat(right.v.toInt().coerceIn(0, 1000)))
+                        return Value.Str(repeatString(left.v, right.v, line))
                     }
                     if (left is Value.Num && right is Value.Str) {
-                        return Value.Str(right.v.repeat(left.v.toInt().coerceIn(0, 1000)))
+                        return Value.Str(repeatString(right.v, left.v, line))
                     }
                     if (left is Value.ListVal && right is Value.Num) {
-                        val times = right.v.toInt().coerceIn(0, 100)
+                        val times = repeatCount(right.v, line)
+                        checkListSize(left.items.size.toLong() * times, line)
+                        if (left.items.isEmpty() || times == 0) {
+                            return Value.ListVal(mutableListOf())
+                        }
                         return Value.ListVal(
-                            MutableList(left.items.size * times) { left.items[it % left.items.size] },
+                            MutableList(left.items.size * times) {
+                                left.items[it % left.items.size]
+                            },
                         )
                     }
                 }
@@ -573,13 +646,27 @@ object CodeRunner {
             )
         }
 
-        private fun valuesEqual(a: Value, b: Value): Boolean = when {
+        private fun repeatCount(v: Double, line: Int): Int {
+            if (!v.isFinite()) throw CodeError(line, "重复次数需要有限数字")
+            return v.toInt().coerceAtLeast(0)
+        }
+
+        private fun repeatString(text: String, count: Double, line: Int): String {
+            val times = repeatCount(count, line)
+            if (text.length.toLong() * times > MAX_STRING_CHARS) {
+                throw CodeError(line, "字符串太长（超过 $MAX_STRING_CHARS 个字符），已停止")
+            }
+            return text.repeat(times)
+        }
+
+        private fun valuesEqual(a: Value, b: Value, depth: Int = 0): Boolean = when {
+            depth > MAX_DISPLAY_DEPTH -> a === b
             a is Value.Num && b is Value.Num -> a.v == b.v
             a is Value.Bool && b is Value.Num -> (if (a.v) 1.0 else 0.0) == b.v
             a is Value.Num && b is Value.Bool -> a.v == (if (b.v) 1.0 else 0.0)
             a is Value.ListVal && b is Value.ListVal ->
                 a.items.size == b.items.size &&
-                    a.items.zip(b.items).all { (x, y) -> valuesEqual(x, y) }
+                    a.items.zip(b.items).all { (x, y) -> valuesEqual(x, y, depth + 1) }
             a is Value.None && b is Value.None -> true
             else -> a.display() == b.display() && a.typeName() == b.typeName()
         }
@@ -629,13 +716,15 @@ object CodeRunner {
                 )
             }
             val local = Env(func.closure)
-            func.params.forEachIndexed { i, param ->
-                local.vars[param] = args.getOrNull(i)
-                    ?: func.defaults[i]?.let { eval(it, func.closure) }
-                    ?: Value.None
-            }
+            // Depth covers default-argument evaluation too: a default
+            // that calls the function itself must hit the same cap.
             depth++
             try {
+                func.params.forEachIndexed { i, param ->
+                    local.vars[param] = args.getOrNull(i)
+                        ?: func.defaults[i]?.let { eval(it, func.closure) }
+                        ?: Value.None
+                }
                 execBlock(func.body, local)
             } catch (e: ReturnSignal) {
                 return e.value
@@ -692,8 +781,14 @@ object CodeRunner {
                 "str" -> Value.Str(args.firstOrNull()?.display() ?: "")
                 "int" -> Value.Num(
                     when (val v = args.firstOrNull()) {
-                        is Value.Num -> v.v.toLong().toDouble()
-                        is Value.Str -> v.v.trim().toDoubleOrNull()?.toLong()?.toDouble()
+                        is Value.Num -> {
+                            if (!v.v.isFinite()) {
+                                throw CodeError(line, "int 不能转换无穷大或 nan")
+                            }
+                            v.v.toLong().toDouble()
+                        }
+                        is Value.Str -> v.v.trim().toDoubleOrNull()
+                            ?.takeIf { it.isFinite() }?.toLong()?.toDouble()
                             ?: throw CodeError(line, "「${v.v}」不能转成整数")
                         is Value.Bool -> if (v.v) 1.0 else 0.0
                         else -> throw CodeError(line, "int 需要数字或数字字符串")
@@ -701,8 +796,14 @@ object CodeRunner {
                 )
                 "float" -> Value.Num(
                     when (val v = args.firstOrNull()) {
-                        is Value.Num -> v.v
+                        is Value.Num -> {
+                            if (!v.v.isFinite()) {
+                                throw CodeError(line, "float 不能转换无穷大或 nan")
+                            }
+                            v.v
+                        }
                         is Value.Str -> v.v.trim().toDoubleOrNull()
+                            ?.takeIf { it.isFinite() }
                             ?: throw CodeError(line, "「${v.v}」不能转成小数")
                         else -> throw CodeError(line, "float 需要数字或数字字符串")
                     },
@@ -716,12 +817,22 @@ object CodeRunner {
                 }
                 "round" -> {
                     val v = numArg(args, 0, line, "round")
+                    if (!v.isFinite()) {
+                        throw CodeError(line, "round 不能处理无穷大或 nan")
+                    }
                     val digits = args.getOrNull(1)?.let {
-                        if (it !is Value.Num) throw CodeError(line, "round 的位数需要整数")
-                        it.v.toInt()
+                        if (it !is Value.Num || !it.v.isFinite()) {
+                            throw CodeError(line, "round 的位数需要整数")
+                        }
+                        it.v.toInt().coerceIn(-15, 15)
                     } ?: 0
                     val factor = 10.0.pow(digits)
-                    Value.Num((v * factor).roundToLong() / factor)
+                    val scaled = v * factor
+                    if (!scaled.isFinite() || abs(scaled) >= 9.0e18) {
+                        Value.Num(v)
+                    } else {
+                        Value.Num(scaled.roundToLong() / factor)
+                    }
                 }
                 "min", "max" -> {
                     val pool = if (args.size == 1 && args[0] is Value.ListVal) {
@@ -798,14 +909,49 @@ object CodeRunner {
                         } else {
                             target.v.split(sep)
                         }
+                        checkListSize(parts.size.toLong(), expr.line)
                         Value.ListVal(parts.map { Value.Str(it) }.toMutableList())
                     }
                     "join" -> {
                         val pool = args.firstOrNull() as? Value.ListVal
                             ?: throw CodeError(expr.line, "join 需要一个列表，如 \",\".join([\"a\", \"b\"])")
-                        Value.Str(pool.items.joinToString(target.v) { it.display() })
+                        val estimated = pool.items.sumOf {
+                            if (it is Value.Str) it.v.length.toLong() else 64L
+                        } + target.v.length.toLong() * pool.items.size
+                        if (estimated > MAX_STRING_CHARS) {
+                            throw CodeError(
+                                expr.line,
+                                "字符串太长（超过 $MAX_STRING_CHARS 个字符），已停止",
+                            )
+                        }
+                        Value.Str(
+                            checkString(
+                                pool.items.joinToString(target.v) { it.display() },
+                                expr.line,
+                            ),
+                        )
                     }
-                    "replace" -> Value.Str(target.v.replace(strArg(0), strArg(1)))
+                    "replace" -> {
+                        val from = strArg(0)
+                        val to = strArg(1)
+                        if (from.isNotEmpty() && to.length > from.length) {
+                            var occurrences = 0L
+                            var at = target.v.indexOf(from)
+                            while (at >= 0) {
+                                occurrences++
+                                at = target.v.indexOf(from, at + from.length)
+                            }
+                            val estimated = target.v.length +
+                                occurrences * (to.length - from.length)
+                            if (estimated > MAX_STRING_CHARS) {
+                                throw CodeError(
+                                    expr.line,
+                                    "字符串太长（超过 $MAX_STRING_CHARS 个字符），已停止",
+                                )
+                            }
+                        }
+                        Value.Str(checkString(target.v.replace(from, to), expr.line))
+                    }
                     "startswith" -> Value.Bool(target.v.startsWith(strArg(0)))
                     "endswith" -> Value.Bool(target.v.endsWith(strArg(0)))
                     "find" -> Value.Num(target.v.indexOf(strArg(0)).toDouble())
@@ -823,6 +969,7 @@ object CodeRunner {
                 }
                 is Value.ListVal -> when (method) {
                     "append" -> {
+                        checkListSize(target.items.size + 1L, expr.line)
                         target.items.add(
                             args.firstOrNull()
                                 ?: throw CodeError(expr.line, "append 需要一个参数"),
@@ -832,10 +979,14 @@ object CodeRunner {
                     "extend" -> {
                         val pool = args.firstOrNull() as? Value.ListVal
                             ?: throw CodeError(expr.line, "extend 需要一个列表")
+                        checkListSize(
+                            target.items.size.toLong() + pool.items.size, expr.line,
+                        )
                         target.items.addAll(pool.items)
                         Value.None
                     }
                     "insert" -> {
+                        checkListSize(target.items.size + 1L, expr.line)
                         val i = numArg(args, 0, expr.line, "insert").toInt()
                             .coerceIn(0, target.items.size)
                         target.items.add(
@@ -1222,7 +1373,9 @@ object CodeRunner {
         private fun parseOptionalElse(indent: Int): List<Stmt> {
             val next = peek() ?: return emptyList()
             if (next.indent != indent) return emptyList()
-            if (!next.text.startsWith("else")) return emptyList()
+            // Word boundary: "elsex = 1" is an assignment, not an else.
+            val keyword = next.text.takeWhile { it.isLetter() || it == '_' }
+            if (keyword != "else") return emptyList()
             val header = lines[pos++]
             val (head, inline) = splitHeader(header.text.removeSuffix(";").trim(), header.lineNo)
             if (head != "else") throw CodeError(header.lineNo, "else 后面直接跟冒号")
@@ -1428,6 +1581,19 @@ object CodeRunner {
                         if (text[i] == '.') dotSeen = true
                         i++
                     }
+                    // Scientific notation: 1e3 / 1.5e-2 (digits must follow).
+                    if (i < text.length && (text[i] == 'e' || text[i] == 'E')) {
+                        var j = i + 1
+                        if (j < text.length && (text[j] == '+' || text[j] == '-')) j++
+                        if (j < text.length && text[j].isDigit()) {
+                            while (j < text.length &&
+                                (text[j].isDigit() || text[j] == '_')
+                            ) {
+                                j++
+                            }
+                            i = j
+                        }
+                    }
                     val literal = text.substring(start, i).replace("_", "")
                     tokens.add(
                         Token.Number(
@@ -1572,23 +1738,26 @@ object CodeRunner {
         }
 
         private fun parseMultiplicative(): Expr {
-            var left = parsePower()
+            var left = parseUnary()
             while (true) {
                 val op = (peek() as? Token.Op)?.symbol
                 if (op in setOf("*", "/", "//", "%")) {
                     next()
-                    left = Expr.Binary(lineNo, op!!, left, parsePower())
+                    left = Expr.Binary(lineNo, op!!, left, parseUnary())
                 } else {
                     return left
                 }
             }
         }
 
+        // Python precedence: ** binds tighter than unary minus on its
+        // left (-2**2 = -(2**2) = -4) but the exponent may itself be
+        // unary (2**-2), and ** is right-associative (2**3**2).
         private fun parsePower(): Expr {
-            val base = parseUnary()
+            val base = parsePostfix()
             if (peekOp("**")) {
                 next()
-                return Expr.Binary(lineNo, "**", base, parsePower())
+                return Expr.Binary(lineNo, "**", base, parseUnary())
             }
             return base
         }
@@ -1602,7 +1771,7 @@ object CodeRunner {
                 next()
                 Expr.Unary(lineNo, "+", parseUnary())
             }
-            else -> parsePostfix()
+            else -> parsePower()
         }
 
         private fun parsePostfix(): Expr {
