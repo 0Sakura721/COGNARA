@@ -110,7 +110,9 @@ class TranscribeClient {
         activeCalls.add(call)
         // 协程取消连带取消 OkHttp call，不等读超时。
         val cancelHandle = currentCoroutineContext()[Job]
-            ?.invokeOnCancellation { runCatching { call.cancel() } }
+            ?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) runCatching { call.cancel() }
+        }
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
