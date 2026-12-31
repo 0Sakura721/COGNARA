@@ -251,7 +251,7 @@ fun QuizScene(scene: Scene, onSubmit: (Int, Int) -> Unit) {
                                         contentDescription =
                                             "选项 ${'A' + oi}：$option"
                                         role = Role.RadioButton
-                                        selected = isSelected
+                                        this.selected = isSelected
                                     }
                                     .clickable(enabled = !submitted) {
                                         val current = selected[question.id] ?: emptySet()
