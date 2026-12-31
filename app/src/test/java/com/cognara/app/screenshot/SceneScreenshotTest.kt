@@ -7,6 +7,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cognara.app.agent.SampleCourse
+import com.cognara.app.data.KnowledgeDoc
+import com.cognara.app.engine.ClassroomAction
+import com.cognara.app.ui.ActionAnnotateCard
+import com.cognara.app.ui.ActionPollCard
+import com.cognara.app.ui.ActionTimerCard
+import com.cognara.app.ui.ActionZoomCard
+import com.cognara.app.ui.KnowledgePicker
 import com.cognara.app.ui.CodeScene
 import com.cognara.app.ui.GameScene
 import com.cognara.app.ui.FinishedSummary
@@ -100,6 +107,47 @@ class SceneScreenshotTest : ScreenshotTestBase() {
                 quizSummary = 3 to 4,
                 onRestart = {},
                 onBack = {},
+            )
+        }
+    }
+
+    @Test fun action_cards_light() = actionCards(dark = false)
+    @Test fun action_cards_dark() = actionCards(dark = true)
+
+    private fun actionCards(dark: Boolean) {
+        scenePage(dark, "action_cards") {
+            ActionZoomCard(
+                ClassroomAction.Zoom(0, 1.6f, 0.5f, 0.4f, "顶点坐标"),
+                "顶点坐标 (-b/2a, (4ac-b²)/4a)",
+            )
+            ActionAnnotateCard(ClassroomAction.Annotate(1, "注意符号", "wave"))
+            ActionPollCard(
+                ClassroomAction.Poll(
+                    "开口方向由谁决定？",
+                    listOf("a 的符号", "b 的符号", "c 的符号"),
+                ),
+            )
+            ActionTimerCard(ClassroomAction.Timer(60, "思考时间"))
+        }
+    }
+
+    @Test fun knowledge_picker_light() = knowledgePicker(dark = false)
+    @Test fun knowledge_picker_dark() = knowledgePicker(dark = true)
+
+    private fun knowledgePicker(dark: Boolean) {
+        scenePage(dark, "knowledge_picker") {
+            KnowledgePicker(
+                docs = (1..8).map { index ->
+                    KnowledgeDoc(
+                        id = "doc-$index",
+                        title = "资料 $index：二次函数讲义",
+                        folder = if (index % 2 == 0) "数学" else "默认文件夹",
+                        content = "讲义正文示例，包含顶点式与配方法。",
+                    )
+                },
+                selectedIds = setOf("doc-2"),
+                onToggle = {},
+                onOpenKnowledge = {},
             )
         }
     }
