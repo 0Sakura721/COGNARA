@@ -3,7 +3,7 @@
 COGNARA = Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent。
 目标：以 Kotlin + Jetpack Compose 全原生打造多智能体互动课堂，绝不使用网页视图容器。
 
-## 覆盖率（v0.9.0，诚实标注）
+## 覆盖率（v0.10.0，诚实标注）
 
 - **课堂功能形态完整**：首页工作台（大输入 + 入口 + 课程网格）、创建双模式
   （经典一键 / Agent 工作台）、课堂（舞台 + 老师卡 + 讨论 + 字幕条 + 底部控制 +
@@ -86,7 +86,7 @@ app/src/main/java/com/cognara/app/
   硅基流动、Kimi、OpenAI 兼容字段，可手动指定方言；设置持久化
   并随 WebDAV 同步，默认档不下发任何思考参数。
 - 无 Key 诚实兜底：本地模板明说，不冒充模型生成；未做功能界面明说。
-- versionCode 每版递增（v0.9.0 为 9）；直下 APK（rolling latest Release），不用 zip。
+- versionCode 每版递增（v0.10.0 为 10）；直下 APK（rolling latest Release），不用 zip。
 
 ## v0.9.0 审计修复（2026-12-31）
 
@@ -110,3 +110,12 @@ app/src/main/java/com/cognara/app/
 构建路线：本地代码 + 轻检查，GitHub Actions 出 APK
 （JDK17 / SDK35 / Gradle 8.9 / AGP 8.7.3 / Kotlin 2.0.21），
 test 工作流跑 lint、单元测试、质量红线、Compose Preview 渲染。
+
+## v0.10.0 质感大升级（2026-12-31）
+
+用户反馈「太简陋、效果比不上」后三大方向全做：视觉（星环品牌、
+卡片质感、空状态/骨架屏、版式库）、课堂（节奏引擎、字幕卡拉OK、
+形象与气泡、白板/激光、互动反馈、仿真手感、完成页成就）、
+生成（提示词库、质量修复层、本地模板真课化、进度叙事）。
+32 项功能全保留。后续可做：Scene.layout 结构化版式字段、
+题目 difficulty/选项错因、讨论脚本随课保存。
