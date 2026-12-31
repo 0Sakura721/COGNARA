@@ -48,7 +48,14 @@ object MaterialImport {
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .build()
+
+    /** Cap for one inflated PDF stream; beyond it the stream is dropped. */
+    private const val MAX_INFLATE_BYTES = 8 * 1024 * 1024
+
+    /** Cap for one fetched page body. */
+    private const val MAX_FETCH_BYTES = 5L * 1024 * 1024
 
     fun extractText(name: String, bytes: ByteArray): String {
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -181,7 +188,14 @@ object MaterialImport {
             val streamEnd = raw.indexOf("endstream", dataStart)
             if (streamEnd < 0) break
             val data = bytes.copyOfRange(dataStart, streamEnd)
-            val content = inflate(data) ?: data.toString(Charsets.ISO_8859_1)
+            val inflated = inflate(data)
+            if (inflated == null && looksZlib(data)) {
+                // Compressed stream that failed or blew the inflate cap:
+                // abandon it instead of scanning compressed bytes as text.
+                searchFrom = streamEnd + 9
+                continue
+            }
+            val content = inflated ?: data.toString(Charsets.ISO_8859_1)
             val text = textFromContentStream(content)
             if (text.isNotBlank()) {
                 out.append(text).append('\n')
@@ -194,9 +208,21 @@ object MaterialImport {
         return if (printableRatio(result) > 0.8) result.take(MAX_CHARS) else ""
     }
 
+    private fun looksZlib(data: ByteArray): Boolean =
+        data.size >= 2 && (data[0].toInt() and 0xFF) == 0x78
+
+    /** Inflate with a hard output cap; null when over cap or not zlib. */
     private fun inflate(data: ByteArray): String? = runCatching {
         InflaterInputStream(ByteArrayInputStream(data)).use { input ->
-            input.readBytes().toString(Charsets.ISO_8859_1)
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (out.size() + read > MAX_INFLATE_BYTES) return@runCatching null
+                out.write(buffer, 0, read)
+            }
+            out.toString(Charsets.ISO_8859_1.name())
         }
     }.getOrNull()
 
@@ -590,7 +616,33 @@ object MaterialImport {
                 throw IOException("抓取失败：HTTP ${response.code}")
             }
             val body = response.body ?: throw IOException("页面没有返回内容")
-            val html = body.string()
+            val contentType = body.contentType()
+            val typeOk = contentType == null ||
+                contentType.type == "text" ||
+                (contentType.type == "application" && contentType.subtype in setOf(
+                    "json", "xml", "xhtml+xml", "javascript",
+                ))
+            if (!typeOk) {
+                throw IOException("链接返回的不是网页文本（${contentType}），无法抽取")
+            }
+            if (body.contentLength() > MAX_FETCH_BYTES) {
+                throw IOException("页面太大（超过 5MB），已停止抓取")
+            }
+            val htmlBytes = body.byteStream().use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > MAX_FETCH_BYTES) {
+                        throw IOException("页面太大（超过 5MB），已停止抓取")
+                    }
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+            val charset = contentType?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+            val html = htmlBytes.toString(charset)
             val text = htmlToText(html)
             if (text.isBlank()) throw IOException("页面里没有抽到可读文本（可能是脚本渲染的页面）")
             text.take(MAX_URL_CHARS)

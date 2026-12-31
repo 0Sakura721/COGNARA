@@ -9,6 +9,8 @@ import com.cognara.app.data.WorkbenchMessage
 import com.cognara.app.net.ChatClient
 import com.cognara.app.net.ChatTurn
 import com.cognara.app.net.ReasoningParams
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Two-stage generation: outline first (editable),
@@ -172,6 +174,19 @@ object Generation {
     }
 
     /**
+     * Body text for a rewrite prompt: prose is capped, but a simdsl block
+     * is never truncated — half a DSL JSON teaches the model to emit half
+     * a DSL JSON back.
+     */
+    private fun bodyForRewrite(body: String): String {
+        val fence = body.indexOf("```simdsl")
+        if (fence < 0) return body.take(1200)
+        val prose = body.substring(0, fence).trim().take(1200)
+        val block = body.substring(fence)
+        return if (prose.isEmpty()) block else prose + "\n" + block
+    }
+
+    /**
      * Rewrite one scene following [instruction]. Throws on model/parse
      * failure; the ViewModel falls back to [LocalCourse.localRewrite].
      */
@@ -184,17 +199,27 @@ object Generation {
         instruction: String,
         onDelta: (String) -> Unit = {},
     ): Scene {
+        // Built with JSONObject so quotes / newlines / backslashes in the
+        // scene text cannot break the JSON the model is asked to mirror.
+        val sceneJson = JSONObject()
+            .put("type", scene.type.name)
+            .put("title", scene.title)
+            .put("body", bodyForRewrite(scene.body))
+            .put("bullets", JSONArray(scene.bullets))
+            .put("formula", scene.formula)
+            .put("narration", scene.narration.take(600))
+            .put("actions", JSONArray(scene.actions))
+            .put("gamePairs", JSONArray(scene.gamePairs))
+            .put("pblStage", scene.pblStage)
+            .put("simKind", scene.simKind)
+            .put("code", scene.code.take(800))
+            .put("codeLanguage", scene.codeLanguage)
+            .put("mindNodes", JSONArray(scene.mindNodes))
+            .toString()
         val prompt = """
             课程「$courseTitle」有一个 ${scene.type.name} 场景需要按指令改写。
             原场景 JSON：
-            {"type":"${scene.type.name}","title":"${scene.title}","body":"${scene.body.take(1200)}",
-             "bullets":${scene.bullets.joinToString(",", "[", "]") { "\"$it\"" }},
-             "formula":"${scene.formula}","narration":"${scene.narration.take(600)}",
-             "actions":${scene.actions.joinToString(",", "[", "]") { "\"$it\"" }},
-             "gamePairs":${scene.gamePairs.joinToString(",", "[", "]") { "\"$it\"" }},
-             "pblStage":${scene.pblStage},"simKind":"${scene.simKind}",
-             "code":"${scene.code.take(800)}","codeLanguage":"${scene.codeLanguage}",
-             "mindNodes":${scene.mindNodes.joinToString(",", "[", "]") { "\"$it\"" }}}
+            $sceneJson
             改写指令：$instruction
             只输出改写后的单个场景 JSON 对象，字段与上面一致（可补充 questions / milestones），
             type 保持 ${scene.type.name} 不变；SIM 场景 simKind 可选 function/projectile/probability/

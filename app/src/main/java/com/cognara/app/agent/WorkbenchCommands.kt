@@ -89,6 +89,15 @@ object WorkbenchCommands {
         fun command(kind: WorkbenchEditKind, label: String, simKind: String = "") =
             WorkbenchEditCommand(kind, index, clean, simKind, label)
 
+        // Negated / questioning delete talk is not a delete order:
+        // 「不要删掉第3页」「别删除这一页」「为什么不执行删除」must not
+        // destroy a scene. Checked before the DELETE branch below.
+        val negatedDelete = listOf(
+            "不要删", "别删", "不能删", "不许删", "禁止删", "不要删除", "别删除",
+            "不能删除", "不要去掉", "别去掉", "不能去掉", "为什么不", "为何不",
+            "怎么不", "是不是不能删", "可以不删", "不用删", "无需删",
+        ).any { clean.contains(it) }
+
         return when {
             (clean.contains("换成测验") || clean.contains("改成测验") ||
                 clean.contains("变成测验") || clean.contains("换成题目")) && targetsScene ->
@@ -102,7 +111,8 @@ object WorkbenchCommands {
                 clean.contains("加一页") || clean.contains("新增一页") ||
                 clean.contains("插入一页")) && targetsScene ->
                 command(WorkbenchEditKind.ADD_SCENE_AFTER, "在后面新增一页")
-            (clean.contains("删掉") || clean.contains("删除") || clean.contains("去掉")) &&
+            !negatedDelete &&
+                (clean.contains("删掉") || clean.contains("删除") || clean.contains("去掉")) &&
                 targetsScene ->
                 command(WorkbenchEditKind.DELETE, "删除场景")
             clean.contains("上移") && targetsScene ->

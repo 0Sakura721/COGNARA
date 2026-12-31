@@ -175,7 +175,7 @@ object LocalCourse {
                     title = item.title,
                     body = "阅读代码时先看输入输出，再看中间步骤。",
                     narration = "我们逐行看这段代码，注意每一步在解决什么问题。",
-                    code = "topic = \"$t\"\nfor i in range(1, 4):\n    print(f\"第{i}步：学习{topic}\")",
+                    code = "topic = \"${pythonString(t)}\"\nfor i in range(1, 4):\n    print(f\"第{i}步：学习{topic}\")",
                     codeLanguage = "python",
                     actions = listOf(
                         "speak:我们逐行看这段代码。",
@@ -227,6 +227,20 @@ object LocalCourse {
         )
     }
 
+    /** Escape [text] for embedding inside a Python double-quoted string. */
+    private fun pythonString(text: String): String = buildString(text.length) {
+        for (c in text) {
+            when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (c.code >= 0x20) append(c)
+            }
+        }
+    }
+
     /** Pick a simulation template from topic keywords (3D when spatial). */
     fun localSimKind(topic: String): String = when {
         topic.contains("分子") || topic.contains("原子") || topic.contains("化学") ||
@@ -266,7 +280,11 @@ object LocalCourse {
                 )
             instruction.contains("精简") || instruction.contains("简短") ||
                 instruction.contains("短一点") -> scene.copy(
-                body = scene.body.take(120),
+                // Prose shrinks, but a simdsl block stays whole: truncating
+                // it would silently break the simulation.
+                body = SimDsl.extractJson(scene.body)?.let { json ->
+                    SimDsl.embed(SimDsl.stripFromBody(scene.body).take(120), json)
+                } ?: scene.body.take(120),
                 bullets = scene.bullets.take(2),
                 narration = scene.narration.take(80) + note,
             )
@@ -282,13 +300,19 @@ object LocalCourse {
                 bullets = scene.bullets + "生活例子：把「${scene.title}」放到日常情境里想一想，会发生什么？",
                 narration = scene.narration + "举个生活中的例子来体会一下。" + note,
             )
+            // 简单先于难：「改简单点，不要太难」contains 难 but asks for easier.
+            instruction.contains("简单") || instruction.contains("易懂") -> scene.copy(
+                body = SimDsl.extractJson(scene.body)?.let { json ->
+                    SimDsl.embed(
+                        "用一句话说：${scene.bullets.firstOrNull() ?: SimDsl.stripFromBody(scene.body).take(60)}",
+                        json,
+                    )
+                } ?: "用一句话说：${scene.bullets.firstOrNull() ?: scene.body.take(60)}",
+                narration = "我们放慢一点，用最简单的话再讲一遍。" + note,
+            )
             instruction.contains("难") -> scene.copy(
                 bullets = scene.bullets + "挑战：试着自己推导一遍，并想想有没有反例。",
                 narration = scene.narration + note,
-            )
-            instruction.contains("简单") || instruction.contains("易懂") -> scene.copy(
-                body = "用一句话说：${scene.bullets.firstOrNull() ?: scene.body.take(60)}",
-                narration = "我们放慢一点，用最简单的话再讲一遍。" + note,
             )
             else -> scene.copy(
                 body = (scene.body + "\n" + note).trim(),

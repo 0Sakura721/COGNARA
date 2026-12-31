@@ -1,8 +1,14 @@
 package com.cognara.app.agent
 
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -24,6 +30,8 @@ object WebResearch {
     private const val MAX_TOTAL_CHARS = 8_000
     private const val MAX_WIKI_CHARS = 5_000
     private const val MAX_SNIPPETS = 5
+    private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+    private const val SOURCE_TIMEOUT_MS = 15_000L
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
@@ -41,49 +49,100 @@ object WebResearch {
     suspend fun research(topic: String): String {
         val query = topic.trim()
         if (query.isEmpty()) return ""
-        return withTimeoutOrNull(35_000) {
-            withContext(Dispatchers.IO) {
-                val sections = mutableListOf<String>()
-                fetchWikipedia(query).takeIf { it.isNotBlank() }?.let {
-                    sections += "【维基百科】\n$it"
+        // Each source gets its own timeout and lands in its slot as soon
+        // as it finishes, so one hanging source cannot discard results
+        // the other already produced.
+        val slots = arrayOfNulls<String>(2)
+        withTimeoutOrNull(35_000) {
+            coroutineScope {
+                launch {
+                    val wiki = withTimeoutOrNull(SOURCE_TIMEOUT_MS) {
+                        fetchWikipedia(query)
+                    }.orEmpty()
+                    if (wiki.isNotBlank()) slots[0] = "【维基百科】\n$wiki"
                 }
-                fetchSnippets(query).takeIf { it.isNotBlank() }?.let {
-                    sections += "【搜索结果摘录】\n$it"
+                launch {
+                    val snippets = withTimeoutOrNull(SOURCE_TIMEOUT_MS * 2) {
+                        fetchSnippets(query)
+                    }.orEmpty()
+                    if (snippets.isNotBlank()) slots[1] = "【搜索结果摘录】\n$snippets"
                 }
-                sections.joinToString("\n\n").take(MAX_TOTAL_CHARS)
             }
-        } ?: ""
+        }
+        return slots.filterNotNull().joinToString("\n\n").take(MAX_TOTAL_CHARS)
     }
 
-    private fun fetchWikipedia(topic: String): String = runCatching {
+    private suspend fun fetchWikipedia(topic: String): String = try {
         val encoded = URLEncoder.encode(topic, "UTF-8")
         val url = "https://zh.wikipedia.org/w/api.php?action=query" +
             "&generator=search&gsrsearch=$encoded&gsrlimit=3&gsrnamespace=0" +
             "&prop=extracts&explaintext=1&exlimit=max&format=json&formatversion=2"
         parseWikipedia(get(url))
-    }.getOrDefault("")
-
-    private fun fetchSnippets(topic: String): String {
-        val encoded = URLEncoder.encode(topic, "UTF-8")
-        val duck = runCatching {
-            parseDuckDuckGo(get("https://html.duckduckgo.com/html/?q=$encoded"))
-        }.getOrDefault("")
-        if (duck.isNotBlank()) return duck
-        return runCatching {
-            parseBing(get("https://www.bing.com/search?q=$encoded&setlang=zh-Hans"))
-        }.getOrDefault("")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ""
     }
 
-    private fun get(url: String): String {
+    private suspend fun fetchSnippets(topic: String): String {
+        val encoded = URLEncoder.encode(topic, "UTF-8")
+        // Each engine times out on its own; a hung DuckDuckGo must not
+        // eat Bing's budget (or vice versa).
+        val duck = withTimeoutOrNull(SOURCE_TIMEOUT_MS) {
+            try {
+                parseDuckDuckGo(get("https://html.duckduckgo.com/html/?q=$encoded"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ""
+            }
+        }.orEmpty()
+        if (duck.isNotBlank()) return duck
+        return withTimeoutOrNull(SOURCE_TIMEOUT_MS) {
+            try {
+                parseBing(get("https://www.bing.com/search?q=$encoded&setlang=zh-Hans"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ""
+            }
+        }.orEmpty()
+    }
+
+    private suspend fun get(url: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
             .header("Accept-Language", "zh-CN,zh;q=0.9")
             .get()
             .build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return ""
-            return response.body?.string().orEmpty()
+        val call = http.newCall(request)
+        // Blocking execute() ignores coroutine cancellation on its own;
+        // cancelling the call is what actually frees the socket/thread.
+        val handle = currentCoroutineContext()[Job]?.invokeOnCancellation {
+            runCatching { call.cancel() }
+        }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) return@withContext ""
+                val body = response.body ?: return@withContext ""
+                val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                val out = ByteArrayOutputStream()
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (out.size() < MAX_BODY_BYTES) {
+                        val read = input.read(
+                            buffer, 0,
+                            minOf(buffer.size, MAX_BODY_BYTES - out.size()),
+                        )
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                    }
+                }
+                out.toString(charset.name())
+            }
+        } finally {
+            handle?.dispose()
         }
     }
 
