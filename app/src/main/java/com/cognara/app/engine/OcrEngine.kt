@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import java.io.File
@@ -167,8 +168,8 @@ TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
 return@withContext OcrOutcome("", "OCR 引擎初始化失败：${e.message?: "未知错误"}")
 }
 try {
-val result = withTimeoutOrNull(TIMEOUT_MS) {
-suspendCancellableCoroutine { cont ->
+val result: Text = withTimeoutOrNull<Text>(TIMEOUT_MS) {
+suspendCancellableCoroutine<Text> { cont ->
 recognizer.process(image)
 .addOnSuccessListener { text ->
 if (cont.isActive) cont.resume(text)
