@@ -142,48 +142,74 @@ object WorkbenchCommands {
 
     /** Instruction handed to the model / local rewrite for rewrite-like kinds. */
     fun rewriteInstruction(command: WorkbenchEditCommand): String = when (command.kind) {
-        WorkbenchEditKind.SIMPLIFY -> "改简单点：用更通俗的话讲，删掉枝节，保留核心结论。原指令：${command.instruction}"
-        WorkbenchEditKind.DETAIL -> "讲详细点：展开原因和步骤，补上关键细节。原指令：${command.instruction}"
-        WorkbenchEditKind.EXAMPLE -> "加例子：补一个贴近生活的具体例子，并说明它对应哪个概念。原指令：${command.instruction}"
-        WorkbenchEditKind.HARDER -> "加难一点：补一道挑战思考或反例讨论。原指令：${command.instruction}"
-        else -> command.instruction
+        WorkbenchEditKind.SIMPLIFY ->
+            "改简单点：用更通俗的话讲，删掉枝节只留核心结论，术语第一次出现要解释，" +
+                "讲解稿放慢节奏、多用短句。原指令：" + command.instruction
+        WorkbenchEditKind.DETAIL ->
+            "讲详细点：展开原因和步骤，补上关键细节与成立条件，" +
+                "并点出一个容易混淆的地方。原指令：" + command.instruction
+        WorkbenchEditKind.EXAMPLE ->
+            "加例子：补一个贴近生活的具体例子（有人、有事、有数字），" +
+                "并说明它对应哪个概念、条件变了会怎样。原指令：" + command.instruction
+        WorkbenchEditKind.HARDER ->
+            "加难一点：补一道挑战思考或反例讨论，要求学生自己推导并检验条件，" +
+                "不要只是把数字变大。原指令：" + command.instruction
+        else -> command.instruction +
+            "（改写时守住质量：讲解稿口语化带例子，要点有层级，动作序号不越界。）"
     }
 
     /**
      * Local structural conversion to a quiz scene: questions are built from
      * the scene's own bullets (honest template, labelled in the UI log).
+     * Distractors come from sibling bullets when possible — telling the
+     * right point apart from neighbouring points is a real test, unlike
+     * obviously-fake filler options.
      */
     fun convertToQuiz(scene: Scene): Scene {
-        val points = scene.bullets.ifEmpty { listOf(scene.body.take(40)) }
-            .filter { it.isNotBlank() }.ifEmpty { listOf(scene.title) }
+        val points = scene.bullets
+            .map { it.substringAfter("：").trim().ifBlank { it.trim() } }
+            .filter { it.isNotBlank() }
+            .ifEmpty { listOf(scene.body.take(40).ifBlank { scene.title }) }
         val questions = points.take(3).mapIndexed { i, point ->
+            val siblings = points.filter { it != point }
+            val distractors = (siblings + listOf(
+                "把「${scene.title}」的结论完全反过来说",
+                "只记住标题就够了，不用理解",
+                "与「${scene.title}」无关的说法",
+            )).distinct().take(3)
+            val options = (listOf(point) + distractors)
+                .shuffledWithSeed(scene.id.hashCode() + i * 31)
             QuizQuestion(
                 kind = "SINGLE",
                 prompt = "关于「${scene.title}」，下列说法正确的是？",
-                options = listOf(
-                    point,
-                    "与「${scene.title}」无关的说法",
-                    "把结论完全反过来说",
-                    "只记住标题就够了",
-                ).shuffledWithSeed(scene.id.hashCode() + i),
-                answer = listOf(
-                    listOf(
-                        point,
-                        "与「${scene.title}」无关的说法",
-                        "把结论完全反过来说",
-                        "只记住标题就够了",
-                    ).shuffledWithSeed(scene.id.hashCode() + i).indexOf(point),
-                ),
-                explanation = "要点回顾：$point",
+                options = options,
+                answer = listOf(options.indexOf(point)),
+                explanation = "要点回顾：「$point」。选错多半是把相邻要点混在了一起，" +
+                    "回到本页逐条对照就能排除；记住：先分清每条要点在说什么。",
             )
-        }
+        } + if (points.size >= 3) listOf(QuizQuestion(
+            kind = "JUDGE",
+            prompt = "判断：学完「${scene.title}」，只要能看懂讲解就算掌握了。",
+            options = listOf("正确", "错误"),
+            answer = listOf(1),
+            explanation = "看懂是识别，掌握是能独立复述并用到新情境里。" +
+                "记住：合上书能讲出来，才算真懂。",
+        )) else emptyList()
         return scene.copy(
             type = SceneType.QUIZ,
-            body = "先独立作答，再看解析。（由工作台把「${scene.title}」的要点本地转成测验；接入模型后可再让老师按主题出题。）",
-            narration = "来做个小测验，检验一下「${scene.title}」有没有真正理解。",
+            body = "先独立作答，再看解析。解析会讲清错因。" +
+                "（由工作台把「${scene.title}」的要点本地转成测验；接入模型后可再让老师按主题出题。）",
+            bullets = listOf(
+                "基础题先稳住，判断题逐词核对",
+                "拿不准时先排除明显错误的选项",
+            ),
+            narration = "来做个小测验，检验一下「${scene.title}」有没有真正理解。" +
+                "先独立想，提交之后我们一起看解析。",
             questions = questions,
             actions = listOf(
                 "speak:来做个小测验，检验一下有没有真正理解。",
+                "poll:先表决：你觉得自己掌握了吗？|掌握了|有点模糊|还没懂",
+                "timer:30:先独立思考，再作答",
                 "quiz_prompt:先独立想一想，再作答",
                 "pause:2",
             ),
@@ -193,21 +219,39 @@ object WorkbenchCommands {
     /** Local structural conversion to a 3D simulation scene. */
     fun convertToSim3D(scene: Scene, simKind: String): Scene {
         val kind = simKind.ifBlank { "cube3d" }
-        val (title, hint) = when (kind) {
-            "molecule3d" -> "3D 分子结构" to "拖动旋转分子，双指或滑杆缩放，观察球棍模型的空间排布。"
-            "terrain3d" -> "3D 地形" to "拖动旋转地形网格，观察高低起伏与坡面朝向。"
-            else -> "3D 几何体" to "拖动旋转几何体，观察每个面的朝向与明暗变化。"
+        val (title, hint, task) = when (kind) {
+            "molecule3d" -> Triple(
+                "3D 分子结构",
+                "拖动旋转分子，双指或滑杆缩放，观察球棍模型的空间排布。",
+                "预测：转到背面时，哪个原子会跑到前面？",
+            )
+            "terrain3d" -> Triple(
+                "3D 地形",
+                "拖动旋转地形网格，观察高低起伏与坡面朝向。",
+                "预测：哪一侧坡度更陡？旋转后验证。",
+            )
+            else -> Triple(
+                "3D 几何体",
+                "拖动旋转几何体，观察每个面的朝向与明暗变化。",
+                "预测：转到背面时，哪个面会消失？",
+            )
         }
         return scene.copy(
             type = SceneType.SIM,
             title = if (scene.title.contains("3D")) scene.title else "${scene.title} · $title",
-            body = hint + "（由工作台本地转换，原要点保留在下方。）",
+            body = hint + "先预测，再拖动验证。（由工作台本地转换，原要点保留在下方。）",
+            // 原要点保留不动（用户自己的内容优先），没有要点时给观察任务。
+            bullets = scene.bullets.ifEmpty {
+                listOf(task, "观察：一次只转一个方向，盯住变化")
+            },
             simKind = kind,
-            narration = "我们把「${scene.title}」放到三维空间里看。先拖动旋转一圈，再说说你观察到了什么。",
+            narration = "我们把「${scene.title}」放到三维空间里看。" +
+                "先预测转到背面会看到什么，再拖动旋转一圈验证。",
             actions = listOf(
-                "speak:我们把这一页放到三维空间里看，拖动旋转一圈。",
+                "speak:我们把这一页放到三维空间里看，先预测再旋转验证。",
+                "timer:20:先预测，再拖动旋转",
                 "highlight:0",
-                "ask:转到背面时，你看到了什么？",
+                "ask:转到背面时，你看到了什么？和预测一致吗？",
             ),
         )
     }
@@ -221,40 +265,97 @@ object WorkbenchCommands {
                     title = "${after.title} · 随堂测验",
                 ),
             )
+        instruction.contains("误区") || instruction.contains("易错") ||
+            instruction.contains("反例") -> Scene(
+            type = SceneType.SLIDE,
+            title = "${after.title} · 易错辨析",
+            body = "把「${after.title}」的结论反过来说，还成立吗？漏掉成立条件呢？" +
+                "先表决，再逐条对照上一页要点找错因。",
+            bullets = listOf(
+                "注意：结论说反，是最常见的错法",
+                "注意：漏掉条件，结论就不成立",
+                "判据：回到定义逐项核对",
+            ),
+            narration = "这一页专门辨析易错点。先表决：把结论反过来说还成立吗？" +
+                "表决完我们逐条找错因。",
+            actions = listOf(
+                "speak:这一页专门辨析易错点，先表决再找错因。",
+                "poll:把结论反过来说，还成立吗？|成立|不成立|看条件",
+                "highlight:0",
+                "annotate:1:条件不能漏",
+                "ask:错因到底出在哪一步？",
+            ),
+        )
         instruction.contains("例子") || instruction.contains("举例") -> Scene(
             type = SceneType.SLIDE,
             title = "${after.title} · 生活例子",
-            body = "把「${after.title}」放到日常情境里：先想一个你见过的例子，再对照上一页的要点逐条验证。",
+            body = "把「${after.title}」放到日常情境里：先想一个你见过的例子，" +
+                "再对照上一页的要点逐条验证——核心概念出现在哪一步？条件变了会怎样？",
             bullets = listOf(
-                "例子里出现了哪个核心概念？",
-                "如果条件变了，结果会怎样？",
-                "这个例子有没有反例？",
+                "例：例子里出现了哪个核心概念",
+                "对比：如果条件变了，结果会怎样",
+                "注意：这个例子有没有反例",
             ),
-            narration = "举个生活中的例子，把刚才的概念落到实处。",
+            narration = "举个生活中的例子，把刚才的概念落到实处。" +
+                "先找核心概念出现在哪一步，再逐条验证。",
             actions = listOf(
                 "speak:举个生活中的例子，把概念落到实处。",
                 "highlight:0",
+                "annotate:2:巧合不是规律",
                 "discussion_start:你还能想到别的例子吗？",
             ),
         )
-        instruction.contains("总结") -> Scene(
+        instruction.contains("总结") || instruction.contains("小结") -> Scene(
             type = SceneType.SLIDE,
             title = "小结：${after.title}",
-            body = after.bullets.joinToString("；").ifBlank { after.body.take(120) },
-            bullets = after.bullets.take(3),
-            narration = "我们小结一下这一部分，抓住最关键的几点。",
+            body = after.bullets.joinToString("；").ifBlank { after.body.take(120) } +
+                "\n合上书，用一句话讲清这一部分的核心，再举一个新例子。",
+            bullets = (after.bullets.take(3) +
+                "自检：能讲出来、能举新例、能指出易错点").distinct().take(4),
+            narration = "我们小结一下这一部分，抓住最关键的几点。" +
+                "能用一句话讲出来，就是真懂了。",
             actions = listOf(
                 "speak:我们小结一下这一部分。",
-                "summary_card:${after.bullets.firstOrNull() ?: after.title}",
+                "highlight:0",
+                "summary_card:${after.bullets.firstOrNull()?.substringAfter("：")?.take(28) ?: after.title}",
+                "ask:用一句话说，这一部分的核心是什么？",
+            ),
+        )
+        instruction.contains("讨论") -> Scene(
+            type = SceneType.SLIDE,
+            title = "${after.title} · 讨论",
+            body = "和同桌讨论：「${after.title}」里最关键的一步是哪一步？为什么？" +
+                "先各自说理由，再互相挑一个反例检验。",
+            bullets = listOf(
+                "任务：说出最关键的一步和理由",
+                "检验：给对方的说法找一个反例",
+                "收束：用一句话达成共识",
+            ),
+            narration = "停一下，和同桌讨论：最关键的一步是哪一步？" +
+                "先说理由，再互相找反例检验。",
+            actions = listOf(
+                "speak:和同桌讨论，最关键的一步是哪一步？",
+                "timer:60:讨论一分钟，先说理由再找反例",
+                "discussion_start:「${after.title}」里最关键的一步是哪一步？为什么？",
             ),
         )
         else -> Scene(
             type = SceneType.SLIDE,
             title = "${after.title} · 补充",
-            body = "（工作台新增页）按指令「$instruction」补充内容，可在场景编辑里继续完善。",
-            bullets = listOf("补充要点一", "补充要点二"),
-            narration = "这一页是补充内容，我们把刚才没讲透的地方补上。",
-            actions = listOf("speak:这一页是补充内容。", "highlight:0"),
+            body = "（工作台新增页）按指令「$instruction」补充内容，可在场景编辑里继续完善。" +
+                "\n补充时想三件事：核心是什么、为什么成立、什么时候不成立。",
+            bullets = listOf(
+                "核心：先用一句话说清补充内容",
+                "为什么：它成立的原因和条件",
+                "例：一个具体例子",
+            ),
+            narration = "这一页是补充内容，我们把刚才没讲透的地方补上。" +
+                "先抓核心，再看条件，最后落到例子。",
+            actions = listOf(
+                "speak:这一页是补充内容，把没讲透的地方补上。",
+                "highlight:0",
+                "ask:这一页最关键的一步是哪一步？",
+            ),
         )
     }
 
