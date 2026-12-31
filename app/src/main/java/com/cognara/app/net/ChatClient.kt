@@ -334,7 +334,9 @@ class ChatClient {
         activeCalls.add(call)
         // 协程取消连带取消 OkHttp call，不等读超时才停。
         val cancelHandle = currentCoroutineContext()[Job]
-            ?.invokeOnCancellation { runCatching { call.cancel() } }
+            ?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) runCatching { call.cancel() }
+        }
         val full = StringBuilder()
         val thinking = StringBuilder()
         try {
@@ -420,7 +422,9 @@ class ChatClient {
         var outputTokens = 0
         val probeCall = probeHttp.newCall(buildRequest(baseUrl, apiKey, body))
         val cancelHandle = currentCoroutineContext()[Job]
-            ?.invokeOnCancellation { runCatching { probeCall.cancel() } }
+            ?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) runCatching { probeCall.cancel() }
+        }
         try {
             probeCall.execute().use { response ->
                 // 成功体限 1MB、错误体只读 4KB detail。
