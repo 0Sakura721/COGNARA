@@ -57,17 +57,29 @@ object ReasoningParams {
         val host = runCatching { java.net.URI(baseUrl.trim()).host.orEmpty() }.getOrDefault("")
             .lowercase()
         return when {
-            host.endsWith("deepseek.com") -> ReasoningDialect.DEEPSEEK
-            host.endsWith("openrouter.ai") -> ReasoningDialect.OPENROUTER
-            host.endsWith("dashscope.aliyuncs.com") -> ReasoningDialect.DASHSCOPE
-            host.endsWith("bigmodel.cn") -> ReasoningDialect.ZHIPU
-            host.endsWith("volces.com") -> ReasoningDialect.ARK
-            host.endsWith("siliconflow.cn") || host.endsWith("siliconflow.com") ->
+            hostMatches(host, "deepseek.com") -> ReasoningDialect.DEEPSEEK
+            hostMatches(host, "openrouter.ai") -> ReasoningDialect.OPENROUTER
+            hostMatches(host, "dashscope.aliyuncs.com") -> ReasoningDialect.DASHSCOPE
+            hostMatches(host, "bigmodel.cn") -> ReasoningDialect.ZHIPU
+            hostMatches(host, "volces.com") -> ReasoningDialect.ARK
+            hostMatches(host, "siliconflow.cn") ||
+                hostMatches(host, "siliconflow.com") ->
                 ReasoningDialect.SILICONFLOW
-            host.endsWith("moonshot.cn") || host.endsWith("moonshot.ai") ->
+            hostMatches(host, "moonshot.cn") || hostMatches(host, "moonshot.ai") ->
                 ReasoningDialect.MOONSHOT
             else -> ReasoningDialect.OPENAI
         }
+    }
+
+    /**
+     * 域名匹配必须卡住标签边界：只认域名本身或其子域名，
+     * evil-deepseek.com / notdeepseek.com 这类后缀仿冒不算。
+     */
+    fun hostMatches(host: String, domain: String): Boolean {
+        val normalizedHost = host.trim().lowercase().trimEnd('.')
+        val normalizedDomain = domain.trim().lowercase().trimEnd('.')
+        return normalizedHost == normalizedDomain ||
+            normalizedHost.endsWith(".$normalizedDomain")
     }
 
     /**
@@ -108,7 +120,10 @@ object ReasoningParams {
             }
 
             ReasoningDialect.OPENROUTER -> mapOf(
-                "reasoning" to mapOf("effort" to wire),
+                // OpenRouter 关闭思考的 effort 值是 none，不是 off。
+                "reasoning" to mapOf(
+                    "effort" to if (effort == ReasoningEffort.OFF) "none" else wire,
+                ),
             )
 
             ReasoningDialect.DASHSCOPE -> linkedMapOf<String, Any>().apply {
@@ -139,11 +154,19 @@ object ReasoningParams {
 
             ReasoningDialect.MOONSHOT -> {
                 if (lowerModel.startsWith("kimi-k3")) {
-                    // K3 系列始终思考、不接受 thinking 字段，只认 reasoning_effort。
+                    // K3 系列始终思考、不接受 thinking 字段，只认
+                    // reasoning_effort（low/high/max）。OFF 无对应值，
+                    // 钳到 low（最接近关闭）；medium 收敛到 high。
                     linkedMapOf<String, Any>().apply {
                         put(
                             "reasoning_effort",
-                            if (effort == ReasoningEffort.MEDIUM) "high" else wire,
+                            when (effort) {
+                                ReasoningEffort.OFF,
+                                ReasoningEffort.LOW -> "low"
+                                ReasoningEffort.MEDIUM,
+                                ReasoningEffort.HIGH -> "high"
+                                else -> wire
+                            },
                         )
                     }
                 } else {

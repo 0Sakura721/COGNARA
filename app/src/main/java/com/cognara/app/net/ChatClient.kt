@@ -9,7 +9,10 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -66,7 +69,23 @@ object ModelConfigValidator {
         if (host.isNullOrBlank()) return "接口地址缺少域名，例如 https://api.deepseek.com"
         if (uri.port != -1 && uri.port !in 1..65535) return "接口地址的端口号不对"
         if (uri.userInfo != null) return "接口地址不要带用户名密码，Key 填在下方输入框"
+        // 明文 http 会把 API Key 与对话内容裸奔在网络上，只放行
+        // 本机回环（本机 Ollama 等）；不做全局 cleartext 放行。
+        if (uri.scheme.equals("http", ignoreCase = true) && !isLoopbackHost(host)) {
+            return "http 是明文连接，API Key 和对话内容会被窃听，已拦截。" +
+                "请改用 https 地址（只有本机 127.0.0.1 / localhost 可用 http）"
+        }
         return null
+    }
+
+    /** 回环地址判定：localhost、127.0.0.0/8、::1。 */
+    fun isLoopbackHost(host: String): Boolean {
+        val normalized = host.trim().trim('[', ']').lowercase()
+        if (normalized == "localhost" || normalized.endsWith(".localhost")) return true
+        if (normalized == "::1") return true
+        val parts = normalized.split('.')
+        return parts.size == 4 && parts[0] == "127" &&
+            parts.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }
     }
 
     /** Returns a Chinese error message, or null when [model] looks usable. */
@@ -88,6 +107,14 @@ object ModelConfigValidator {
 /** Outcome of a connection test, already worded for the settings UI. */
 data class ConnectionTestResult(val ok: Boolean, val message: String)
 
+/**
+ * 错误 detail 可能回显请求头，展示前抹掉 Bearer/Basic 凭据，
+ * 避免 API Key 被抄进界面、日志或截图。
+ */
+fun redactCredentials(detail: String): String = detail
+    .replace(Regex("(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+"), "$1 ***")
+    .replace(Regex("(?i)(authorization\\s*[:=]\\s*)\\S+"), "$1***")
+
 /** Map an HTTP failure to an honest, actionable Chinese explanation. */
 fun describeHttpError(code: Int, detail: String): String {
     val hint = when {
@@ -101,7 +128,7 @@ fun describeHttpError(code: Int, detail: String): String {
         code in 500..599 -> "服务商那边出错了（$code），稍后再试"
         else -> "模型接口返回 $code"
     }
-    val trimmed = detail.trim().take(200)
+    val trimmed = redactCredentials(detail).trim().take(200)
     return if (trimmed.isEmpty()) hint else "$hint：$trimmed"
 }
 
@@ -114,12 +141,99 @@ fun describeNetworkError(error: Throwable): String = when (error) {
     else -> "请求失败：${error.message ?: "未知错误"}"
 }
 
+/**
+ * SSE 一帧的解析结果。reasoning 与 content 分别累积、互不排斥：
+ * 同一帧两者都有时都要收（旧实现收到 reasoning 就丢掉同帧 content）。
+ * [error] 非空表示服务商在流中途发了 error 帧，调用方应抛错，
+ * 不能把已收到的半截当成功。
+ */
+data class SseDelta(
+    val content: String = "",
+    val reasoning: String = "",
+    val error: String? = null,
+)
+
+object SseParser {
+    /** 解析 data: 后面的 JSON 文本；无法解析的帧返回空增量。 */
+    fun parse(data: String): SseDelta {
+        val json = runCatching { JSONObject(data) }.getOrNull()
+            ?: return SseDelta()
+        // error 帧：{"error":{"message":"..."}} 或 {"error":"..."}。
+        val errorValue = json.opt("error")
+        if (errorValue != null && errorValue != JSONObject.NULL) {
+            val message = when (errorValue) {
+                is JSONObject -> errorValue.optString("message")
+                    .ifBlank { errorValue.optString("code") }
+                is String -> errorValue
+                else -> ""
+            }
+            return SseDelta(
+                error = redactCredentials(message)
+                    .ifBlank { "模型接口在生成中途返回了错误" },
+            )
+        }
+        val choices = json.optJSONArray("choices") ?: return SseDelta()
+        if (choices.length() == 0) return SseDelta()
+        val first = choices.optJSONObject(0) ?: return SseDelta()
+        val payload = first.optJSONObject("delta")
+            ?: first.optJSONObject("message")
+            ?: return SseDelta()
+        val reasoning = (
+            if (payload.isNull("reasoning_content")) "" else {
+                payload.optString("reasoning_content")
+            }
+            ).ifEmpty { (payload.opt("reasoning") as? String).orEmpty() }
+            .ifEmpty {
+                val nested = payload.optJSONObject("reasoning")
+                if (nested == null || nested.isNull("content")) "" else {
+                    nested.optString("content")
+                }
+            }
+        val content = if (payload.isNull("content")) {
+            ""
+        } else {
+            payload.optString("content")
+        }
+        return SseDelta(content = content, reasoning = reasoning)
+    }
+}
+
+/** 限量读响应体为文本；超限且 [overflowMessage] 非空时抛中文异常。 */
+internal fun readBodyLimited(
+    body: okhttp3.ResponseBody?,
+    capBytes: Long,
+    overflowMessage: String? = null,
+): String {
+    if (body == null) return ""
+    if (overflowMessage != null && body.contentLength() > capBytes) {
+        throw IOException(overflowMessage)
+    }
+    val buffer = java.io.ByteArrayOutputStream()
+    body.byteStream().use { input ->
+        val chunk = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(chunk)
+            if (read < 0) break
+            if (buffer.size() + read > capBytes) {
+                if (overflowMessage != null) throw IOException(overflowMessage)
+                val keep = (capBytes - buffer.size()).toInt().coerceAtLeast(0)
+                if (keep > 0) buffer.write(chunk, 0, keep)
+                break
+            }
+            buffer.write(chunk, 0, read)
+        }
+    }
+    return buffer.toString(Charsets.UTF_8.name())
+}
+
 /** OpenAI-compatible streaming chat client (BYOK). */
 class ChatClient {
     private val http = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(300, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        // 整次调用上限 10 分钟：流式生成再慢也不能无限挂着。
+        .callTimeout(10, TimeUnit.MINUTES)
         .build()
 
     // Every in-flight call, not just the latest: generation, ask-teacher and
@@ -218,13 +332,19 @@ class ChatClient {
         )
         val call = http.newCall(request)
         activeCalls.add(call)
+        // 协程取消连带取消 OkHttp call，不等读超时才停。
+        val cancelHandle = currentCoroutineContext()[Job]
+            ?.invokeOnCancellation { runCatching { call.cancel() } }
         val full = StringBuilder()
         val thinking = StringBuilder()
         try {
             call.execute().use { response ->
                 val responseBody = response.body ?: throw IOException("模型接口没有返回内容")
                 if (!response.isSuccessful) {
-                    val detail = runCatching { responseBody.string().take(400) }.getOrDefault("")
+                    // 错误体只读 4KB detail。
+                    val detail = runCatching {
+                        readBodyLimited(responseBody, 4L * 1024)
+                    }.getOrDefault("")
                     throw IOException(describeHttpError(response.code, detail))
                 }
                 val reader = BufferedReader(responseBody.charStream())
@@ -234,35 +354,14 @@ class ChatClient {
                     if (!current.startsWith("data:")) continue
                     val data = current.removePrefix("data:").trim()
                     if (data == "[DONE]") break
-                    val delta = runCatching {
-                        val json = JSONObject(data)
-                        val choices = json.optJSONArray("choices") ?: return@runCatching ""
-                        if (choices.length() == 0) return@runCatching ""
-                        val first = choices.optJSONObject(0) ?: return@runCatching ""
-                        val payload = first.optJSONObject("delta")
-                            ?: first.optJSONObject("message")
-                            ?: return@runCatching ""
-                        val reasoningChunk = (
-                            if (payload.isNull("reasoning_content")) "" else {
-                                payload.optString("reasoning_content")
-                            }
-                            ).ifEmpty { (payload.opt("reasoning") as? String).orEmpty() }
-                            .ifEmpty {
-                                val nested = payload.optJSONObject("reasoning")
-                                if (nested == null || nested.isNull("content")) "" else {
-                                    nested.optString("content")
-                                }
-                            }
-                        if (reasoningChunk.isNotEmpty()) {
-                            thinking.append(reasoningChunk)
-                            return@runCatching ""
-                        }
-                        if (payload.isNull("content")) return@runCatching ""
-                        payload.optString("content")
-                    }.getOrDefault("")
-                    if (delta.isNotEmpty()) {
-                        full.append(delta)
-                        onDelta(delta)
+                    val delta = SseParser.parse(data)
+                    delta.error?.let { throw IOException(it) }
+                    if (delta.reasoning.isNotEmpty()) {
+                        thinking.append(delta.reasoning)
+                    }
+                    if (delta.content.isNotEmpty()) {
+                        full.append(delta.content)
+                        onDelta(delta.content)
                     }
                 }
                 val text = full.toString()
@@ -270,6 +369,7 @@ class ChatClient {
                 text
             }
         } finally {
+            cancelHandle?.dispose()
             activeCalls.remove(call)
             reportUsage(
                 UsageEstimator.estimateInputTokens(turns),
@@ -315,12 +415,19 @@ class ChatClient {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
         var outputTokens = 0
+        val probeCall = probeHttp.newCall(buildRequest(baseUrl, apiKey, body))
+        val cancelHandle = currentCoroutineContext()[Job]
+            ?.invokeOnCancellation { runCatching { probeCall.cancel() } }
         try {
-            val request = buildRequest(baseUrl, apiKey, body)
-            probeHttp.newCall(request).execute().use { response ->
-                val text = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+            probeCall.execute().use { response ->
+                // 成功体限 1MB、错误体只读 4KB detail。
+                val cap = if (response.isSuccessful) 1024L * 1024 else 4L * 1024
+                val text = runCatching {
+                    readBodyLimited(response.body, cap)
+                }.getOrDefault("")
                 if (!response.isSuccessful) {
                     return@withContext ConnectionTestResult(
                         false,
@@ -340,9 +447,12 @@ class ChatClient {
                         if (content.isNotBlank()) "（回复：${content.take(30)}）" else "",
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ConnectionTestResult(false, describeNetworkError(e))
         } finally {
+            cancelHandle?.dispose()
             reportUsage(UsageEstimator.estimateInputTokens(turns), outputTokens)
         }
     }
