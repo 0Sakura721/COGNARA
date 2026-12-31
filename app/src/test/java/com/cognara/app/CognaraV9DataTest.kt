@@ -32,13 +32,20 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
 /**
  * v9 数据/网络/同步/转写审计修复的纯函数测试：明文 http 拦截、
  * 设置同步白名单、载荷哈希去 updatedAt、清单 id 字符集与 v1 迁移、
  * SSE error 帧与 reasoning/content 双累积、备份重复 id 去重、
  * 场景截断路径区分、凭据抹除、思考参数域名防仿冒。
+ *
+ * 多数用例走 org.json（SyncCodec/CourseJson/SseParser/备份编解码），
+ * 纯 JUnit 下 org.json 是 stub（returnDefaultValues 返回 null/0），
+ * 必须 Robolectric 真实现，与其他 JSON 测试类一致。
  */
+@RunWith(RobolectricTestRunner::class)
 class CognaraV9DataTest {
 
     /* ---------------- 明文 http / URL 校验 ---------------- */
