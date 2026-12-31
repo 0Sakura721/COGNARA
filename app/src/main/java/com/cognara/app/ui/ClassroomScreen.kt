@@ -1656,7 +1656,7 @@ private fun StageCard(
                         }
                     }
                 }
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showBoard,
                     enter = slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 3 } +
                         fadeIn(tween(280)),
