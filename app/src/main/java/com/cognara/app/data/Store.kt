@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -23,6 +24,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.cognara.app.sync.SyncConfig
@@ -98,7 +100,12 @@ object KeystoreCrypto {
 
 /* ---------------- Settings (DataStore) ---------------- */
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "cognara_settings")
+// 损坏时用空设置替换损坏文件自愈（设置可重填），而不是每次启动都抛
+// CorruptionException 让整个设置层瘫痪；课程数据在 Room，不受影响。
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "cognara_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /** Cumulative model usage; token counts are character-based estimates. */
 data class ModelUsage(
@@ -211,7 +218,14 @@ class SettingsStore(private val context: Context) {
             // WebDAV sync timestamps the settings entity. Switching the
             // active profile is device-local and must not look like a
             // settings edit to other devices.
-            if (next.copy(activeProfileId = current.activeProfileId) != current) {
+            // 只改设备本地项（当前档案 / 接口地址）不算同步设置编辑，
+            // 否则本机换个地址就会在冲突里压过别台的真设置修改。
+            val nextSynced = next.copy(
+                activeProfileId = current.activeProfileId,
+                providerId = current.providerId,
+                baseUrl = current.baseUrl,
+            )
+            if (nextSynced != current) {
                 prefs[Keys.settingsUpdatedAt] = System.currentTimeMillis()
             }
         }
@@ -255,14 +269,20 @@ class SettingsStore(private val context: Context) {
     /**
      * Apply settings downloaded by WebDAV sync, keeping the remote
      * timestamp (stamping "now" would make this device win every
-     * future conflict) and the device-local active profile.
+     * future conflict) and the device-local values: active profile
+     * and providerId/baseUrl (connection config is never synced;
+     * a remote payload must not redirect this device's API traffic).
      */
     suspend fun applySyncedSettings(remote: AppSettings, remoteUpdatedAt: Long) {
         context.dataStore.edit { prefs ->
             val current = prefsToSettings(prefs)
             writeSettings(
                 prefs,
-                remote.copy(activeProfileId = current.activeProfileId),
+                remote.copy(
+                    activeProfileId = current.activeProfileId,
+                    providerId = current.providerId,
+                    baseUrl = current.baseUrl,
+                ),
             )
             prefs[Keys.settingsUpdatedAt] = remoteUpdatedAt
         }
@@ -621,25 +641,59 @@ abstract class CognaraDatabase : RoomDatabase() {
                     "cognara.db",
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    // Safety net only for unknown future version gaps.
-                    .fallbackToDestructiveMigration()
+                    // No destructive fallback: an unknown version gap
+                    // must fail loudly, never wipe courses/profiles.
                     .build().also { instance = it }
             }
     }
 }
 
 class CourseRepository(context: Context) {
-    private val dao = CognaraDatabase.get(context).dao()
+    private val database = CognaraDatabase.get(context)
+    private val dao = database.dao()
 
     // JSON decoding happens off the collector's (main) thread. The
     // profileId column is authoritative over the copy inside the JSON.
     val courses: Flow<List<Course>> = dao.observeCourses().map { entities ->
         entities.mapNotNull { entity ->
-            CourseJson.decodeCourse(entity.json)?.copy(
+            // 数据库读路径不截断场景（截断只对导入/模型载荷）。
+            CourseJson.decodeCourse(entity.json, truncateScenes = false)?.copy(
                 profileId = ProfileLogic.normalizeId(entity.profileId),
             )
         }
     }.flowOn(Dispatchers.Default)
+
+    /**
+     * 一次性课程快照 + 解码失败的原始行 id。同步前必须检查：
+     * 解码失败行若被当成「本地已删除」，删除会被传播到远程、
+     * 其它设备跟着删，损坏一行变全设备丢课。
+     */
+    data class CourseSnapshot(
+        val courses: List<Course>,
+        val undecodableRowIds: List<String>,
+        val totalRows: Int,
+    )
+
+    suspend fun courseSnapshot(): CourseSnapshot {
+        val entities = dao.observeCourses().first()
+        val decoded = mutableListOf<Course>()
+        val undecodable = mutableListOf<String>()
+        entities.forEach { entity ->
+            val course = CourseJson.decodeCourse(
+                entity.json, truncateScenes = false,
+            )
+            if (course == null) {
+                undecodable.add(entity.id)
+            } else {
+                decoded.add(
+                    course.copy(
+                        profileId = ProfileLogic.normalizeId(entity.profileId),
+                    ),
+                )
+            }
+        }
+        return CourseSnapshot(decoded, undecodable, entities.size)
+    }
 
     val attempts: Flow<List<AttemptRecord>> = dao.observeAttempts().map { entities ->
         entities.map {
@@ -684,16 +738,27 @@ class CourseRepository(context: Context) {
         )
     }
 
-    /** Delete a profile and every row it owns (courses/attempts/docs). */
+    /**
+     * Delete a profile and every row it owns (courses/attempts/docs),
+     * atomically: a crash mid-cascade must not leave orphan rows
+     * pointing at a profile that no longer exists.
+     */
     suspend fun deleteProfileCascade(profileId: String) {
         val id = ProfileLogic.normalizeId(profileId)
-        dao.deleteCoursesByProfile(id)
-        dao.deleteAttemptsByProfile(id)
-        dao.deleteDocsByProfile(id)
-        dao.deleteProfile(id)
+        database.withTransaction {
+            dao.deleteCoursesByProfile(id)
+            dao.deleteAttemptsByProfile(id)
+            dao.deleteDocsByProfile(id)
+            dao.deleteProfile(id)
+        }
     }
 
     suspend fun save(course: Course) {
+        // 空场景课程解码时会被判损坏行；拒绝保存，避免一次坏保存
+        // 把已有课程覆盖成读不回来的行（同步还会误判为已删除）。
+        require(course.scenes.isNotEmpty()) {
+            "课程没有场景，已拒绝保存，避免覆盖已有内容"
+        }
         val stamped = course.copy(
             updatedAt = System.currentTimeMillis(),
             profileId = ProfileLogic.normalizeId(course.profileId),

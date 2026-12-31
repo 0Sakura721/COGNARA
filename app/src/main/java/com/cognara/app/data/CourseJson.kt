@@ -14,6 +14,9 @@ object CourseJson {
     /** Import/model payloads beyond this are truncated, not OOM bait. */
     const val MAX_SCENES = 60
 
+    /** 单课 JSON 文本上限（字符数）：超过视为损坏/恶意载荷，直接拒绝。 */
+    const val MAX_COURSE_JSON_CHARS: Int = 32 * 1024 * 1024
+
 
     fun encodeCourse(course: Course): String {
         val root = JSONObject()
@@ -38,14 +41,26 @@ object CourseJson {
         return root.toString(2)
     }
 
-    fun decodeCourse(text: String): Course? {
+    /**
+     * 解码一门课。[truncateScenes] 只对导入/模型路径开启（防超大
+     * 载荷）；数据库读路径与同步下载传 false，本机已存的课有多少
+     * 场景就读回多少，绝不静默截断。默认 true 保持既有调用与测试
+     * 预期不变。
+     */
+    fun decodeCourse(text: String, truncateScenes: Boolean = true): Course? {
+        if (text.length > MAX_COURSE_JSON_CHARS) return null
         val json = extractJson(text) ?: return null
         return try {
             val root = JSONObject(json)
             val scenesArr = root.optJSONArray("scenes") ?: JSONArray()
             val scenes = mutableListOf<Scene>()
             val seenIds = mutableSetOf<String>()
-            for (i in 0 until minOf(scenesArr.length(), MAX_SCENES)) {
+            val sceneLimit = if (truncateScenes) {
+                minOf(scenesArr.length(), MAX_SCENES)
+            } else {
+                scenesArr.length()
+            }
+            for (i in 0 until sceneLimit) {
                 val obj = scenesArr.optJSONObject(i) ?: continue
                 val scene = decodeScene(obj)
                 // Model/import payloads may repeat scene ids; edit/delete
@@ -80,7 +95,8 @@ object CourseJson {
                 // default profile until the importer re-stamps them.
                 profileId = ProfileLogic.normalizeId(root.optString("profileId")),
                 materialDocIds = root.optJSONArray("materialDocIds")?.let { arr ->
-                    (0 until arr.length()).mapNotNull { arr.optString(it).ifBlank { null } }
+                    (0 until minOf(arr.length(), 200))
+                        .mapNotNull { arr.optString(it).ifBlank { null } }
                 } ?: emptyList(),
             )
         } catch (e: Exception) {
@@ -110,7 +126,7 @@ object CourseJson {
             val root = JSONObject(json)
             val arr = root.optJSONArray("items") ?: root.optJSONArray("scenes") ?: JSONArray()
             val items = mutableListOf<OutlineItem>()
-            for (i in 0 until arr.length()) {
+            for (i in 0 until minOf(arr.length(), MAX_SCENES)) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val title = obj.optString("title")
                 if (title.isBlank()) continue
@@ -133,17 +149,42 @@ object CourseJson {
         }
     }
 
-    /** Pull the first balanced JSON object out of model output (fences, prose). */
+    /**
+     * Pull a JSON object out of model output (fences, prose). Every "{"
+     * is tried as a start (prose braces before the real object no longer
+     * poison the parse), each candidate is validated, and a truncated
+     * final object gets tolerant repair: close an open string, drop
+     * trailing commas, close open brackets.
+     */
     fun extractJson(text: String): String? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
-        val start = trimmed.indexOf('{')
-        if (start < 0) return null
-        var depth = 0
+        var attempts = 0
+        var searchFrom = 0
+        while (attempts < 100) {
+            val start = trimmed.indexOf('{', searchFrom)
+            if (start < 0) return null
+            searchFrom = start + 1
+            // A JSON object opens with a key or closes immediately.
+            var j = start + 1
+            while (j < trimmed.length && trimmed[j].isWhitespace()) j++
+            val next = trimmed.getOrNull(j)
+            if (next != '"' && next != '}') continue
+            attempts++
+            val candidate = balancedOrRepaired(trimmed, start) ?: continue
+            if (runCatching { JSONObject(candidate) }.isSuccess) return candidate
+        }
+        return null
+    }
+
+    /** Balanced object at [start], or its repaired form when truncated. */
+    private fun balancedOrRepaired(text: String, start: Int): String? {
+        val stack = mutableListOf<Char>()
         var inString = false
         var escaped = false
-        for (i in start until trimmed.length) {
-            val c = trimmed[i]
+        var i = start
+        while (i < text.length) {
+            val c = text[i]
             if (inString) {
                 if (escaped) escaped = false
                 else if (c == '\\') escaped = true
@@ -151,15 +192,61 @@ object CourseJson {
             } else {
                 when (c) {
                     '"' -> inString = true
-                    '{' -> depth++
-                    '}' -> {
-                        depth--
-                        if (depth == 0) return trimmed.substring(start, i + 1)
+                    '{', '[' -> stack.add(c)
+                    '}', ']' -> {
+                        val open = if (c == '}') '{' else '['
+                        if (stack.lastOrNull() != open) return null
+                        stack.removeAt(stack.lastIndex)
+                        if (stack.isEmpty()) {
+                            return dropTrailingCommas(text.substring(start, i + 1))
+                        }
                     }
                 }
             }
+            i++
         }
-        return null
+        if (stack.isEmpty()) return null
+        // Truncated tail: repair instead of discarding the whole course.
+        val sb = StringBuilder(text.substring(start))
+        if (escaped) sb.append('\\')
+        if (inString) sb.append('"')
+        var repaired = dropTrailingCommas(sb.toString().trimEnd())
+        if (repaired.endsWith(":")) repaired += "null"
+        repaired = dropTrailingCommas(repaired)
+        val closers = stack.asReversed().joinToString("") {
+            if (it == '{') "}" else "]"
+        }
+        return dropTrailingCommas(repaired + closers)
+    }
+
+    /** Remove commas directly before a closing bracket (outside strings). */
+    private fun dropTrailingCommas(json: String): String {
+        val sb = StringBuilder(json.length)
+        var inString = false
+        var escaped = false
+        for (i in json.indices) {
+            val c = json[i]
+            if (inString) {
+                sb.append(c)
+                if (escaped) escaped = false
+                else if (c == '\\') escaped = true
+                else if (c == '"') inString = false
+                continue
+            }
+            if (c == '"') {
+                inString = true
+                sb.append(c)
+                continue
+            }
+            if (c == ',') {
+                var j = i + 1
+                while (j < json.length && json[j].isWhitespace()) j++
+                val next = json.getOrNull(j)
+                if (next == '}' || next == ']') continue
+            }
+            sb.append(c)
+        }
+        return sb.toString()
     }
 
     private fun encodeScene(scene: Scene): JSONObject {
@@ -208,23 +295,35 @@ object CourseJson {
     private fun decodeScene(obj: JSONObject): Scene {
         val questions = mutableListOf<QuizQuestion>()
         val qArr = obj.optJSONArray("questions") ?: JSONArray()
-        for (i in 0 until qArr.length()) {
+        for (i in 0 until minOf(qArr.length(), 50)) {
             val qo = qArr.optJSONObject(i) ?: continue
+            val kind = qo.optString("kind").ifBlank { "SINGLE" }.uppercase()
+            val options = stringList(qo.optJSONArray("options")).take(20)
+            val fillAnswer = qo.optString("fillAnswer")
+            // Answer indices must point at real options, once each; a
+            // FILL question with no fill answer can never be graded.
+            val answer = intList(qo.optJSONArray("answer"))
+                .filter { it in options.indices }.distinct()
+            if (kind == "FILL") {
+                if (fillAnswer.isBlank()) continue
+            } else if (answer.isEmpty()) {
+                continue
+            }
             questions.add(
                 QuizQuestion(
                     id = qo.optString("id").ifBlank { newId() },
-                    kind = qo.optString("kind").ifBlank { "SINGLE" }.uppercase(),
+                    kind = kind,
                     prompt = qo.optString("prompt"),
-                    options = stringList(qo.optJSONArray("options")),
-                    answer = intList(qo.optJSONArray("answer")),
-                    fillAnswer = qo.optString("fillAnswer"),
+                    options = options,
+                    answer = answer,
+                    fillAnswer = fillAnswer,
                     explanation = qo.optString("explanation"),
                 ),
             )
         }
         val milestones = mutableListOf<Milestone>()
         val mArr = obj.optJSONArray("milestones") ?: JSONArray()
-        for (i in 0 until mArr.length()) {
+        for (i in 0 until minOf(mArr.length(), 50)) {
             val mo = mArr.optJSONObject(i) ?: continue
             milestones.add(
                 Milestone(
@@ -283,7 +382,7 @@ object CourseJson {
         return when (raw) {
             is JSONArray -> {
                 val out = mutableListOf<String>()
-                for (i in 0 until raw.length()) {
+                for (i in 0 until minOf(raw.length(), 200)) {
                     when (val item = raw.opt(i)) {
                         is String -> item.lines().map { it.trim() }
                             .filter { it.isNotEmpty() }.forEach { out.add(it) }
@@ -326,7 +425,7 @@ object CourseJson {
     private fun stringList(arr: JSONArray?): List<String> {
         if (arr == null) return emptyList()
         val out = mutableListOf<String>()
-        for (i in 0 until arr.length()) {
+        for (i in 0 until minOf(arr.length(), 200)) {
             val v = arr.optString(i)
             if (v.isNotBlank()) out.add(v)
         }
@@ -336,8 +435,8 @@ object CourseJson {
     private fun intList(arr: JSONArray?): List<Int> {
         if (arr == null) return emptyList()
         val out = mutableListOf<Int>()
-        for (i in 0 until arr.length()) out.add(arr.optInt(i, -1))
-        return out.filter { it >= 0 }
+        for (i in 0 until minOf(arr.length(), 100)) out.add(arr.optInt(i, -1))
+        return out.filter { it >= 0 }.distinct()
     }
 }
 
@@ -434,6 +533,12 @@ object CourseShareCode {
 object ProfileBackupCodec {
     const val FORMAT: String = "cognara-profile-backup-v1"
 
+    /** 备份文本总长上限（字符数），超过拒绝导入而不是硬解析到 OOM。 */
+    const val MAX_BACKUP_CHARS: Int = 32 * 1024 * 1024
+    const val MAX_BACKUP_COURSES: Int = 2_000
+    const val MAX_BACKUP_ATTEMPTS: Int = 50_000
+    const val MAX_BACKUP_DOCS: Int = 10_000
+
     fun isProfileBackup(text: String): Boolean = text.contains(FORMAT)
 
     fun encode(
@@ -479,24 +584,46 @@ object ProfileBackupCodec {
     }
 
     fun decode(text: String): ProfileBackup? {
+        if (text.length > MAX_BACKUP_CHARS) return null
         val json = CourseJson.extractJson(text) ?: return null
         return try {
             val root = JSONObject(json)
             if (root.optString("format") != FORMAT) return null
             val profileObj = root.optJSONObject("profile")
-            val courses = mutableListOf<Course>()
             val courseArr = root.optJSONArray("courses") ?: JSONArray()
+            val attemptArr = root.optJSONArray("attempts") ?: JSONArray()
+            val docArr = root.optJSONArray("docs") ?: JSONArray()
+            // 条数上限：超限整份拒绝（导入方会报无效备份），不静默截断。
+            if (courseArr.length() > MAX_BACKUP_COURSES ||
+                attemptArr.length() > MAX_BACKUP_ATTEMPTS ||
+                docArr.length() > MAX_BACKUP_DOCS
+            ) {
+                return null
+            }
+            val courses = mutableListOf<Course>()
+            // 重复 id 去重重发：备份里两门课同 id 时后者换新 id，
+            // 否则导入后互相覆盖；作答仍指向首门同 id 课程。
+            val seenCourseIds = mutableSetOf<String>()
             for (i in 0 until courseArr.length()) {
                 val obj = courseArr.optJSONObject(i) ?: continue
-                CourseJson.decodeCourse(obj.toString())?.let { courses.add(it) }
+                CourseJson.decodeCourse(obj.toString())?.let { course ->
+                    courses.add(
+                        if (seenCourseIds.add(course.id)) {
+                            course
+                        } else {
+                            course.copy(id = newId())
+                        },
+                    )
+                }
             }
             val attempts = mutableListOf<AttemptRecord>()
-            val attemptArr = root.optJSONArray("attempts") ?: JSONArray()
+            val seenAttemptIds = mutableSetOf<String>()
             for (i in 0 until attemptArr.length()) {
                 val obj = attemptArr.optJSONObject(i) ?: continue
+                val attemptId = obj.optString("id").ifBlank { newId() }
                 attempts.add(
                     AttemptRecord(
-                        id = obj.optString("id").ifBlank { newId() },
+                        id = if (seenAttemptIds.add(attemptId)) attemptId else newId(),
                         courseId = obj.optString("courseId"),
                         courseTitle = obj.optString("courseTitle"),
                         sceneTitle = obj.optString("sceneTitle"),
@@ -507,12 +634,13 @@ object ProfileBackupCodec {
                 )
             }
             val docs = mutableListOf<KnowledgeDoc>()
-            val docArr = root.optJSONArray("docs") ?: JSONArray()
+            val seenDocIds = mutableSetOf<String>()
             for (i in 0 until docArr.length()) {
                 val obj = docArr.optJSONObject(i) ?: continue
+                val docId = obj.optString("id").ifBlank { newId() }
                 docs.add(
                     KnowledgeDoc(
-                        id = obj.optString("id").ifBlank { newId() },
+                        id = if (seenDocIds.add(docId)) docId else newId(),
                         title = obj.optString("title"),
                         folder = obj.optString("folder"),
                         content = obj.optString("content"),
@@ -548,11 +676,16 @@ object ProfileBackupCodec {
         idGen: () -> String = { newId() },
     ): ProfileBackup {
         val profileId = ProfileLogic.normalizeId(newProfileId)
-        val courseIdMap = backup.courses.associate { it.id to idGen() }
+        // 每门课各自发新 id（重复 id 也不塌缩成一门）；作答按原 id
+        // 指向首门同 id 课程。decode 已去重，这里再兜一层。
+        val courseIdMap = mutableMapOf<String, String>()
+        val remappedCourses = backup.courses.map { course ->
+            val fresh = idGen()
+            courseIdMap.putIfAbsent(course.id, fresh)
+            course.copy(id = fresh, profileId = profileId)
+        }
         return backup.copy(
-            courses = backup.courses.map { course ->
-                course.copy(id = courseIdMap.getValue(course.id), profileId = profileId)
-            },
+            courses = remappedCourses,
             attempts = backup.attempts.mapNotNull { attempt ->
                 val mappedCourseId = courseIdMap[attempt.courseId] ?: return@mapNotNull null
                 attempt.copy(id = idGen(), courseId = mappedCourseId, profileId = profileId)
