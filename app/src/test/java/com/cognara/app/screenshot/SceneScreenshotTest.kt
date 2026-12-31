@@ -20,6 +20,11 @@ import com.cognara.app.ui.FinishedSummary
 import com.cognara.app.ui.MindmapScene
 import com.cognara.app.ui.PblScene
 import com.cognara.app.ui.SceneTypeTag
+import com.cognara.app.ui.SlideDataLayout
+import com.cognara.app.ui.SlideQuoteLayout
+import com.cognara.app.ui.SlideStat
+import com.cognara.app.ui.SlideTitleLayout
+import com.cognara.app.ui.AtelierEmptyState
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -148,6 +153,38 @@ class SceneScreenshotTest : ScreenshotTestBase() {
                 selectedIds = setOf("doc-2"),
                 onToggle = {},
                 onOpenKnowledge = {},
+            )
+        }
+    }
+
+    @Test fun slide_layouts_light() = slideLayouts(dark = false)
+    @Test fun slide_layouts_dark() = slideLayouts(dark = true)
+
+    private fun slideLayouts(dark: Boolean) {
+        scenePage(dark, "slide_layouts") {
+            SlideTitleLayout(title = "二次函数的图像与性质", subtitle = "从抛物线看懂 a、b、c")
+            SlideDataLayout(
+                title = "关键数据",
+                stats = listOf(
+                    SlideStat("a > 0", "开口向上"),
+                    SlideStat("x = -b/2a", "对称轴"),
+                ),
+            )
+            SlideQuoteLayout(quote = "数学是上帝用来书写宇宙的文字。", attribution = "伽利略")
+        }
+    }
+
+    @Test fun empty_state_light() = emptyState(dark = false)
+    @Test fun empty_state_dark() = emptyState(dark = true)
+
+    private fun emptyState(dark: Boolean) {
+        scenePage(dark, "empty_state") {
+            AtelierEmptyState(
+                icon = "orbit",
+                title = "还没有课程",
+                body = "输入一句话，COGNARA 就为你生成一堂互动课。",
+                actionLabel = "新建一堂课",
+                onAction = {},
             )
         }
     }
