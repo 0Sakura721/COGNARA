@@ -3,7 +3,7 @@
 COGNARA = Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent。
 目标：以 Kotlin + Jetpack Compose 全原生打造多智能体互动课堂，绝不使用网页视图容器。
 
-## 覆盖率（v0.7.0，诚实标注）
+## 覆盖率（v0.9.0，诚实标注）
 
 - **课堂功能形态完整**：首页工作台（大输入 + 入口 + 课程网格）、创建双模式
   （经典一键 / Agent 工作台）、课堂（舞台 + 老师卡 + 讨论 + 字幕条 + 底部控制 +
@@ -86,7 +86,15 @@ app/src/main/java/com/cognara/app/
   硅基流动、Kimi、OpenAI 兼容字段，可手动指定方言；设置持久化
   并随 WebDAV 同步，默认档不下发任何思考参数。
 - 无 Key 诚实兜底：本地模板明说，不冒充模型生成；未做功能界面明说。
-- versionCode 每版递增（v0.6.0 为 6）；直下 APK（rolling latest Release），不用 zip。
+- versionCode 每版递增（v0.9.0 为 9）；直下 APK（rolling latest Release），不用 zip。
+
+## v0.9.0 审计修复（2026-12-31）
+
+三层通读审计（数据/网络/同步/转写、引擎/生成、UI）后修复：同步地址
+不下发防 Key 劫持、坏行不误判删除、去破坏性迁移、ETag 条件写、
+清单 v2、MP4 流式渲染/音频、各类限量读、代码解释器总量上限、
+生成 JSON 宽容修复、返回键/分享入口/竖屏动作卡、语音/TTS 真实状态、
+错题直达、无障碍 48dp。32 项对照表状态不变（全已实现，限制见表内）。
 
 ## 验证资产（v0.4.0）
 
