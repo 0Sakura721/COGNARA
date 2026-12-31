@@ -6,8 +6,9 @@ import com.cognara.app.data.KnowledgeDoc
 import com.cognara.app.data.LearnerProfile
 import com.cognara.app.data.ProfileLogic
 import com.cognara.app.data.SettingsStore
-import com.cognara.app.data.newId
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** 一次同步的结果计数，message 可直接展示。 */
 data class SyncReport(
@@ -38,6 +39,10 @@ class SyncEngine(
     private val settingsStore: SettingsStore,
     private val client: WebDavClient = WebDavClient(),
 ) {
+    // 同一引擎的同步串行执行：自动同步与手动同步撞车时排队，
+    // 不让两轮规划互相覆盖远程清单。
+    private val syncMutex = Mutex()
+
     fun cancel() = client.cancelAll()
 
     suspend fun testConnection(config: SyncConfig, password: String): String =
@@ -47,6 +52,29 @@ class SyncEngine(
         config: SyncConfig,
         password: String,
         onProgress: (String) -> Unit = {},
+    ): SyncReport = syncMutex.withLock {
+        // 清单 PUT 带 If-Match：412 说明期间别的设备写过清单，
+        // 重新拉取远程清单、重新规划再同步，最多重试 2 次。
+        // 已上传/下载的实体是幂等的，冲突副本 id 确定性派生，
+        // 重规划不会重复产生副本。
+        var attempt = 0
+        while (true) {
+            try {
+                return@withLock syncOnce(config, password, onProgress)
+            } catch (e: WebDavException) {
+                if (e.code != 412 || attempt >= MAX_MANIFEST_RETRIES) throw e
+                attempt++
+                onProgress("远程清单刚被其它设备更新，正在重新拉取重试（第 $attempt 次）…")
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        throw WebDavException("同步重试次数过多，请稍后再试")
+    }
+
+    private suspend fun syncOnce(
+        config: SyncConfig,
+        password: String,
+        onProgress: (String) -> Unit,
     ): SyncReport {
         WebDavPaths.validateServerUrl(config.serverUrl)?.let {
             throw WebDavException(it)
@@ -66,11 +94,13 @@ class SyncEngine(
             System.currentTimeMillis(),
         )
         onProgress("正在读取远程清单…")
-        val remoteText = client.getText(
+        val remoteResponse = client.getTextWithETag(
             config, password,
             WebDavPaths.manifestUrl(config.serverUrl, config.remoteDir),
             "同步清单",
+            maxBodyBytes = WebDavClient.MAX_MANIFEST_BYTES,
         )
+        val remoteText = remoteResponse.text
         val remoteManifest = when {
             remoteText == null -> SyncManifest.EMPTY
             else -> SyncCodec.decodeManifest(remoteText)
@@ -79,9 +109,14 @@ class SyncEngine(
                         "没有继续同步以免覆盖。检查远程目录名是否填错",
                 )
         }
-        val baseManifest = SyncCodec.decodeManifest(
+        val storedBase = SyncCodec.decodeManifest(
             settingsStore.lastSyncManifestJson(),
         ) ?: SyncManifest.EMPTY
+        // v1 远程清单的哈希口径与 v2 不同，先做迁移处理再规划，
+        // 否则每一项都会被误判为双侧冲突（见 SyncManifestMigration）。
+        val baseManifest = SyncManifestMigration.effectiveBase(
+            remoteManifest, storedBase,
+        )
 
         val plan = SyncPlanner.plan(localManifest, remoteManifest, baseManifest)
         val finalEntries = mutableMapOf<String, SyncManifestEntry>()
@@ -154,6 +189,10 @@ class SyncEngine(
                         uploaded++
                     } else {
                         val decoded = downloadEntity(config, password, action.winner)
+                        // 远程胜出覆盖本地前复检：同步期间本地又改过
+                        // （当前哈希 != 快照哈希）先把当前版本存冲突
+                        // 副本，不静默覆盖。
+                        preserveConcurrentLocalEdit(action.winner, localEntities)
                         applyDecoded(decoded)
                         downloaded++
                     }
@@ -186,6 +225,26 @@ class SyncEngine(
                     progress("传播删除${action.entry.kind.label}")
                 }
                 is SyncAction.DeleteLocal -> {
+                    // 删除前哈希复检：同步期间本地改过则保留不删，
+                    // 把当前版本重新上传，删除不传播到新内容上。
+                    val current = currentLocalEntity(action.entry)
+                    val snapshotHash = localEntities[action.entry.key]?.entry?.hash
+                    if (current != null && snapshotHash != null &&
+                        current.entry.hash != snapshotHash
+                    ) {
+                        client.putText(
+                            config, password,
+                            WebDavPaths.entityUrl(
+                                config.serverUrl, config.remoteDir, current.entry,
+                            ),
+                            current.payload,
+                            action.entry.kind.label,
+                        )
+                        uploaded++
+                        finalEntries[current.entry.key] = current.entry
+                        progress("本地${action.entry.kind.label}刚改过，已保留并重新上传")
+                        continue
+                    }
                     val applied = applyLocalDelete(action.entry)
                     if (applied) {
                         deletedLocal++
@@ -230,6 +289,8 @@ class SyncEngine(
             WebDavPaths.manifestUrl(config.serverUrl, config.remoteDir),
             SyncCodec.encodeManifest(finalManifest),
             "同步清单",
+            // 服务端不支持 ETag 时 etag 为 null，降级无条件 PUT。
+            ifMatch = remoteResponse.etag,
         )
         settingsStore.setLastSyncManifestJson(SyncCodec.encodeManifest(finalManifest))
         fixActiveProfileAfterSync()
@@ -256,9 +317,22 @@ class SyncEngine(
     /* ---------------- local snapshot ---------------- */
 
     private suspend fun localSnapshot(): Map<String, SyncCodec.LocalEntity> {
+        // 解码失败的课程行绝不能当成「本地已删除」参与规划：
+        // DB 行数 > 解码数就中止同步，先修数据再谈删除传播。
+        val courseSnapshot = repository.courseSnapshot()
+        if (courseSnapshot.undecodableRowIds.isNotEmpty() ||
+            courseSnapshot.totalRows > courseSnapshot.courses.size
+        ) {
+            throw WebDavException(
+                "本地有 ${courseSnapshot.undecodableRowIds.size} 门课程数据损坏读不出来" +
+                    "（行 id：${courseSnapshot.undecodableRowIds.take(3).joinToString("、")}），" +
+                    "已中止同步以免把损坏误判为删除并传播到其它设备。" +
+                    "请先备份/修复本地数据后再同步",
+            )
+        }
         val entities = mutableListOf<SyncCodec.LocalEntity>()
         repository.profiles.first().forEach { entities.add(SyncCodec.profileEntity(it)) }
-        repository.courses.first().forEach { entities.add(SyncCodec.courseEntity(it)) }
+        courseSnapshot.courses.forEach { entities.add(SyncCodec.courseEntity(it)) }
         repository.docs.first().forEach { entities.add(SyncCodec.docEntity(it)) }
         entities.add(
             SyncCodec.settingsEntity(
@@ -378,7 +452,9 @@ class SyncEngine(
         return when (decoded) {
             is SyncCodec.DecodedEntity.CourseEntity -> {
                 val copy = decoded.course.copy(
-                    id = newId(),
+                    id = ConflictCopyNaming.derivedId(
+                        decoded.entry.id, decoded.entry.hash,
+                    ),
                     title = ConflictCopyNaming.title(decoded.course.title, now),
                     updatedAt = now,
                 )
@@ -387,7 +463,9 @@ class SyncEngine(
             }
             is SyncCodec.DecodedEntity.DocEntity -> {
                 val copy = decoded.doc.copy(
-                    id = newId(),
+                    id = ConflictCopyNaming.derivedId(
+                        decoded.entry.id, decoded.entry.hash,
+                    ),
                     title = ConflictCopyNaming.title(decoded.doc.title, now),
                     updatedAt = now,
                     createdAt = now,
@@ -400,7 +478,9 @@ class SyncEngine(
                 // stay under the winning profile id (they sync as their
                 // own entities). The copy preserves the losing name.
                 val copy = LearnerProfile(
-                    id = newId(),
+                    id = ConflictCopyNaming.derivedId(
+                        decoded.entry.id, decoded.entry.hash,
+                    ),
                     name = ConflictCopyNaming.title(decoded.profile.name, now),
                     colorSeed = decoded.profile.colorSeed,
                     createdAt = now,
@@ -414,6 +494,9 @@ class SyncEngine(
                     settingsStore.settings.first().activeProfileId,
                 )
                 val doc = KnowledgeDoc(
+                    id = ConflictCopyNaming.derivedId(
+                        decoded.entry.id, decoded.entry.hash,
+                    ),
                     title = ConflictCopyNaming.title("设置", now),
                     folder = "同步冲突",
                     content = "同步时两台设备的设置都改过，较新的设置已生效；" +
@@ -471,5 +554,10 @@ class SyncEngine(
                 ?: DEFAULT_PROFILE_ID
             settingsStore.update { it.copy(activeProfileId = fallback) }
         }
+    }
+
+    private companion object {
+        /** 清单 412 冲突时重新拉取重试的上限次数。 */
+        const val MAX_MANIFEST_RETRIES: Int = 2
     }
 }

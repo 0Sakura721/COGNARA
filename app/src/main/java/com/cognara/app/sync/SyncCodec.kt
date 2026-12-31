@@ -16,10 +16,15 @@ import org.json.JSONObject
  * 载荷先做键排序的规范化再算哈希与上传，保证同一内容在任何设备上
  * 哈希一致（org.json 的键序不作为依据）。设置载荷是字段白名单：
  * API Key 与同步密码根本不在 AppSettings 里、当前档案是设备本地
- * 偏好，三者都不会进入同步内容。
+ * 偏好、接口地址 baseUrl/providerId 是设备本地连接配置（远程改它
+ * 等于劫持本机请求去向），这些都不会进入同步内容；解码旧载荷时
+ * 即使带有 baseUrl/providerId 也忽略，保留本机值。
  */
 object SyncCodec {
-    const val MANIFEST_FORMAT: String = "cognara-sync-manifest-v1"
+    const val MANIFEST_FORMAT: String = "cognara-sync-manifest-v2"
+
+    /** v1 清单只读兼容：哈希口径不同，迁移见 SyncManifestMigration。 */
+    const val LEGACY_MANIFEST_FORMAT: String = "cognara-sync-manifest-v1"
     const val ENTITY_FORMAT: String = "cognara-sync-entity-v1"
 
     /* ---------------- manifest ---------------- */
@@ -48,14 +53,20 @@ object SyncCodec {
         if (text.isBlank()) return null
         return try {
             val root = JSONObject(text)
-            if (root.optString("format") != MANIFEST_FORMAT) return null
+            val formatVersion = when (root.optString("format")) {
+                MANIFEST_FORMAT -> SyncManifest.CURRENT_FORMAT_VERSION
+                LEGACY_MANIFEST_FORMAT -> 1
+                else -> return null
+            }
             val arr = root.optJSONArray("entries") ?: JSONArray()
             val entries = mutableListOf<SyncManifestEntry>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val kind = SyncEntityKind.fromName(obj.optString("kind")) ?: continue
                 val id = obj.optString("id")
-                if (id.isBlank()) continue
+                // id 会拼进远程文件名：字符集不合规的条目直接跳过，
+                // 防远程清单用 ../ 之类 id 做路径穿越。
+                if (!SyncIdValidation.isValid(id)) continue
                 entries.add(
                     SyncManifestEntry(
                         kind = kind,
@@ -66,7 +77,7 @@ object SyncCodec {
                     ),
                 )
             }
-            SyncManifest(entries, root.optLong("generatedAt", 0L))
+            SyncManifest(entries, root.optLong("generatedAt", 0L), formatVersion)
         } catch (e: Exception) {
             null
         }
@@ -105,7 +116,10 @@ object SyncCodec {
         SyncEntityKind.COURSE,
         course.id,
         course.updatedAt,
-        JSONObject(CourseJson.encodeCourse(course)),
+        // updatedAt 只进清单条目、不进载荷哈希（与档案/设置同一口径）：
+        // 否则仅保存时间不同、内容相同的课程在两台设备上也判冲突。
+        // 解码时用清单条目的 updatedAt 还原。
+        JSONObject(CourseJson.encodeCourse(course)).apply { remove("updatedAt") },
     )
 
     fun docEntity(doc: KnowledgeDoc): LocalEntity = localEntity(
@@ -119,7 +133,7 @@ object SyncCodec {
             .put("content", doc.content)
             .put("source", doc.source)
             .put("createdAt", doc.createdAt)
-            .put("updatedAt", doc.updatedAt)
+            // updatedAt 同课程：只进清单条目，不进载荷哈希。
             .put("profileId", ProfileLogic.normalizeId(doc.profileId)),
     )
 
@@ -146,14 +160,15 @@ object SyncCodec {
 
     /**
      * Settings whitelist. Deliberately absent: API key and sync
-     * password (stored separately, never synced) and activeProfileId
-     * (device-local preference; applying remote settings keeps it).
+     * password (stored separately, never synced), activeProfileId
+     * (device-local preference) and providerId/baseUrl (device-local
+     * connection config); applying remote settings keeps all of them.
      */
     fun encodeSettingsData(settings: AppSettings): JSONObject = JSONObject()
         .put("themeMode", settings.themeMode)
         .put("themePresetId", settings.themePresetId)
-        .put("providerId", settings.providerId)
-        .put("baseUrl", settings.baseUrl)
+        // providerId / baseUrl 是设备本地连接配置，不同步：远程设置
+        // 能改本机接口地址等于能把带 Key 的请求劫持到任意服务器。
         .put("model", settings.model)
         .put("ttsEnabled", settings.ttsEnabled)
         .put("ttsRate", settings.ttsRate.toDouble())
@@ -180,8 +195,10 @@ object SyncCodec {
             themeMode = data.optString("themeMode").ifBlank { defaults.themeMode },
             themePresetId = data.optString("themePresetId")
                 .ifBlank { defaults.themePresetId },
-            providerId = data.optString("providerId").ifBlank { defaults.providerId },
-            baseUrl = data.optString("baseUrl").ifBlank { defaults.baseUrl },
+            // 旧版载荷可能带 providerId/baseUrl：一律忽略（不读），
+            // 这里只是占位，applySyncedSettings 会换成本机值。
+            providerId = defaults.providerId,
+            baseUrl = defaults.baseUrl,
             model = data.optString("model").ifBlank { defaults.model },
             ttsEnabled = data.optBoolean("ttsEnabled", defaults.ttsEnabled),
             ttsRate = data.optDouble("ttsRate", defaults.ttsRate.toDouble()).toFloat(),
@@ -254,33 +271,47 @@ object SyncCodec {
         return try {
             val root = JSONObject(payload)
             if (root.optString("format") != ENTITY_FORMAT) return null
+            // 载荷自报的 kind/id 必须与清单条目一致，防张冠李戴覆盖。
+            if (root.optString("kind") != expected.kind.name) return null
+            if (root.optString("id") != expected.id) return null
             val data = root.optJSONObject("data") ?: return null
             when (expected.kind) {
                 SyncEntityKind.COURSE -> {
-                    val course = CourseJson.decodeCourse(data.toString())
-                        ?: return null
-                    if (course.id != expected.id) return null
+                    // 同步下载是数据库口径，不做导入/模型的场景截断。
+                    val decoded = CourseJson.decodeCourse(
+                        data.toString(), truncateScenes = false,
+                    ) ?: return null
+                    if (decoded.id != expected.id) return null
+                    // 载荷不带 updatedAt（v2 起）：用清单条目的还原，
+                    // 旧载荷带的 updatedAt 也以清单为准保持一致。
+                    val course = decoded.copy(updatedAt = expected.updatedAt)
                     DecodedEntity.CourseEntity(expected, course)
                 }
-                SyncEntityKind.DOC -> DecodedEntity.DocEntity(
+                SyncEntityKind.DOC -> {
+                    if (data.optString("id") != expected.id) return null
+                    DecodedEntity.DocEntity(
                     expected,
                     KnowledgeDoc(
-                        id = data.optString("id").ifBlank { expected.id },
+                        id = expected.id,
                         title = data.optString("title"),
                         folder = data.optString("folder"),
                         content = data.optString("content"),
                         source = data.optString("source"),
                         createdAt = data.optLong("createdAt", expected.updatedAt),
-                        updatedAt = data.optLong("updatedAt", expected.updatedAt),
+                        // 载荷不带 updatedAt（v2 起），以清单条目为准。
+                        updatedAt = expected.updatedAt,
                         profileId = ProfileLogic.normalizeId(
                             data.optString("profileId"),
                         ),
                     ),
-                )
-                SyncEntityKind.PROFILE -> DecodedEntity.ProfileEntity(
+                    )
+                }
+                SyncEntityKind.PROFILE -> {
+                    if (data.optString("id") != expected.id) return null
+                    DecodedEntity.ProfileEntity(
                     expected,
                     LearnerProfile(
-                        id = data.optString("id").ifBlank { expected.id },
+                        id = expected.id,
                         name = ProfileLogic.normalizeName(data.optString("name"))
                             .ifBlank { "未命名档案" },
                         colorSeed = data.optInt("colorSeed", 0),
@@ -289,7 +320,8 @@ object SyncCodec {
                         createdAt = expected.updatedAt,
                         updatedAt = expected.updatedAt,
                     ),
-                )
+                    )
+                }
                 SyncEntityKind.SETTINGS -> DecodedEntity.SettingsEntity(
                     expected,
                     decodeSettingsData(data),

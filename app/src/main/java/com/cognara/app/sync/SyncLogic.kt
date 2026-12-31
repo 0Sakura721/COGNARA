@@ -56,10 +56,17 @@ data class SyncManifest(
     val entries: List<SyncManifestEntry> = emptyList(),
     /** 清单生成时间（写入方时钟）。 */
     val generatedAt: Long = 0L,
+    /**
+     * 清单格式版本。v2 起实体载荷哈希不再包含 updatedAt、设置载荷
+     * 不再包含 baseUrl/providerId；v1 清单仍可读，迁移见
+     * [SyncManifestMigration]。本地新建清单默认 v2。
+     */
+    val formatVersion: Int = CURRENT_FORMAT_VERSION,
 ) {
     fun byKey(): Map<String, SyncManifestEntry> = entries.associateBy { it.key }
 
     companion object {
+        const val CURRENT_FORMAT_VERSION: Int = 2
         val EMPTY: SyncManifest = SyncManifest()
     }
 }
@@ -70,6 +77,47 @@ object SyncHash {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+}
+
+/**
+ * 清单实体 id 字符集校验：id 会拼进远程文件名，远程清单是不可信输入。
+ * 只允许 [A-Za-z0-9._-]{1,128} 且不含 ..（防路径穿越），单独的 "."
+ * 也不允许。本机生成的 UUID / default / settings / conflict-* 均合规。
+ */
+object SyncIdValidation {
+    private val pattern = Regex("^[A-Za-z0-9._-]{1,128}$")
+
+    fun isValid(id: String): Boolean =
+        id != "." && !id.contains("..") && pattern.matches(id)
+}
+
+/**
+ * v1 -> v2 清单哈希迁移。v2 载荷去掉了 updatedAt（课程/文档）与
+ * baseUrl/providerId（设置），同一内容的新旧哈希必然不同：若直接拿
+ * v1 远程 + v1 base 三方比对，每一项都会被误判为双侧修改而冲突。
+ *
+ * 处理：远程仍是 v1 时，对「远程自上次同步后未再变」的条目
+ * （remote.updatedAt <= base.updatedAt）把 base 换成远程条目本身，
+ * 规划器便只看到本地哈希变化 -> 全量重传一轮（可接受，实体文件
+ * 幂等覆盖）。远程比 base 新的条目（别的设备在旧版上改过、还没
+ * 下载到本机）不做此替换，仍按冲突处理、新者胜且保留副本，不丢
+ * 数据。远程已是 v2 时 base 即使是 v1 也不用改：内容相同的实体
+ * 新哈希相等判未变化，内容不同的按冲突保留副本，安全收敛。
+ */
+object SyncManifestMigration {
+    fun effectiveBase(remote: SyncManifest, base: SyncManifest): SyncManifest {
+        if (remote.formatVersion >= SyncManifest.CURRENT_FORMAT_VERSION) return base
+        val baseByKey = base.byKey()
+        val entries = base.entries.toMutableList()
+        val indexByKey = entries.withIndex().associate { it.value.key to it.index }
+        remote.entries.forEach { remoteEntry ->
+            val baseEntry = baseByKey[remoteEntry.key] ?: return@forEach
+            if (remoteEntry.updatedAt <= baseEntry.updatedAt) {
+                indexByKey[remoteEntry.key]?.let { entries[it] = remoteEntry }
+            }
+        }
+        return base.copy(entries = entries)
     }
 }
 
@@ -239,6 +287,14 @@ object ConflictCopyNaming {
 
     fun isConflictCopy(title: String): Boolean =
         Regex("""（冲突副本 [^）]*）$""").containsMatchIn(title.trim())
+
+    /**
+     * 冲突副本 id 确定性派生（原 id + 落败版本哈希）：同一冲突在
+     * 同步失败重试 / 412 重规划时重复处理只会覆盖同一副本，不会
+     * 每重试一次多一份。结果满足 [SyncIdValidation] 字符集。
+     */
+    fun derivedId(originalId: String, loserHash: String): String =
+        "conflict-" + SyncHash.of("$originalId:$loserHash").take(40)
 }
 
 /* ---------------- WebDAV 配置与路径 ---------------- */
@@ -277,14 +333,35 @@ object WebDavPaths {
         if (url.contains('?') || url.contains('#')) {
             return "服务器地址不要带 ?参数 或 #锚点，只填到路径为止"
         }
-        val afterScheme = url.substringAfter("://")
-        if (afterScheme.isBlank() || afterScheme.startsWith("/")) {
-            return "服务器地址缺少域名，例如 https://dav.example.com/dav"
-        }
-        if (afterScheme.substringBefore('/').contains('@')) {
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+            ?: return "服务器地址格式不对，检查一下有没有多余符号"
+        if (uri.userInfo != null) {
             return "服务器地址不要带用户名密码，账号密码填在下方输入框"
         }
+        val host = uri.host
+        if (host.isNullOrBlank()) {
+            return "服务器地址缺少域名，例如 https://dav.example.com/dav"
+        }
+        if (uri.port != -1 && uri.port !in 1..65535) {
+            return "服务器地址的端口号不对"
+        }
+        // 明文 http 会把账号密码与全部同步内容裸奔在网络上，只放行
+        // 本机回环地址（本机自建 WebDAV 调试）；不做全局 cleartext。
+        if (uri.scheme.equals("http", ignoreCase = true) && !isLoopbackHost(host)) {
+            return "http 是明文连接，WebDAV 账号密码和同步内容会被窃听，已拦截。" +
+                "请改用 https 地址（只有本机 127.0.0.1 / localhost 可用 http）"
+        }
         return null
+    }
+
+    /** 回环地址判定：localhost、127.0.0.0/8、::1。 */
+    fun isLoopbackHost(host: String): Boolean {
+        val normalized = host.trim().trim('[', ']').lowercase()
+        if (normalized == "localhost" || normalized.endsWith(".localhost")) return true
+        if (normalized == "::1") return true
+        val parts = normalized.split('.')
+        return parts.size == 4 && parts[0] == "127" &&
+            parts.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }
     }
 
     /**
@@ -391,9 +468,20 @@ object WebDavErrors {
             code in 500..599 -> "WebDAV 服务器出错了（$code），稍后再试"
             else -> "WebDAV 服务器返回 $code"
         }
-        val trimmed = detail.trim().take(160)
+        val trimmed = redactCredentials(detail).trim().take(160)
         return if (trimmed.isEmpty()) hint else "$hint：$trimmed"
     }
+
+    /**
+     * 错误 detail 可能回显请求头，展示前抹掉 Bearer/Basic 凭据，
+     * 避免同步密码的 Base64 被抄进界面、日志或截图。
+     */
+    fun redactCredentials(detail: String): String = detail
+        .replace(Regex("(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+"), "$1 ***")
+        .replace(
+            Regex("(?i)(authorization\\s*[:=]\\s*)\\S+"),
+            "$1***",
+        )
 
     /** PROPFIND 成功是 207 Multi-Status；200/201/204 也是成功。 */
     fun isSuccess(code: Int): Boolean = code in 200..299

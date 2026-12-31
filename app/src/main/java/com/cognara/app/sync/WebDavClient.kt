@@ -8,7 +8,10 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -82,27 +85,83 @@ class WebDavClient {
         return builder.build()
     }
 
-    private data class RawResponse(val code: Int, val body: String)
+    private data class RawResponse(
+        val code: Int,
+        val body: String,
+        val etag: String? = null,
+    )
 
-    private suspend fun execute(request: Request): RawResponse =
-        withContext(Dispatchers.IO) {
-            val call = http.newCall(request)
-            activeCalls.add(call)
-            try {
-                call.execute().use { response ->
-                    RawResponse(
-                        response.code,
-                        runCatching { response.body?.string().orEmpty() }
-                            .getOrDefault(""),
-                    )
+    /**
+     * 执行请求并限量读响应体：成功响应最多读 [maxBodyBytes]
+     * （清单 8MB / 实体 64MB），超限抛中文异常而不是把内存吃满；
+     * 错误响应只读 4KB detail。协程取消时连带取消 OkHttp call，
+     * 不等读超时。
+     */
+    private suspend fun execute(
+        request: Request,
+        maxBodyBytes: Long = MAX_ERROR_BODY_BYTES,
+        what: String = "WebDAV 响应",
+    ): RawResponse = withContext(Dispatchers.IO) {
+        val call = http.newCall(request)
+        activeCalls.add(call)
+        val cancelHandle = currentCoroutineContext()[Job]
+            ?.invokeOnCancellation { runCatching { call.cancel() } }
+        try {
+            call.execute().use { response ->
+                val success = WebDavErrors.isSuccess(response.code)
+                val cap = if (success) maxBodyBytes else MAX_ERROR_BODY_BYTES
+                val body = readBodyLimited(
+                    response.body, cap, what, throwOnOverflow = success,
+                )
+                RawResponse(response.code, body, response.header("ETag"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: WebDavException) {
+            throw e
+        } catch (e: IOException) {
+            if (call.isCanceled()) throw IOException("同步已取消")
+            throw WebDavException(describeNetwork(e))
+        } finally {
+            cancelHandle?.dispose()
+            activeCalls.remove(call)
+        }
+    }
+
+    private fun readBodyLimited(
+        body: okhttp3.ResponseBody?,
+        capBytes: Long,
+        what: String,
+        throwOnOverflow: Boolean,
+    ): String {
+        if (body == null) return ""
+        if (throwOnOverflow && body.contentLength() > capBytes) {
+            throw WebDavException(
+                "${what}过大（超过 ${capBytes / (1024 * 1024)}MB 上限），已中止同步以免内存不足",
+            )
+        }
+        val buffer = java.io.ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            val chunk = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(chunk)
+                if (read < 0) break
+                if (buffer.size() + read > capBytes) {
+                    if (throwOnOverflow) {
+                        throw WebDavException(
+                            "${what}过大（超过 ${capBytes / (1024 * 1024)}MB 上限），" +
+                                "已中止同步以免内存不足",
+                        )
+                    }
+                    val keep = (capBytes - buffer.size()).toInt().coerceAtLeast(0)
+                    if (keep > 0) buffer.write(chunk, 0, keep)
+                    break
                 }
-            } catch (e: IOException) {
-                if (call.isCanceled()) throw IOException("同步已取消")
-                throw WebDavException(describeNetwork(e))
-            } finally {
-                activeCalls.remove(call)
+                buffer.write(chunk, 0, read)
             }
         }
+        return buffer.toString(Charsets.UTF_8.name())
+    }
 
     private fun describeNetwork(error: Throwable): String = when (error) {
         is SocketTimeoutException -> "连接 WebDAV 超时：网络太慢或服务器地址不可达，检查网络后重试"
@@ -180,17 +239,34 @@ class WebDavClient {
         }
     }
 
+    /** GET 结果：文本 + 服务端 ETag（不支持 ETag 的服务端为 null）。 */
+    data class TextResponse(val text: String?, val etag: String?)
+
     /** GET 文本；404 返回 null（清单/实体尚不存在），其它错误抛出。 */
     suspend fun getText(
         config: SyncConfig,
         password: String,
         url: String,
         what: String,
-    ): String? {
-        val response = execute(request(url, config.username, password, "GET"))
+        maxBodyBytes: Long = MAX_ENTITY_BYTES,
+    ): String? = getTextWithETag(config, password, url, what, maxBodyBytes).text
+
+    suspend fun getTextWithETag(
+        config: SyncConfig,
+        password: String,
+        url: String,
+        what: String,
+        maxBodyBytes: Long = MAX_ENTITY_BYTES,
+    ): TextResponse {
+        val response = execute(
+            request(url, config.username, password, "GET"),
+            maxBodyBytes = maxBodyBytes,
+            what = what,
+        )
         return when {
-            response.code == 404 -> null
-            WebDavErrors.isSuccess(response.code) -> response.body
+            response.code == 404 -> TextResponse(null, null)
+            WebDavErrors.isSuccess(response.code) ->
+                TextResponse(response.body, response.etag)
             else -> throw WebDavException(
                 "下载${what}失败：${WebDavErrors.describe(response.code, response.body)}",
                 response.code,
@@ -198,16 +274,36 @@ class WebDavClient {
         }
     }
 
+    /**
+     * PUT 文本。[ifMatch] 非空时带 If-Match 做乐观并发控制：期间
+     * 别的设备写过同一文件，服务端返回 412，引擎重新拉取重试；
+     * 服务端不给 ETag 时传 null，降级为无条件 PUT 保持兼容。
+     */
     suspend fun putText(
         config: SyncConfig,
         password: String,
         url: String,
         text: String,
         what: String,
+        ifMatch: String? = null,
     ) {
+        val headers = if (ifMatch.isNullOrBlank()) {
+            emptyMap()
+        } else {
+            mapOf("If-Match" to ifMatch)
+        }
         val response = execute(
-            request(url, config.username, password, "PUT", body = text),
+            request(
+                url, config.username, password, "PUT",
+                body = text, extraHeaders = headers,
+            ),
         )
+        if (response.code == 412) {
+            throw WebDavException(
+                "远程${what}刚被其它设备改过（412），将重新拉取后再同步",
+                412,
+            )
+        }
         ensureSuccess(response, "上传$what")
     }
 
@@ -224,6 +320,15 @@ class WebDavClient {
     }
 
     companion object {
+        /** 远程清单响应上限。 */
+        const val MAX_MANIFEST_BYTES: Long = 8L * 1024 * 1024
+
+        /** 单个远程实体响应上限。 */
+        const val MAX_ENTITY_BYTES: Long = 64L * 1024 * 1024
+
+        /** 错误响应 detail 上限。 */
+        const val MAX_ERROR_BODY_BYTES: Long = 4L * 1024
+
         private const val PROPFIND_BODY: String =
             """<?xml version="1.0" encoding="utf-8"?>""" +
                 """<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"""
